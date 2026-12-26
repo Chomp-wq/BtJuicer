@@ -10,61 +10,64 @@ import org.junit.Test
 class ShellVerdictTest {
 
     @Test
-    fun verifiedWinsOverText() {
-        val v = ShellVerdict.interpret(Goal.DEVICE_OWNER, "Trying to set the device owner, but device owner is already set.", true)
-        assertTrue(v.ok)
+    fun verifiedWinsOverTheText() {
+        // La conexión pudo cortarse justo después de conseguirlo.
+        assertTrue(ShellVerdict.interpret(Goal.OWNER, "SAVIOR|permiso|ok|", true).ok)
+        assertTrue(ShellVerdict.interpret(Goal.PREPARE, "", true).ok)
     }
 
     @Test
-    fun accountsAreExplained() {
-        val v = ShellVerdict.interpret(
-            Goal.DEVICE_OWNER,
-            "java.lang.IllegalStateException: Not allowed to set the device owner because there are already some accounts on the device",
-            false,
-        )
+    fun whatThePhoneSaysIsNotEnough() {
+        assertFalse(ShellVerdict.interpret(Goal.OWNER, "SAVIOR|fin|ok|owner", false).ok)
+    }
+
+    @Test
+    fun aCutOutputIsNotMistakenForAReason() {
+        val v = ShellVerdict.interpret(Goal.OWNER, "SAVIOR|permiso|ok|\nSAVIOR|bateria|error|cuentas:x", false)
         assertFalse(v.ok)
-        assertTrue(v.message.contains("Cuentas"))
+        assertFalse(v.message.contains("Quítalas"))
+        assertTrue(ShellVerdict.interpret(Goal.PREPARE, "", false).message.contains("no contestó"))
     }
 
     @Test
-    fun severalUsersAreExplained() {
-        val v = ShellVerdict.interpret(Goal.DEVICE_OWNER, "...because there are already several users on the device", false)
-        assertFalse(v.ok)
-        assertTrue(v.message.contains("Segundo espacio"))
+    fun unknownAnswersKeepWhatThePhoneSaid() {
+        val v = ShellVerdict.interpret(Goal.OWNER, "SAVIOR|fin|error|desconocido:java.lang.Raro: x: y", false)
+        assertTrue(v.message.contains("java.lang.Raro: x: y"))
+        // app_process ni siquiera arrancó: no hay líneas nuestras.
+        assertTrue(ShellVerdict.interpret(Goal.PREPARE, "sh: app_process: not found", false).message.contains("not found"))
     }
 
     @Test
-    fun xiaomiSecurityExceptionPointsToSecurityDebugging() {
-        for (perm in listOf("GRANT_RUNTIME_PERMISSIONS", "MANAGE_DEVICE_ADMINS", "WRITE_SECURE_SETTINGS")) {
-            val v = ShellVerdict.interpret(
-                Goal.SECURE_SETTINGS,
-                "Exception occurred while executing 'grant': java.lang.SecurityException: Neither user 2000 nor current process has android.permission.$perm.",
-                false,
-            )
-            assertFalse(v.ok)
-            assertTrue(perm, v.message.contains("ajustes de seguridad"))
+    fun missingDetailLeavesNoEmptyBrackets() {
+        val v = ShellVerdict.interpret(Goal.OWNER, "SAVIOR|fin|error|usuarios:", false)
+        assertFalse(v.message.contains("()"))
+    }
+
+    /** La línea va entre comillas dobles en cmd, PowerShell y bash: con uno de estos signos alguno la cambiaría. */
+    @Test
+    fun pcCommandSurvivesEveryShell() {
+        for (g in Goal.entries) {
+            val c = ShellVerdict.pcCommand(g)
+            assertTrue(c.startsWith("adb shell \"") && c.endsWith("\""))
+            val inner = c.removePrefix("adb shell \"").removeSuffix("\"")
+            assertTrue(inner, inner.none { it in "\"$`%!^\n" })
         }
     }
 
     @Test
-    fun otherOwnerAlreadySet() {
-        val v = ShellVerdict.interpret(Goal.DEVICE_OWNER, "Trying to set the device owner (x), but device owner is already set.", false)
-        assertFalse(v.ok)
-        assertTrue(v.message.contains("otra app"))
+    fun eachGoalAsksForItsOwnMode() {
+        assertTrue(ShellVerdict.command(Goal.PREPARE).contains("ShellMain prepare#"))
+        assertTrue(ShellVerdict.command(Goal.OWNER).contains("ShellMain owner#"))
+        assertTrue(ShellVerdict.pcCommand(Goal.PREPARE).contains("ShellMain prepare#"))
+        assertTrue(ShellVerdict.pcCommand(Goal.OWNER).contains("ShellMain all#"))
+        assertTrue(ShellVerdict.command(Goal.OWNER).contains(ShellMain::class.java.name))
     }
 
     @Test
-    fun unknownOutputKeepsTheRawText() {
-        val v = ShellVerdict.interpret(Goal.SECURE_SETTINGS, "algo raro", false)
-        assertFalse(v.ok)
-        assertTrue(v.message.contains("algo raro"))
-        assertEquals("No se aplicó el cambio.", ShellVerdict.interpret(Goal.SECURE_SETTINGS, "", false).message)
-    }
-
-    @Test
-    fun commandsAreTheDocumentedOnes() {
-        assertEquals("pm grant com.secretsavior android.permission.WRITE_SECURE_SETTINGS", ShellVerdict.command(Goal.SECURE_SETTINGS))
-        assertEquals("adb shell dpm set-device-owner com.secretsavior/.guard.AdminReceiver", ShellVerdict.pcCommand(Goal.DEVICE_OWNER))
+    fun turnedOnNamesOnlyWhatIsMissing() {
+        assertTrue(ShellVerdict.turnedOn(true, true).startsWith("Listo."))
+        assertTrue(ShellVerdict.turnedOn(true, false).contains("Falta el guardián"))
+        assertTrue(ShellVerdict.turnedOn(false, true).contains("Falta el filtro"))
     }
 
     @Test

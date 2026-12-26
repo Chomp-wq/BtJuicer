@@ -1,10 +1,10 @@
 package com.secretsavior.backend
 
 import com.secretsavior.guard.A11yList
+import com.secretsavior.guard.LoopBrake
 import com.secretsavior.guard.OwnerPolicy
-import com.secretsavior.guard.SuspendGate
-import com.secretsavior.guard.SuspendGate.Action
 import com.secretsavior.guard.Throttle
+import com.secretsavior.vpn.DnsFilter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,91 +53,103 @@ class BackendLogicTest {
     // --- restricciones ---
 
     @Test fun restrictionsByApiLevel() {
-        val r26 = OwnerPolicy.restrictions(26, false)
-        assertTrue(OwnerPolicy.SAFE_BOOT in r26 && OwnerPolicy.FACTORY_RESET in r26 && OwnerPolicy.ADD_USER in r26)
-        assertTrue(OwnerPolicy.CONFIG_VPN in r26 && OwnerPolicy.ADD_MANAGED_PROFILE in r26)
-        assertFalse(OwnerPolicy.USER_SWITCH in r26)
-        assertFalse(OwnerPolicy.CONFIG_PRIVATE_DNS in r26)
-
-        val r28 = OwnerPolicy.restrictions(28, false)
-        assertTrue(OwnerPolicy.USER_SWITCH in r28)
-        assertFalse(OwnerPolicy.CONFIG_PRIVATE_DNS in r28)
-
-        val r35 = OwnerPolicy.restrictions(35, false)
-        assertTrue(OwnerPolicy.CONFIG_PRIVATE_DNS in r35 && OwnerPolicy.USER_SWITCH in r35)
-        assertEquals(r35.size, r35.toSet().size)
+        val always = setOf("no_safe_boot", "no_add_user", "no_add_managed_profile", "no_network_reset")
+        assertEquals(always, OwnerPolicy.restrictions(26, adbBlocked = false, filterWorks = false).toSet())
+        assertEquals(always + "no_user_switch", OwnerPolicy.restrictions(28, false, false).toSet())
+        assertEquals(always + "no_user_switch", OwnerPolicy.restrictions(34, false, false).toSet())
+        assertEquals(always + "no_user_switch" + "no_add_private_profile", OwnerPolicy.restrictions(35, false, false).toSet())
     }
 
-    @Test fun adbOnlyWhenBlocked() {
-        assertFalse(OwnerPolicy.DEBUGGING in OwnerPolicy.restrictions(35, false))
-        assertTrue(OwnerPolicy.DEBUGGING in OwnerPolicy.restrictions(35, true))
+    @Test fun dnsAndVpnAreClosedOnlyOnceTheFilterWorks() {
+        // Los nombres exactos importan: uno mal escrito Android lo ignora en silencio (pasó en la 4.0.1).
+        val off = OwnerPolicy.restrictions(35, false, filterWorks = false)
+        assertFalse("disallow_config_private_dns" in off || "no_config_vpn" in off)
+        val on = OwnerPolicy.restrictions(35, false, filterWorks = true)
+        assertTrue("disallow_config_private_dns" in on && "no_config_vpn" in on)
+        val old = OwnerPolicy.restrictions(28, false, filterWorks = true)
+        assertTrue("no_config_vpn" in old)
+        assertFalse("disallow_config_private_dns" in old) // existe desde Android 10
+    }
+
+    @Test fun adbOnlyWhenTheUserAskedForIt() {
+        assertFalse("no_debugging_features" in OwnerPolicy.restrictions(35, false, true))
+        assertTrue("no_debugging_features" in OwnerPolicy.restrictions(35, true, true))
+    }
+
+    @Test fun factoryResetStaysPossibleAndTheOldBanIsLifted() {
+        assertFalse("no_factory_reset" in OwnerPolicy.restrictions(35, true, true))
+        assertTrue("no_factory_reset" in OwnerPolicy.OBSOLETE)
+        // Quitar y poner la misma en cada ronda sería un vaivén sin fin.
+        assertTrue(OwnerPolicy.OBSOLETE.none { it in OwnerPolicy.restrictions(35, true, true) })
     }
 
     @Test fun neverLocksEveryApp() {
-        val all = OwnerPolicy.restrictions(35, true)
+        val all = OwnerPolicy.restrictions(35, true, true)
         assertFalse("no_control_apps" in all)
         assertFalse("no_install_unknown_sources" in all)
     }
 
-    // --- suspensión de navegadores ---
+    // --- navegadores ---
 
-    private fun run(steps: List<Triple<Long, Boolean, Boolean>>, eligible: Boolean = true): List<Action> {
-        var since = SuspendGate.NOT_BROKEN
-        var suspended = false
-        val out = ArrayList<Action>()
-        for ((t, broken, _) in steps) {
-            val d = SuspendGate.decide(eligible, broken, since, t, suspended)
-            since = d.brokenSince
-            if (d.action == Action.SUSPEND) suspended = true
-            if (d.action == Action.LIFT) suspended = false
-            out += d.action
+    @Test fun takingOursOutLeavesTheOthersAlone() {
+        assertEquals("a/b.C", A11yList.without("a/b.C:com.secretsavior/.guard.GuardService", me))
+        assertEquals("", A11yList.without(me, me))
+        for (none in listOf(null, "", "a/b.C")) assertEquals(null, A11yList.without(none, me)) // no se escribe de más
+    }
+
+    @Test fun blocklistIsAJsonListWithXAndTheUsersDomains() {
+        val l = OwnerPolicy.blocklist(setOf("zeta.com", "alfa.mx", "x.com"))
+        assertTrue(l.startsWith("[\"x.com\",\"twitter.com\","))
+        assertTrue(l.endsWith(",\"alfa.mx\",\"zeta.com\"]"))
+        assertEquals("sin repetidos", 1, Regex("\"x\\.com\"").findAll(l).count())
+        // Orden estable: se compara con lo ya puesto para no reescribirlo en cada ronda.
+        assertEquals(l, OwnerPolicy.blocklist(linkedSetOf("x.com", "alfa.mx", "zeta.com")))
+    }
+
+    @Test fun blocklistMatchesWhatTheFilterCallsX() {
+        for (d in Regex("\"([^\"]+)\"").findAll(OwnerPolicy.blocklist(emptySet())).map { it.groupValues[1] }) {
+            assertTrue(d, DnsFilter.isBlocked(d))
         }
-        return out
     }
 
-    @Test fun suspendsOnlyAfterTwentySecondsContinuous() {
-        val a = run(listOf(Triple(0L, true, false), Triple(19_999L, true, false), Triple(20_000L, true, false)))
-        assertEquals(listOf(Action.NONE, Action.NONE, Action.SUSPEND), a)
+    @Test fun blocklistStaysWithinChromesLimit() {
+        val l = OwnerPolicy.blocklist((1..3000).map { "sitio$it.com" }.toSet())
+        assertEquals(1000, l.count { it == ',' } + 1)
+        assertTrue("\"x.com\"" in l)
     }
 
-    @Test fun blipResetsTheClock() {
-        val a = run(
-            listOf(
-                Triple(0L, true, false), Triple(15_000L, false, false),
-                Triple(16_000L, true, false), Triple(30_000L, true, false), Triple(36_000L, true, false),
-            ),
+    @Test fun ordinaryBrowsersAreNeverHidden() {
+        val ordinary = OwnerPolicy.CHROME + OwnerPolicy.CHROME_LIKE + listOf(
+            "org.mozilla.firefox", "com.sec.android.app.sbrowser", "com.opera.browser", "com.mi.globalbrowser",
+            "com.android.browser", "com.duckduckgo.mobile.android",
         )
-        assertEquals(listOf(Action.NONE, Action.NONE, Action.NONE, Action.NONE, Action.SUSPEND), a)
+        assertTrue(ordinary.none { it in OwnerPolicy.HIDDEN_APPS })
+        assertTrue("com.twitter.android" in OwnerPolicy.HIDDEN_APPS && "org.torproject.torbrowser" in OwnerPolicy.HIDDEN_APPS)
     }
 
-    @Test fun liftsAsSoonAsProtectionIsBack() {
-        val a = run(listOf(Triple(0L, true, false), Triple(25_000L, true, false), Triple(26_000L, false, false), Triple(27_000L, false, false)))
-        assertEquals(listOf(Action.NONE, Action.SUSPEND, Action.LIFT, Action.NONE), a)
+    // --- freno contra bucles ---
+
+    @Test fun brakeStopsWhenTheSystemUndoesEveryWrite() {
+        val b = LoopBrake()
+        var t = 0L
+        var writes = 0
+        while (t < LoopBrake.PAUSE_MS) { // el sistema lo deshace cada 50 ms
+            if (b.mayWrite(t)) writes++
+            t += 50
+        }
+        assertEquals(LoopBrake.MAX_STRIKES, writes)
+        assertTrue("pasada la pausa se vuelve a intentar", b.mayWrite(t + 200))
     }
 
-    @Test fun suspendsOnceWhileStillBroken() {
-        val a = run(listOf(Triple(0L, true, false), Triple(21_000L, true, false), Triple(60_000L, true, false)))
-        assertEquals(listOf(Action.NONE, Action.SUSPEND, Action.NONE), a)
+    @Test fun brakeNeverStopsAPersonTogglingItByHand() {
+        val b = LoopBrake()
+        for (i in 0 until 100) assertTrue(b.mayWrite(i * 600L))
     }
 
-    @Test fun liftsWhenNoLongerEligibleEvenIfBroken() {
-        val d = SuspendGate.decide(eligible = false, broken = true, brokenSince = 0, now = 99_000, suspended = true)
-        assertEquals(Action.LIFT, d.action)
-        assertEquals(Action.NONE, SuspendGate.decide(false, true, 0, 99_000, false).action)
-    }
-
-    @Test fun staleSuspendedSetIsLiftedWhenFine() {
-        // aunque el proceso acabe de nacer y no recuerde nada, lo guardado en disco se levanta
-        val d = SuspendGate.decide(true, false, SuspendGate.NOT_BROKEN, 5, true)
-        assertEquals(Action.LIFT, d.action)
-    }
-
-    @Test fun targetsExcludeProtectedAndMissing() {
-        val t = SuspendGate.targets(
-            setOf("com.android.chrome", "org.mozilla.firefox", "com.launcher.browser", "not.installed"),
-            setOf("com.launcher.browser"),
-        ) { it != "not.installed" }
-        assertEquals(listOf("com.android.chrome", "org.mozilla.firefox"), t)
+    @Test fun aSingleUndoIsRepairedAtOnce() {
+        val b = LoopBrake()
+        assertTrue(b.mayWrite(10_000))
+        assertTrue(b.mayWrite(10_100))
     }
 
     // --- aviso con límite ---

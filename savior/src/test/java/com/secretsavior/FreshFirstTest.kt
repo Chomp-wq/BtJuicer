@@ -162,15 +162,20 @@ class FreshFirstTest {
     }
 
     @Test
-    fun forgettingStaleOnANetworkChangeStillHolds() {
+    fun aNetworkChangeForgetsWhatTheOldNetworkAnswered() {
         val s = srv()
         var clock = 0L
         val f = fwd(s, DnsCache(clock = { clock }), giveUp = 300)
-        ask(f, "example.com")
+        ask(f, "fresh.example")
+        s.silent = true
+        f.onNetworkChanged() // ni lo vigente: un Wi-Fi que secuestra el DNS pone el TTL que quiere
+        assertNull(ask(f, "fresh.example", id = 11).response)
+        s.silent = false
+        ask(f, "old.example")
         clock += 60_000
         s.silent = true
-        f.onNetworkChanged() // lo que contestó la red anterior no se sirve caducado
-        assertNull(ask(f, "example.com", id = 11).response)
+        f.onNetworkChanged() // ni lo caducado
+        assertNull(ask(f, "old.example", id = 12).response)
     }
 
     @Test

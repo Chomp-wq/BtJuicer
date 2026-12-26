@@ -12,8 +12,8 @@ android {
         applicationId = "com.secretsavior"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "4.0.1"
+        versionCode = 25
+        versionName = "5.0"
     }
 
     signingConfigs {

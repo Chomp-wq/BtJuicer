@@ -3,16 +3,13 @@ package com.secretsavior.vpn
 /**
  * Lo que se hace con una consulta DNS, venga por UDP o por TCP, del túnel propio o de una
  * dirección capturada (8.8.8.8...): canario, lista de bloqueo, búsqueda segura, caché y reenviador,
- * en ese orden. Sin Android: [onBlocked] cuenta los bloqueos y [forwarder] da el reenviador actual.
+ * en ese orden. Sin Android: [forwarder] da el reenviador actual.
  *
  * [resolve] llama a `done` una sola vez, con la respuesta o con null si no hay nada que contestar
  * (consulta ilegible sin reenviador, o reenviador cerrado). Lo bloqueado se contesta aquí mismo,
  * sin salir del teléfono; lo demás no bloquea al hilo que llama.
  */
-class DnsPipeline(
-    private val forwarder: () -> DnsForwarder?,
-    private val onBlocked: () -> Unit = {},
-) {
+class DnsPipeline(private val forwarder: () -> DnsForwarder?) {
 
     fun resolve(query: ByteArray, done: (ByteArray?) -> Unit) {
         val q = DnsPacket.parseQuestion(query)
@@ -22,7 +19,6 @@ class DnsPipeline(
                 return
             }
             if (DnsFilter.isBlocked(q.name)) {
-                if (q.type == DnsPacket.TYPE_A) onBlocked()
                 done(DnsPacket.blocked(query, q))
                 return
             }

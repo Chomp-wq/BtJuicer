@@ -180,15 +180,11 @@ class ResolversTest {
 
     @Test
     fun pipelineAnswersBlockedAndCanaryLocally() {
-        var counted = 0
-        val p = DnsPipeline({ null }, { counted++ })
+        val p = DnsPipeline { null }
         var r: ByteArray? = null
         p.resolve(query("xvideos.com")) { r = it }
         val q = DnsPacket.parseQuestion(query("xvideos.com"))!!
         assertArrayEquals(DnsPacket.blocked(query("xvideos.com"), q), r)
-        assertEquals(1, counted)
-        p.resolve(query("xvideos.com", DnsPacket.TYPE_AAAA)) { r = it }
-        assertEquals(1, counted) // sólo cuenta las A
 
         p.resolve(query("use-application-dns.net")) { r = it }
         assertEquals(3, r!![3].toInt() and 0x0F) // NXDOMAIN

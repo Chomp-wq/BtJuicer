@@ -1,19 +1,15 @@
 package com.secretsavior
 
-import com.secretsavior.vpn.DefaultNetworkTracker
-import com.secretsavior.vpn.DefaultNetworkTracker.Caps
-import com.secretsavior.vpn.DefaultNetworkTracker.Transport
 import com.secretsavior.vpn.MinGap
 import com.secretsavior.vpn.ServerStats
 import com.secretsavior.vpn.StallDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetSocketAddress
 
-class StatsAndTrackerTest {
+class ServerStatsTest {
 
     private val v4a = InetSocketAddress("185.228.168.10", 53)
     private val v4b = InetSocketAddress("185.228.169.11", 53)
@@ -190,102 +186,5 @@ class StatsAndTrackerTest {
         t = 60_000
         assertTrue(g.tryAcquire())
         assertFalse(g.tryAcquire())
-    }
-
-    // --- DefaultNetworkTracker ------------------------------------------------------------
-
-    private val wifi = Caps(true, Transport.WIFI)
-    private val cell = Caps(true, Transport.CELLULAR)
-
-    private class Log {
-        val changes = ArrayList<Int?>()
-    }
-
-    private fun tracker(log: Log) = DefaultNetworkTracker<Int> { log.changes += it }
-
-    @Test
-    fun aBackgroundCellularLinkFlappingOnWifiIsNotAChange() {
-        val log = Log()
-        val t = tracker(log)
-        t.seed(mapOf(1 to wifi, 2 to cell))
-        assertEquals(1, t.current)
-        repeat(3) {
-            t.onLost(2)
-            t.onAvailable(2, cell)
-            t.onCaps(2, cell)
-        }
-        assertTrue("sin cambios, hubo ${log.changes}", log.changes.isEmpty())
-        assertEquals(1, t.current)
-    }
-
-    @Test
-    fun losingTheDefaultSwitchesToTheNextOne() {
-        val log = Log()
-        val t = tracker(log)
-        t.seed(mapOf(1 to wifi, 2 to cell))
-        t.onLost(1)
-        assertEquals(listOf<Int?>(2), log.changes)
-        t.onAvailable(1, wifi) // vuelve el Wi-Fi: gana otra vez
-        assertEquals(listOf<Int?>(2, 1), log.changes)
-    }
-
-    @Test
-    fun validatedBeatsWifiThatIsNotValidated() {
-        val log = Log()
-        val t = tracker(log)
-        t.seed(mapOf(2 to cell))
-        t.onAvailable(1, Caps(false, Transport.WIFI)) // un Wi-Fi sin internet (portal, router sin salida)
-        assertTrue(log.changes.isEmpty())
-        t.onCaps(1, wifi) // ya validado
-        assertEquals(listOf<Int?>(1), log.changes)
-    }
-
-    @Test
-    fun ethernetBeatsWifiBeatsCellularAndTiesKeepTheCurrent() {
-        val log = Log()
-        val t = tracker(log)
-        t.seed(mapOf(1 to cell, 2 to wifi))
-        assertEquals(2, t.current)
-        t.onAvailable(3, Caps(true, Transport.ETHERNET))
-        assertEquals(3, t.current)
-        t.onAvailable(4, Caps(true, Transport.ETHERNET)) // empate: no se salta
-        assertEquals(3, t.current)
-        assertEquals(listOf<Int?>(3), log.changes)
-    }
-
-    @Test
-    fun losingEverythingReportsNullAndComingBackReportsTheNetwork() {
-        val log = Log()
-        val t = tracker(log)
-        t.seed(mapOf(1 to wifi))
-        t.onLost(1)
-        t.onAvailable(1, wifi)
-        assertEquals(listOf<Int?>(null, 1), log.changes)
-    }
-
-    @Test
-    fun theSeedAndUnknownEventsAreNotChanges() {
-        val log = Log()
-        val t = tracker(log)
-        t.seed(mapOf(1 to wifi))
-        t.onAvailable(1, wifi)
-        t.onCaps(9, wifi) // red que no conocemos
-        t.onLost(9)
-        assertTrue(log.changes.isEmpty())
-        assertNull(DefaultNetworkTracker<Int> {}.current)
-    }
-
-    @Test
-    fun bestMatchingModeReportsOnlyRealChanges() {
-        val log = Log()
-        val t = tracker(log)
-        t.seed(mapOf(1 to wifi))
-        t.onBest(1) // el primer aviso del registro: la misma
-        assertTrue(log.changes.isEmpty())
-        t.onBest(2)
-        t.onBestLost(1) // una que ya no era la mejor: nada
-        assertEquals(listOf<Int?>(2), log.changes)
-        t.onBestLost(2)
-        assertEquals(listOf<Int?>(2, null), log.changes)
     }
 }

@@ -48,7 +48,7 @@ class AdbDiscovery(private val context: Context) {
         private const val TAG = "SecretSaviorAdb"
 
         /** The daemon is on this phone, so this address always reaches it. */
-        private const val LOOPBACK = "127.0.0.1"
+        const val LOOPBACK = "127.0.0.1"
 
         /** How long to keep listening after the last new endpoint appeared. */
         private const val SETTLE_MS = 2_500L

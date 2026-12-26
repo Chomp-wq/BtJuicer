@@ -4,14 +4,12 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
-import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.secretsavior.MainActivity
 import com.secretsavior.R
 import com.secretsavior.data.Store
-import com.secretsavior.vpn.SaviorVpnService
+import com.secretsavior.filter.FilterKeeper
 
 /** Vuelve a levantar lo que se haya caído. Nunca apaga nada. */
 object Watchdog {
@@ -30,15 +28,14 @@ object Watchdog {
         if (!Store.isLocked(c)) return true
         val app = c.applicationContext
         guarded("alarma") { schedule(app) }
-        val ok = ensureVpn(app)
+        val ok = safelyOr("filtro", true) { FilterKeeper.ensure(app) }
+        if (!ok) Notice.alert(app, Notice.ALERT_FILTER, app.getString(R.string.alert_off_title), app.getString(R.string.alert_off_text))
         guarded("autocuración") {
             SelfHeal.watch(app)
             SelfHeal.heal(app)
         }
-        guarded("propietaria") {
-            Owner.apply(app)
-            Owner.syncSuspension(app)
-        }
+        guarded("propietaria") { Owner.apply(app) }
+        guarded("nivel") { GuardService.refresh() } // recién bloqueada, el guardián pasa a vigilar
         guarded("oyente") { rebindListener(app) }
         guarded("guardián") {
             if (!Status.isGuardEnabled(app) && !Status.hasSecureSettings(app)) {
@@ -47,26 +44,6 @@ object Watchdog {
         }
         return ok
     }
-
-    private fun ensureVpn(c: Context): Boolean {
-        if (SaviorVpnService.running) return true
-        // prepare() habla con el sistema y puede lanzar: sin saberlo se avisa como si faltara.
-        if (safelyOr("permiso de VPN", Any()) { VpnService.prepare(c) } != null) return false // otra VPN le quitó el permiso
-        return try {
-            val i = Intent(c, SaviorVpnService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) c.startForegroundService(i) else c.startService(i)
-            true
-        } catch (e: Throwable) {
-            // Android 12+ lanza ForegroundServiceStartNotAllowedException desde segundo plano si
-            // la app no está exenta de batería: no se puede arrancar solo, se avisa.
-            Log.w(TAG, "no se pudo arrancar el filtro", e)
-            alertFilter(c)
-            false
-        }
-    }
-
-    private fun alertFilter(c: Context) =
-        Notice.alert(c, Notice.ALERT_FILTER, c.getString(R.string.alert_filter_title), c.getString(R.string.alert_filter_text))
 
     private val rebindGate = Throttle(30_000L)
 
@@ -85,7 +62,9 @@ object Watchdog {
     }
 
     const val ACTION = "com.secretsavior.WATCHDOG"
-    private const val PERIOD_MS = 5 * 60_000L
+
+    /** De respaldo: los cambios de red y de ajustes avisan solos. */
+    private const val PERIOD_MS = 15 * 60_000L
 
     @Volatile
     private var lastScheduled = Long.MIN_VALUE / 2
@@ -120,25 +99,19 @@ object Watchdog {
     }
 
     /**
-     * Trae la app al frente para que el usuario repare lo que falta. Desde Android 10 el sistema
-     * no deja abrir actividades desde segundo plano (y no lo dice), así que además va un aviso.
+     * Pide al usuario que repare lo que falta, sin saltarle encima: con una notificación. Abrir la
+     * app queda para cuando no hay otra forma de avisar (y desde Android 10, si está en segundo
+     * plano, el sistema no lo permite ni lo dice).
      */
-    fun nag(c: Context) = safely("aviso al usuario") { nagInner(c) }
-
-    private fun nagInner(c: Context) {
-        var failed = false
-        try {
-            c.startActivity(
-                Intent(c, MainActivity::class.java)
+    fun nag(c: Context) = safely("aviso al usuario") {
+        val app = c.applicationContext
+        if (Notice.canAlert(app)) {
+            Notice.alert(app, Notice.ALERT_FILTER, app.getString(R.string.alert_nag_title), app.getString(R.string.alert_nag_text))
+        } else {
+            app.startActivity(
+                Intent(app, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
             )
-        } catch (e: Throwable) {
-            failed = true
-            Log.w(TAG, "no se pudo abrir la app", e)
-        }
-        if (failed || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val app = c.applicationContext
-            Notice.alert(app, Notice.ALERT_FILTER, app.getString(R.string.alert_nag_title), app.getString(R.string.alert_nag_text))
         }
     }
 }

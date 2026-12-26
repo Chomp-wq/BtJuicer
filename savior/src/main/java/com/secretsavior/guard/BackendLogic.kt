@@ -1,5 +1,7 @@
 package com.secretsavior.guard
 
+import com.secretsavior.vpn.DnsFilter
+
 /**
  * Lógica pura del backend (sin Android) para poder probarla con JUnit a secas.
  * Las usan [SelfHeal], [Owner] y [Notice].
@@ -27,6 +29,13 @@ object A11yList {
         return current.orEmpty().split(':').any { it.isNotBlank() && canon(it) == m }
     }
 
+    /** La lista sin [me], o null si no estaba: así no se escribe de más. */
+    fun without(current: String?, me: String): String? {
+        if (!contains(current, me)) return null
+        val m = canon(me)
+        return current.orEmpty().split(':').map { it.trim() }.filter { it.isNotEmpty() && canon(it) != m }.joinToString(":")
+    }
+
     /** Devuelve [current] intacta si ya está (así no se escribe de más); si no, la lista + [me]. */
     fun merge(current: String?, me: String): String {
         val cur = current.orEmpty()
@@ -36,7 +45,7 @@ object A11yList {
     }
 }
 
-/** Qué restricciones de usuario pone la propietaria del dispositivo, según el nivel de API. */
+/** Qué pone y qué quita la propietaria del dispositivo. Sólo datos: así se prueba sin teléfono. */
 object OwnerPolicy {
 
     // Literales de UserManager.DISALLOW_*: así esto no depende de Android.
@@ -44,57 +53,118 @@ object OwnerPolicy {
     const val FACTORY_RESET = "no_factory_reset"
     const val ADD_USER = "no_add_user"
     const val ADD_MANAGED_PROFILE = "no_add_managed_profile"
+    const val ADD_PRIVATE_PROFILE = "no_add_private_profile"
     const val USER_SWITCH = "no_user_switch"
+    const val NETWORK_RESET = "no_network_reset"
     const val CONFIG_VPN = "no_config_vpn"
-    const val CONFIG_PRIVATE_DNS = "no_config_private_dns"
+
+    /** Ojo: ésta no sigue el patrón «no_config_…». Con otro nombre Android la ignora sin decir nada. */
+    const val CONFIG_PRIVATE_DNS = "disallow_config_private_dns"
     const val DEBUGGING = "no_debugging_features"
 
     /**
-     * No van `DISALLOW_APPS_CONTROL` (bloquearía todas las apps) ni
-     * `DISALLOW_INSTALL_UNKNOWN_SOURCES` (las actualizaciones se instalan a mano).
+     * [filterWorks]: el DNS privado o la VPN sólo se cierran al usuario cuando ya hay filtro; antes
+     * se quedaría sin forma de arreglar a mano un teléfono sin internet. No van
+     * `DISALLOW_APPS_CONTROL` (bloquearía todas las apps) ni `DISALLOW_INSTALL_UNKNOWN_SOURCES`
+     * (las actualizaciones se instalan a mano).
      */
-    fun restrictions(sdk: Int, adbBlocked: Boolean): List<String> = buildList {
+    fun restrictions(sdk: Int, adbBlocked: Boolean, filterWorks: Boolean): List<String> = buildList {
         add(SAFE_BOOT)
-        add(FACTORY_RESET)
         add(ADD_USER)
-        if (sdk >= 26) add(ADD_MANAGED_PROFILE)
+        add(ADD_MANAGED_PROFILE)
+        add(NETWORK_RESET)
         if (sdk >= 28) add(USER_SWITCH)
-        add(CONFIG_VPN)
-        if (sdk >= 29) add(CONFIG_PRIVATE_DNS)
+        if (sdk >= 35) add(ADD_PRIVATE_PROFILE)
+        if (filterWorks) {
+            add(CONFIG_VPN)
+            if (sdk >= 29) add(CONFIG_PRIVATE_DNS)
+        }
         if (adbBlocked) add(DEBUGGING)
     }
 
-    /** Apps cerradas al abrir (ver GuardService.BLOCKED_APPS); aquí además se ocultan. */
-    val HIDDEN_APPS = listOf("com.twitter.android", "com.twitter.android.lite")
-}
+    /** Las puso la 4.0.1. Restablecer de fábrica es la salida honesta: no se impide. */
+    val OBSOLETE = listOf(FACTORY_RESET)
 
-/** Cuándo cerrar los navegadores si la protección está rota, y cuándo devolverlos. */
-object SuspendGate {
-
-    const val THRESHOLD_MS = 20_000L
-    const val NOT_BROKEN = Long.MIN_VALUE
-
-    enum class Action { NONE, SUSPEND, LIFT }
-
-    data class Decision(val brokenSince: Long, val action: Action)
+    /** Apps de X: se ocultan (además de cerrarse al abrir, ver Watch.BLOCKED_APPS). */
+    private val X_APPS = listOf("com.twitter.android", "com.twitter.android.lite")
 
     /**
-     * [brokenSince]: desde cuándo (reloj monótono) está rota sin interrupción, o [NOT_BROKEN].
-     * [suspended]: hay navegadores suspendidos por nosotros. La salida segura manda: si la
-     * protección está bien, o ya no somos propietaria con bloqueo, se levanta siempre.
+     * Navegadores que cargan las páginas por servidores suyos: el teléfono sólo ve el nombre del
+     * intermediario, así que ningún filtro de DNS les afecta. Se ocultan. Los demás navegadores no
+     * se tocan nunca.
      */
-    fun decide(eligible: Boolean, broken: Boolean, brokenSince: Long, now: Long, suspended: Boolean): Decision {
-        if (!eligible || !broken) {
-            return Decision(NOT_BROKEN, if (suspended) Action.LIFT else Action.NONE)
+    val PROXY_BROWSERS = listOf(
+        "org.torproject.torbrowser", "org.torproject.torbrowser_alpha", // red Tor
+        "com.opera.mini.native", "com.opera.mini.native.beta", // comprime en los servidores de Opera
+        "com.UCMobile.intl", "com.uc.browser.en", // UC Browser y UC Mini: «modo nube»
+        "com.cloudmosa.puffin", "com.cloudmosa.puffinFree", // Puffin: el navegador entero corre en su nube
+    )
+
+    val HIDDEN_APPS = X_APPS + PROXY_BROWSERS
+
+    /** Chrome y sus canales: Google documenta que obedecen estas políticas. */
+    val CHROME = listOf("com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary")
+
+    /**
+     * De la misma familia: se les mandan las mismas políticas, que no estorban si no las leen, pero
+     * no se da por hecho que las cumplan y el guardián los sigue mirando.
+     */
+    val CHROME_LIKE = listOf("com.microsoft.emmx", "com.brave.browser", "com.vivaldi.browser", "com.kiwibrowser.browser")
+
+    const val KEY_BLOCKLIST = "URLBlocklist"
+    const val KEY_DOH = "DnsOverHttpsMode"
+    const val KEY_SAFE_SEARCH = "ForceGoogleSafeSearch"
+
+    /** Sin proxy: el de la Wi-Fi resolvería los nombres fuera del teléfono. */
+    const val KEY_PROXY = "ProxyMode"
+    const val PROXY_NONE = "direct"
+
+    private val X_DOMAINS = listOf("x.com", "twitter.com", "t.co", "twimg.com", "twttr.com", "pscp.tv", "periscope.tv", "vine.co")
+
+    /** Chrome admite como mucho mil. */
+    private const val MAX_BLOCKED = 1000
+
+    /**
+     * Chrome recibe las listas como un texto JSON (Chromium, policy_converter.cc) y «x.com» cubre
+     * también sus subdominios. Orden fijo: se compara con lo ya puesto para no reescribirlo.
+     * Los dominios vienen de DnsFilter.normalize: letras, números, puntos y guiones, sin comillas.
+     */
+    fun blocklist(extra: Set<String>): String =
+        (X_DOMAINS + DnsFilter.webProxies.sorted() + (extra - X_DOMAINS.toSet() - DnsFilter.webProxies).sorted()).take(MAX_BLOCKED).joinToString(",", "[", "]") { "\"$it\"" }
+}
+
+/**
+ * Freno para cuando el sistema deshace lo que escribe la app (ajustes restringidos en Android 14)
+ * y la app lo vuelve a escribir: sin él serían miles de vueltas por minuto. El sistema lo
+ * deshace al instante; una persona tarda más que [UNDONE_MS], así que con ella no salta.
+ */
+class LoopBrake {
+    private var lastWrite: Long? = null
+    private var strikes = 0
+    private var pausedUntil: Long? = null
+
+    /** Se pregunta justo antes de escribir, y sólo si el valor no es el bueno. */
+    @Synchronized
+    fun mayWrite(now: Long): Boolean {
+        pausedUntil?.let { if (now < it) return false }
+        pausedUntil = null
+        val last = lastWrite
+        strikes = if (last != null && now - last < UNDONE_MS) strikes + 1 else 0
+        if (strikes >= MAX_STRIKES) {
+            strikes = 0
+            lastWrite = null
+            pausedUntil = now + PAUSE_MS
+            return false
         }
-        val since = if (brokenSince == NOT_BROKEN) now else brokenSince
-        val act = if (!suspended && now - since >= THRESHOLD_MS) Action.SUSPEND else Action.NONE
-        return Decision(since, act)
+        lastWrite = now
+        return true
     }
 
-    /** Navegadores instalados, sin los que no se pueden tocar (lanzador, teléfono, Ajustes...). */
-    fun targets(browsers: Set<String>, protectedPkgs: Set<String>, installed: (String) -> Boolean): List<String> =
-        browsers.filter { it !in protectedPkgs && installed(it) }.sorted()
+    companion object {
+        const val UNDONE_MS = 500L
+        const val MAX_STRIKES = 3
+        const val PAUSE_MS = 60_000L
+    }
 }
 
 /** Deja pasar una vez cada [gapMs]. El reloj lo pone quien llama. */

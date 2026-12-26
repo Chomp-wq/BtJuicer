@@ -86,6 +86,12 @@ object WinKind {
     /** Editor de APN: su campo «Proxy» pone un proxy del sistema para los datos móviles. */
     const val APN = 1 shl 9
 
+    /** Instalar o actualizar una app (no desinstalar). */
+    const val INSTALL = 1 shl 10
+
+    /** El diálogo con el que una app pide un permiso. */
+    const val GRANT = 1 shl 11
+
     private val APP_DETAILS_NAMES = listOf(
         "installedappdetails", "appinfodashboard", "applicationsdetailsactivity", "appinfo", "appdetail",
     )
@@ -111,7 +117,12 @@ object WinKind {
             k = k or NOTIFICATION_ACCESS
         }
         if (Labels.containsIc(cls, "autostart")) k = k or AUTOSTART
-        if (Labels.containsIc(cls, "uninstall")) k = k or UNINSTALL
+        if (Labels.containsIc(cls, "uninstall")) {
+            k = k or UNINSTALL
+        } else if (Labels.containsIc(cls, "packageinstaller.") && Labels.containsIc(cls.substring(cls.lastIndexOf('.')), "install")) {
+            k = k or INSTALL // el nombre del paquete ya dice «installer»: cuenta el de la clase
+        }
+        if (Labels.containsIc(cls, "grantpermissions")) k = k or GRANT
         if (Labels.containsIc(cls, "apneditor")) k = k or APN
         return k
     }
@@ -183,6 +194,9 @@ class Labels private constructor(
             Triple(SETTINGS, "vpn_forget", Concept.VPN_DISCONNECT_FORGET),
             Triple(SETTINGS, "private_dns_mode_provider", Concept.PRIVATE_DNS_EDITOR),
             Triple(SETTINGS, "private_dns_mode_provider_hostname_hint", Concept.PRIVATE_DNS_EDITOR),
+            // Restablecer la red también apaga el DNS privado: se trata como su editor.
+            Triple(SETTINGS, "reset_network_final_desc", Concept.PRIVATE_DNS_EDITOR),
+            Triple(SETTINGS, "reset_network_final_desc_esim", Concept.PRIVATE_DNS_EDITOR),
             Triple(SETTINGS, "development_settings_title", Concept.DEVELOPER_OPTIONS),
             Triple(SETTINGS, "build_number", Concept.BUILD_NUMBER),
             Triple(SETTINGS, "proxy_hostname_label", Concept.PROXY_EDITOR),
@@ -377,7 +391,7 @@ class Labels private constructor(
                 SS: segundo espacio | añadir invitado | agregar invitado | añadir usuario | agregar usuario | varios usuarios | múltiples usuarios
                 DO: opciones de desarrollador | opciones para desarrolladores
                 BN: número de compilación | número de versión | versión de miui | versión de hyperos | versión del os
-                DNS: nombre de host del proveedor de dns | proveedor de dns privado | nombre de host del proveedor
+                DNS: nombre de host del proveedor de dns | proveedor de dns privado | nombre de host del proveedor | restablecer toda la configuración de red | restablecer todos los ajustes de red
                 PX: nombre de host del proxy | nombre del host proxy | configuración automática del proxy | configuración automática de proxy | url de configuración automática | url de pac
                 RB: restringir actividad en segundo plano | restricción en segundo plano | restricciones en segundo plano | restringir la actividad en segundo plano
                 AS: autoencendido | autoinicio | inicio automático | arranque automático | autostart

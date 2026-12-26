@@ -255,7 +255,11 @@ class LabelsTest {
         assertNotEquals(0, WinKind.of("com.android.packageinstaller.UninstallerActivity") and WinKind.UNINSTALL)
         assertEquals(0, WinKind.of("com.android.settings.Settings\$WifiSettingsActivity"))
         assertEquals(0, WinKind.of("com.android.settings.Settings\$UserAndAccountDashboardActivity"))
-        assertEquals(0, WinKind.of("com.android.packageinstaller.InstallStart"))
+        assertEquals(WinKind.INSTALL, WinKind.of("com.android.packageinstaller.InstallStart"))
+        assertEquals(WinKind.INSTALL, WinKind.of("com.android.packageinstaller.PackageInstallerActivity"))
+        assertEquals(WinKind.UNINSTALL, WinKind.of("com.android.packageinstaller.UninstallerActivity"))
+        assertEquals("el nombre del paquete no cuenta", 0, WinKind.of("com.android.packageinstaller.Dialog"))
+        assertEquals(WinKind.GRANT, WinKind.of("com.android.permissioncontroller.permission.ui.GrantPermissionsActivity"))
         assertEquals(0, WinKind.of(null))
     }
 

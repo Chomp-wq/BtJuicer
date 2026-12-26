@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Los enseña Android al tocar algo cerrado por la propietaria. Discretos: puede verlos cualquiera. -->
+    <string name="owner_support_short">Lo bloqueaste tú con Secret Savior.</string>
+    <string name="owner_support_long">Lo bloqueaste tú con Secret Savior. El resto de Ajustes se usa con normalidad: sólo está cerrado lo que permitiría apagar la protección.</string>
+</resources>

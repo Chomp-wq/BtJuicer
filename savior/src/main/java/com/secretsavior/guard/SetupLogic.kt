@@ -1,8 +1,6 @@
 package com.secretsavior.guard
 
-import androidx.core.content.UnusedAppRestrictionsConstants as U
-
-/** Lógica pura de la configuración inicial (sin Android a pie de prueba), usada por [GuardService] y [Status]. */
+/** Lógica pura de la configuración inicial (sin Android a pie de prueba), usada por [GuardService]. */
 
 /**
  * ¿Un interruptor del fabricante está encendido? El `SlidingButton` de MIUI no siempre marca
@@ -58,19 +56,5 @@ object SwitchText {
             null -> {}
         }
         return on
-    }
-}
-
-/** «Pausar la actividad si no se usa» según androidx (`PackageManagerCompat.getUnusedAppRestrictionsStatus`). */
-object UnusedApps {
-    /**
-     * Hecho = no hay función o está desactivada. Pendiente = Android puede pausar la app. Con
-     * error o un valor nuevo que no conocemos no se bloquea (un ROM raro no debe impedir terminar).
-     */
-    fun isDone(status: Int?): Boolean = when (status) {
-        null -> true
-        U.FEATURE_NOT_AVAILABLE, U.DISABLED -> true
-        U.API_30_BACKPORT, U.API_30, U.API_31 -> false
-        else -> true
     }
 }

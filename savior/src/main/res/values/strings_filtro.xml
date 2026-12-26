@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notice_channel">Filtro de reserva</string>
+    <string name="notice_channel_text">Android la exige mientras el filtro va por la VPN de la app.</string>
+    <string name="notice_vpn">El filtro va por la VPN de la app. Toca para ver cómo está.</string>
+    <string name="alert_off_title">El filtro está apagado</string>
+    <string name="alert_off_text">Secret Savior no puede encenderlo sin ti. Toca para repararlo.</string>
+    <string name="alert_network_title">Esta red bloquea el filtro</string>
+    <string name="alert_network_text">Mientras sigas en ella puede que no haya internet. Prueba con otra Wi-Fi o con los datos móviles.</string>
+</resources>

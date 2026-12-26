@@ -4,14 +4,17 @@ import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
-import android.provider.Telephony
 import android.util.Log
-import android.webkit.WebView
+import com.secretsavior.R
 import com.secretsavior.data.Store
+import com.secretsavior.filter.SystemDns
+import com.secretsavior.vpn.SaviorVpnService
+import java.util.concurrent.Executors
 
 /**
  * Políticas de propietaria del dispositivo (sólo si la app lo es y el bloqueo está activo).
@@ -21,11 +24,14 @@ import com.secretsavior.data.Store
 object Owner {
 
     private const val TAG = "SecretSavior"
-    private const val APPLY_GAP_MS = 60_000L
-    private const val PREFS = "savior_owner"
-    private const val KEY_SUSPENDED = "suspended"
+
+    /** Nadie más puede quitar estas políticas: repasarlas de vez en cuando basta. */
+    private const val APPLY_GAP_MS = 10 * 60_000L
 
     private val throttle = Throttle(APPLY_GAP_MS)
+
+    /** Para no hablar con el sistema decenas de veces en el hilo principal. */
+    private val background by lazy { Executors.newSingleThreadExecutor(NamedThreads("savior-owner")) }
 
     private fun dpm(c: Context) = c.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
 
@@ -39,16 +45,110 @@ object Owner {
         }
     }
 
-    fun apply(c: Context, force: Boolean = false) = safely("propietaria") { applyInner(c, force) }
+    // --- Lo que preguntan los demás ---------------------------------------------------------
 
-    private fun applyInner(c: Context, force: Boolean) {
+    @Volatile
+    private var enforced: Boolean? = null
+
+    /**
+     * CONTRATO: la app es propietaria, está bloqueada y la protección contra desinstalar y forzar
+     * detención está puesta de verdad (leída del sistema, no supuesta). Se pregunta en cada evento
+     * del guardián: del sistema sólo se lee la primera vez y al aplicar.
+     */
+    fun isEnforced(c: Context): Boolean = enforced ?: readEnforced(c.applicationContext).also { enforced = it }
+
+    /** Antes de Android 11 no hay forma de comprobar lo de forzar detención: no se da por hecho. */
+    private fun readEnforced(c: Context): Boolean = safelyOr("blindaje", false) {
+        val admin = Status.adminComponent(c)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && eligible(c) &&
+            dpm(c).isUninstallBlocked(admin, c.packageName) &&
+            c.packageName in dpm(c).getUserControlDisabledPackages(admin)
+    }
+
+    @Volatile
+    private var managed: Set<String> = emptySet()
+
+    /** CONTRATO: ¿este navegador obedece las políticas de [apply] (sitios bloqueados, sin DNS propio)? */
+    fun managesBrowser(pkg: String): Boolean = pkg in managed
+
+    // --- VPN de reserva ---------------------------------------------------------------------
+
+    /** En memoria basta: con la reserva en uso no hay DNS privado puesto, y sin él [apply] no la quita. */
+    @Volatile
+    private var fallbackVpn = false
+
+    /** CONTRATO: VPN de reserva sin pedir permiso (siempre activa, sin lockdown). Devuelve si se pudo. */
+    fun startFallbackVpn(c: Context): Boolean {
+        fallbackVpn = true // antes de ponerla: si no, un apply() a la vez podría quitarla
+        val ok = safelyOr("VPN de reserva", false) {
+            val admin = Status.adminComponent(c)
+            Status.isDeviceOwner(c) && run {
+                // Sin «lockdown»: el túnel sólo lleva DNS y bloquear lo demás dejaría el móvil sin internet.
+                if (dpm(c).getAlwaysOnVpnPackage(admin) != c.packageName) dpm(c).setAlwaysOnVpnPackage(admin, c.packageName, false)
+                dpm(c).getAlwaysOnVpnPackage(admin) == c.packageName
+            }
+        }
+        fallbackVpn = ok
+        return ok
+    }
+
+    /** CONTRATO: quita la VPN siempre activa que se puso con [startFallbackVpn] o la 4.0.1. */
+    fun stopFallbackVpn(c: Context) = safely("quitar VPN de reserva") {
+        fallbackVpn = false
+        if (!Status.isDeviceOwner(c)) return@safely
+        val admin = Status.adminComponent(c)
+        if (dpm(c).getAlwaysOnVpnPackage(admin) == c.packageName) dpm(c).setAlwaysOnVpnPackage(admin, null, false)
+    }
+
+    // --- Aplicar ----------------------------------------------------------------------------
+
+    /** Lo que hace falta volver a mandar en cuanto cambia, sin esperar a la siguiente ronda. */
+    private data class Inputs(val domains: Set<String>, val filterWorks: Boolean, val adbBlocked: Boolean)
+
+    private var applied: Inputs? = null
+
+    /** Desde el hilo principal sigue en otro y vuelve enseguida; desde los demás, espera a terminar. */
+    fun apply(c: Context, force: Boolean = false) = safely("propietaria") {
         val app = c.applicationContext
-        if (!eligible(app)) return
-        if (!force && !throttle.tryPass(SystemClock.elapsedRealtime())) return
-        val d = dpm(app)
-        val admin = Status.adminComponent(app)
-        val me = app.packageName
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            background.execute { safely("propietaria") { applyInner(app, force) } }
+        } else {
+            applyInner(app, force)
+        }
+    }
 
+    @Synchronized
+    private fun applyInner(c: Context, force: Boolean) {
+        if (!eligible(c)) {
+            enforced = false
+            return
+        }
+        val d = dpm(c)
+        val admin = Status.adminComponent(c)
+        val dns = SystemDns.active(c) != null
+        // Ya filtraba con la VPN antes de ser propietaria: fijarla es lo que deja cerrar sus ajustes.
+        // Lo último: si el filtro está pasando al DNS privado ahora mismo, no se vuelve a fijar.
+        if (!dns && Status.isVpnRunning() && !vpnIsFixed(c) && !SaviorVpnService.halted && SystemDns.active(c) == null) startFallbackVpn(c)
+        val now = Inputs(Store.extraDomains(c), dns || vpnIsFixed(c), Store.adbBlocked(c))
+        if (!throttle.tryPass(SystemClock.elapsedRealtime()) && !force && now == applied) return
+        applied = now
+
+        protectSelf(c, d, admin)
+        // La dejó puesta la 4.0.1. Con el DNS del sistema ya filtrando, las dos a la vez son cero DNS.
+        if (dns && !fallbackVpn) stopFallbackVpn(c)
+        restrict(d, admin, now)
+        explain(c, d, admin)
+        liftOldSuspension(c, d, admin)
+        for (pkg in OwnerPolicy.HIDDEN_APPS) {
+            step("ocultar $pkg") { if (installed(c, pkg)) d.setApplicationHidden(admin, pkg, true) }
+        }
+        manageBrowsers(c, d, admin, now.domains)
+        enforced = readEnforced(c)
+        GuardService.refresh() // con el Blindaje puesto deja de vigilar Ajustes
+    }
+
+    private fun protectSelf(c: Context, d: DevicePolicyManager, admin: ComponentName) {
+        val me = c.packageName
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Sin «Forzar detención» ni «Borrar datos» para nuestro paquete.
             step("setUserControlDisabledPackages") {
@@ -58,117 +158,89 @@ object Owner {
         step("setUninstallBlocked") {
             if (!d.isUninstallBlocked(admin, me)) d.setUninstallBlocked(admin, me, true)
         }
-        step("setAlwaysOnVpnPackage") {
-            // Sin «lockdown»: el túnel sólo lleva DNS y bloquear lo demás dejaría el móvil sin internet.
-            if (d.getAlwaysOnVpnPackage(admin) != me) d.setAlwaysOnVpnPackage(admin, me, false)
-        }
-        step("restricciones") {
-            val have = d.getUserRestrictions(admin)
-            for (r in OwnerPolicy.restrictions(Build.VERSION.SDK_INT, Store.adbBlocked(app))) {
-                if (!have.getBoolean(r, false)) step(r) { d.addUserRestriction(admin, r) }
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            step("setGlobalPrivateDnsModeOpportunistic") {
-                // Sólo si hay DNS estricto: «apagado» y «automático» ya sirven y no hay por qué pisarlos.
-                if (Status.isPrivateDnsStrict(app)) {
-                    d.setGlobalPrivateDnsModeOpportunistic(admin)
-                }
-            }
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            step("POST_NOTIFICATIONS") {
+            step("notificaciones") {
                 val p = Manifest.permission.POST_NOTIFICATIONS
                 if (d.getPermissionGrantState(admin, me, p) != DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED) {
                     d.setPermissionGrantState(admin, me, p, DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED)
                 }
             }
         }
-        for (pkg in OwnerPolicy.HIDDEN_APPS) { // misma lista que GuardService.BLOCKED_APPS
-            step("setApplicationHidden $pkg") {
-                if (installed(app, pkg) && !d.isApplicationHidden(admin, pkg)) d.setApplicationHidden(admin, pkg, true)
-            }
-        }
+        // Al nombrar una propietaria Android apaga la copia de seguridad de Google de todo el teléfono.
+        step("copia de seguridad") { if (!d.isBackupServiceEnabled(admin)) d.setBackupServiceEnabled(admin, true) }
     }
-
-    // --- Navegadores: sin guardián no hay navegador ----------------------------------------
-
-    @Volatile
-    private var brokenSince = SuspendGate.NOT_BROKEN
 
     /**
-     * Se llama en cada ronda de [Watchdog.ensure]. Si la protección lleva ≥ 20 s rota se
-     * suspenden los navegadores; en cuanto vuelve, se devuelven exactamente los suspendidos.
-     * El conjunto va a disco *antes* de suspender, y cada ronda revisa si hay que levantarlo.
+     * La VPN filtra y es la siempre activa. Sin lo segundo no vale para cerrar los ajustes de VPN:
+     * al prohibirlos, Android tira cualquier VPN que no haya fijado la propietaria.
      */
-    @Synchronized
-    fun syncSuspension(c: Context) = safely("suspensión") { syncInner(c) }
+    private fun vpnIsFixed(c: Context): Boolean = safelyOr("VPN siempre activa", false) {
+        Status.isVpnRunning() && dpm(c).getAlwaysOnVpnPackage(Status.adminComponent(c)) == c.packageName
+    }
 
-    private fun syncInner(c: Context) {
-        val app = c.applicationContext
-        val saved = suspended(app)
-        val broken = try {
-            !Status.isVpnRunning() || !Status.isGuardEnabled(app) || Status.isPrivateDnsStrict(app)
-        } catch (e: Throwable) {
-            false // sin poder saberlo no se castiga a nadie
+    private fun restrict(d: DevicePolicyManager, admin: ComponentName, now: Inputs) = step("restricciones") {
+        val have = d.getUserRestrictions(admin)
+        for (r in OwnerPolicy.OBSOLETE) {
+            if (have.getBoolean(r, false)) step("quitar $r") { d.clearUserRestriction(admin, r) }
         }
-        val dec = SuspendGate.decide(
-            eligible = eligible(app), broken = broken, brokenSince = brokenSince,
-            now = SystemClock.elapsedRealtime(), suspended = saved.isNotEmpty(),
-        )
-        brokenSince = dec.brokenSince
-        when (dec.action) {
-            SuspendGate.Action.NONE -> {}
-            SuspendGate.Action.SUSPEND -> step("suspender navegadores") { suspend(app) }
-            SuspendGate.Action.LIFT -> step("devolver navegadores") { lift(app, saved) }
+        for (r in OwnerPolicy.restrictions(Build.VERSION.SDK_INT, now.adbBlocked, now.filterWorks)) {
+            if (!have.getBoolean(r, false)) step(r) { d.addUserRestriction(admin, r) }
         }
     }
 
-    private fun suspend(c: Context) {
-        Browsers.refresh(c) // por si se instaló alguno desde la última vez
-        val targets = SuspendGate.targets(Browsers.all(), protectedPackages(c)) { installed(c, it) }
-        if (targets.isEmpty()) return
-        saveSuspended(c, targets.toSet())
-        dpm(c).setPackagesSuspended(Status.adminComponent(c), targets.toTypedArray(), true)
+    /** Lo que dice Ajustes al tocar algo cerrado; sin esto culpa a «tu administrador de TI». */
+    private fun explain(c: Context, d: DevicePolicyManager, admin: ComponentName) = step("mensajes") {
+        val short = c.getString(R.string.owner_support_short)
+        if (d.getShortSupportMessage(admin)?.toString() != short) d.setShortSupportMessage(admin, short)
+        val long = c.getString(R.string.owner_support_long)
+        if (d.getLongSupportMessage(admin)?.toString() != long) d.setLongSupportMessage(admin, long)
     }
 
-    private fun lift(c: Context, saved: Set<String>) {
-        dpm(c).setPackagesSuspended(Status.adminComponent(c), saved.toTypedArray(), false)
-        saveSuspended(c, emptySet()) // si lanzó (p. ej. ya no somos propietaria), se reintenta
-    }
-
-    /** Lo que nunca se suspende: nosotros, lanzador, teléfono, SMS, Ajustes, SystemUI y el WebView. */
-    private fun protectedPackages(c: Context): Set<String> {
-        val s = HashSet<String>()
-        s += c.packageName
-        s += listOf("com.android.settings", "com.android.systemui", "android")
-        step("lanzador") { homePackage(c)?.let(s::add) }
-        step("teléfono") {
-            val i = Intent(Intent.ACTION_DIAL).setData(android.net.Uri.parse("tel:"))
-            c.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName?.let(s::add)
+    /** La 4.0.1 suspendía los navegadores si fallaba el filtro. Ya no: se devuelven los que dejara así. */
+    private fun liftOldSuspension(c: Context, d: DevicePolicyManager, admin: ComponentName) {
+        val prefs = c.getSharedPreferences("savior_owner", Context.MODE_PRIVATE)
+        val old = prefs.getStringSet("suspended", emptySet()).orEmpty()
+        if (old.isEmpty()) return
+        step("devolver navegadores") {
+            d.setPackagesSuspended(admin, old.toTypedArray(), false)
+            prefs.edit().remove("suspended").apply()
         }
-        step("SMS") { Telephony.Sms.getDefaultSmsPackage(c)?.let(s::add) }
-        step("webview") { WebView.getCurrentWebViewPackage()?.packageName?.let(s::add) }
-        return s
     }
 
-    private fun homePackage(c: Context): String? {
-        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        return c.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    private fun manageBrowsers(c: Context, d: DevicePolicyManager, admin: ComponentName, domains: Set<String>) {
+        val list = OwnerPolicy.blocklist(domains)
+        val done = HashSet<String>()
+        for (pkg in OwnerPolicy.CHROME + OwnerPolicy.CHROME_LIKE) {
+            step("políticas de $pkg") {
+                if (installed(c, pkg)) {
+                    val cur = d.getApplicationRestrictions(admin, pkg)
+                    val same = cur.getString(OwnerPolicy.KEY_BLOCKLIST) == list &&
+                        cur.getString(OwnerPolicy.KEY_DOH) == "off" && cur.getBoolean(OwnerPolicy.KEY_SAFE_SEARCH) &&
+                        cur.getString(OwnerPolicy.KEY_PROXY) == OwnerPolicy.PROXY_NONE
+                    if (!same) {
+                        val next = Bundle(cur) // lo demás que hubiera se conserva
+                        next.putString(OwnerPolicy.KEY_BLOCKLIST, list)
+                        next.putString(OwnerPolicy.KEY_DOH, "off")
+                        next.putBoolean(OwnerPolicy.KEY_SAFE_SEARCH, true)
+                        next.putString(OwnerPolicy.KEY_PROXY, OwnerPolicy.PROXY_NONE)
+                        d.setApplicationRestrictions(admin, pkg, next)
+                    }
+                    if (pkg in OwnerPolicy.CHROME) done += pkg
+                }
+            }
+        }
+        managed = done
     }
 
+    /** Recién instalado: ¿hay que ocultarlo o mandarle las políticas? */
+    fun caresAbout(pkg: String): Boolean =
+        pkg in OwnerPolicy.HIDDEN_APPS || pkg in OwnerPolicy.CHROME || pkg in OwnerPolicy.CHROME_LIKE
+
+    /** Las apps ocultas no cuentan como instaladas. */
     private fun installed(c: Context, pkg: String): Boolean = try {
         c.packageManager.getPackageInfo(pkg, 0)
         true
     } catch (e: PackageManager.NameNotFoundException) {
         false
-    }
-
-    private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    fun suspended(c: Context): Set<String> = prefs(c).getStringSet(KEY_SUSPENDED, emptySet()).orEmpty().toSet()
-
-    private fun saveSuspended(c: Context, set: Set<String>) {
-        prefs(c).edit().putStringSet(KEY_SUSPENDED, set).commit() // commit: tiene que estar en disco ya
     }
 }

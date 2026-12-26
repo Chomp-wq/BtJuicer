@@ -1,5 +1,6 @@
 package com.secretsavior.vpn
 
+import com.secretsavior.filter.Provider
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -69,6 +70,12 @@ object DnsFilter {
         "pscp.tv", "periscope.tv", "vine.co",
     )
 
+    /** Webs que abren otras webs desde su servidor: el teléfono sólo ve el nombre de ellas. */
+    val webProxies: Set<String> = hashSetOf(
+        "croxyproxy.com", "croxyproxy.net", "croxyproxy.rocks", "croxy.net", "croxy.org", "proxysite.com",
+        "blockaway.net", "proxyium.com", "kproxy.com", "hidester.com", "4everproxy.com", "genmirror.com",
+    )
+
     /** Palabras sueltas (separadas por . o -) que sólo aparecen en sitios para adultos. */
     private val blockedTokens = setOf(
         "sex", "sexo", "xxx", "porno", "nude", "nudes", "nsfw", "milf", "camgirls", "sexcams",
@@ -108,6 +115,13 @@ object DnsFilter {
     )
 
     /**
+     * Los nombres de nuestros propios resolutores, que ya filtran: bloquearlos con la VPN puesta
+     * impediría a Android comprobar el DNS privado y volver a él. Sólo ese nombre: el resto del
+     * dominio (cloudflare-dns.com, adguard-dns.com) da DNS cifrado sin filtro.
+     */
+    private val ownResolvers = Provider.entries.mapTo(HashSet()) { it.host }
+
+    /**
      * Dominios canario: un navegador pregunta por ellos para saber si la red quiere que NO
      * active por su cuenta el DNS cifrado. Firefox usa éste, y la señal es que "no exista":
      * una dirección, aunque sea 0.0.0.0, le diría lo contrario.
@@ -134,11 +148,11 @@ object DnsFilter {
     private fun compute(rawName: String): Boolean {
         val name = rawName.trim().trimEnd('.').lowercase()
         if (name.isEmpty()) return false
-        if (matches(name, allowed)) return false
+        if (matches(name, allowed) || matches(name, ownResolvers)) return false
         if (matches(name, extra)) return true
         if (matches(name, blockedDomains)) return true
         if (matches(name, socialBlocked)) return true
-        if (matches(name, encryptedDns)) return true
+        if (matches(name, encryptedDns) || matches(name, webProxies)) return true
         if (name.substringAfterLast('.') in blockedTlds) return true
         val tokens = name.split('.', '-')
         if (tokens.any { it in blockedTokens }) return true

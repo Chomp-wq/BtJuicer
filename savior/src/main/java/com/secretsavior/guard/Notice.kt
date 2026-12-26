@@ -11,7 +11,7 @@ import android.util.Log
 import com.secretsavior.MainActivity
 import com.secretsavior.R
 
-/** La notificación fija que acompaña al filtro mientras corre en primer plano. */
+/** La notificación fija de la VPN de reserva (Android la exige) y los avisos. */
 object Notice {
 
     const val ID = 1
@@ -20,8 +20,8 @@ object Notice {
     fun build(c: Context): Notification {
         val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Protección", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Indica que el filtro de Secret Savior está activo."
+            NotificationChannel(CHANNEL, c.getString(R.string.notice_channel), NotificationManager.IMPORTANCE_LOW).apply {
+                description = c.getString(R.string.notice_channel_text)
                 setShowBadge(false)
             },
         )
@@ -31,7 +31,7 @@ object Notice {
         return Notification.Builder(c, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Secret Savior")
-            .setContentText("Protección activa")
+            .setContentText(c.getString(R.string.notice_vpn))
             .setOngoing(true)
             .setContentIntent(open)
             .build()
@@ -41,10 +41,22 @@ object Notice {
 
     const val ALERT_FILTER = 2
     const val ALERT_GUARD = 3
+    const val ALERT_NETWORK = 4
     private const val ALERT_CHANNEL = "alerts"
     private const val ALERT_GAP_MS = 10 * 60_000L
 
     private val gates = HashMap<Int, Throttle>()
+
+    /** ¿Puede salir un aviso? Sin el permiso (o con el canal apagado) [alert] no se ve. */
+    fun canAlert(c: Context): Boolean = safelyOr("avisos permitidos", false) {
+        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.areNotificationsEnabled() && nm.getNotificationChannel(ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** El motivo del aviso ya pasó. */
+    fun cancel(c: Context, id: Int) = safely("quitar aviso") {
+        (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id)
+    }
 
     /**
      * Aviso de alta importancia, con un mínimo de 10 min entre avisos del mismo tipo; al

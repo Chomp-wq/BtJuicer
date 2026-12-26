@@ -3,10 +3,12 @@ package com.secretsavior.provision
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.secretsavior.data.Store
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import java.io.ByteArrayOutputStream
 import java.security.PrivateKey
 import java.security.cert.Certificate
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -94,15 +96,14 @@ sealed interface AdbState {
 class AdbLink(private val context: Context) {
 
     private companion object {
-        const val DISCOVERY_TIMEOUT_MS = 20_000L
+        const val MAX_PORTS = 4
+        const val CONNECT_TIMEOUT_S = 15L
 
         /**
-         * Ceiling for a single command. Generous on purpose: the privileged
-         * helper starts a process and waits for the Bluetooth link to
-         * renegotiate, which is several seconds of legitimate silence. Anything
-         * past this is not slow, it is gone.
+         * Tope de una orden. Normalmente tarda un par de segundos; es así de largo porque cortar un
+         * Blindaje a medias en un teléfono lento es peor que esperar.
          */
-        const val COMMAND_TIMEOUT_MS = 30_000L
+        const val COMMAND_TIMEOUT_MS = 120_000L
         const val PAIRING_DISCOVERY_TIMEOUT_MS = 60_000L
     }
 
@@ -166,16 +167,30 @@ class AdbLink(private val context: Context) {
             )
         }
 
-    suspend fun connect(manual: Endpoint? = null): Result<Unit> = mutex.withLock {
+    /**
+     * Hasta Android 13 el puerto se anuncia una sola vez, al encender la depuración, y el anuncio se
+     * pierde unos segundos después de que la última app deje de buscar. El puerto sigue valiendo:
+     * se apunta en cuanto se ve y luego se prueba sin depender del anuncio.
+     */
+    suspend fun learnPort() {
+        remember(discovery.findAll(AdbDiscovery.CONNECT_TYPE, PAIRING_DISCOVERY_TIMEOUT_MS).map { it.port })
+    }
+
+    private fun remember(ports: List<Int>) {
+        if (ports.isNotEmpty()) Store.setAdbPorts(context, (ports + Store.adbPorts(context)).distinct().take(MAX_PORTS))
+    }
+
+    suspend fun connect(searchMs: Long): Result<Unit> = mutex.withLock {
         HiddenApi.allow()
 
         val identity = AdbKeys.load(context)
             ?: return fail("Todavía no hay emparejamiento. Empareja primero.")
 
-        val candidates = manual?.let(::listOf) ?: run {
-            _state.value = AdbState.Working("Buscando el puerto de depuración…")
-            discovery.findAll(AdbDiscovery.CONNECT_TYPE, DISCOVERY_TIMEOUT_MS)
-        }
+        val known = Store.adbPorts(context).map { Endpoint(AdbDiscovery.LOOPBACK, it) }
+        if (known.isNotEmpty() && dial(identity, known).isSuccess) return Result.success(Unit)
+
+        _state.value = AdbState.Working("Buscando el puerto de depuración…")
+        val candidates = discovery.findAll(AdbDiscovery.CONNECT_TYPE, searchMs) - known.toSet()
         if (candidates.isEmpty()) {
             return fail(
                 "No se encontró el puerto de depuración inalámbrica. Compruébalo: tiene que " +
@@ -183,21 +198,27 @@ class AdbLink(private val context: Context) {
             )
         }
 
-        return attempt(candidates, "Conectando con") { endpoint ->
+        return dial(identity, candidates)
+    }
+
+    private suspend fun dial(identity: AdbKeys.Identity, candidates: List<Endpoint>): Result<Unit> =
+        attempt(candidates, "Conectando con") { endpoint ->
             // Always a fresh manager. Reusing one because it claims to be
             // connected is how a socket from a previous session got kept alive
             // on paper while answering nothing.
             runCatching { manager?.close() }
             val mgr = ConnectionManager(identity).also { manager = it }
+            // Sin tope, un puerto viejo que ahora sea de otra app y no conteste colgaría esto para siempre.
+            mgr.setTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
             mgr.connect(endpoint.host, endpoint.port)
         }.fold(
             onSuccess = { endpoint ->
+                remember(listOf(endpoint.port))
                 _state.value = AdbState.Connected(endpoint)
                 Result.success(Unit)
             },
             onFailure = { fail(it.message ?: "La conexión falló") },
         )
-    }
 
     /**
      * Tries every candidate and keeps the one that answers.
@@ -319,12 +340,6 @@ class AdbLink(private val context: Context) {
     /** Whether the daemon is still on the other end, as far as the library knows. */
     private fun isLive(): Boolean =
         runCatching { manager?.isConnected == true }.getOrDefault(false)
-
-    /** Drops whatever is there and dials again, for when the socket has gone stale. */
-    suspend fun reconnect(manual: Endpoint? = null): Result<Unit> {
-        disconnect()
-        return connect(manual)
-    }
 
     fun disconnect() {
         runCatching { manager?.close() }

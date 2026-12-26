@@ -6,18 +6,51 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.ProxyInfo
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
-import android.os.SystemClock
 import android.provider.Settings
-import androidx.core.content.PackageManagerCompat
+import com.secretsavior.filter.SystemDns
 import com.secretsavior.vpn.SaviorVpnService
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Preguntas al sistema sobre cada una de las capas de protección. */
 object Status {
+
+    /** Dónde guarda Android los accesos directos de accesibilidad: teclas de volumen, botón, gesto y ajustes rápidos. */
+    val SHORTCUTS = listOf("accessibility_shortcut_target_service", "accessibility_button_targets") +
+        if (Build.VERSION.SDK_INT >= 35) listOf("accessibility_gesture_targets", "accessibility_qs_targets") else emptyList()
+
+    /** El guardián tiene un acceso directo: con él se apaga sin abrir ninguna pantalla. */
+    fun hasGuardShortcut(c: Context): Boolean {
+        // Hasta Android 10 el atajo se apaga con un ajuste aparte, y el nombre del servicio se queda.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+            safelyOr("acceso directo", 1) { Settings.Secure.getInt(c.contentResolver, "accessibility_shortcut_enabled", 1) } == 0
+        ) return false
+        val me = ComponentName(c, GuardService::class.java).flattenToString()
+        return SHORTCUTS.any { safelyOr("acceso directo", false) { A11yList.contains(Settings.Secure.getString(c.contentResolver, it), me) } }
+    }
+
+    /** La red de ahora lleva un proxy: puesto a mano en la Wi-Fi, automático o global. */
+    fun hasProxy(c: Context): Boolean = safelyOr("proxy", false) { proxy(c) != null }
+
+    private fun proxy(c: Context): ProxyInfo? =
+        c.getSystemService(ConnectivityManager::class.java).defaultProxy
+            ?.takeIf { !it.host.isNullOrEmpty() || !Uri.EMPTY.equals(it.pacFileUrl) }
+
+    /**
+     * Los navegadores usan un proxy: los nombres los resuelve él y el filtro no los ve. Con nuestra VPN
+     * llevan el del túnel (ninguno) y no el de la Wi-Fi, que es el que ve esta app por ir fuera. Uno
+     * global sí les llega, y antes de Android 10 también puede llegarles el de la Wi-Fi.
+     */
+    fun proxySkipsFilter(c: Context): Boolean = safelyOr("proxy", false) {
+        val p = proxy(c) ?: return@safelyOr false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !isVpnRunning()) return@safelyOr true
+        val cm = c.getSystemService(ConnectivityManager::class.java)
+        p != cm.getLinkProperties(cm.activeNetwork)?.httpProxy
+    }
 
     fun adminComponent(c: Context) = ComponentName(c, AdminReceiver::class.java)
 
@@ -41,18 +74,23 @@ object Status {
         A11yList.contains(enabled, me)
     }
 
-    /** El usuario ya aceptó el diálogo del sistema de la VPN. */
+    /**
+     * El usuario ya aceptó el diálogo del sistema de la VPN. Cuidado: si es que sí, la pregunta misma
+     * apaga la VPN de otra app que esté puesta. Sólo cuando de verdad se vaya a usar la nuestra.
+     */
     fun isVpnPermitted(c: Context): Boolean = safelyOr("permiso de VPN", false) { VpnService.prepare(c) == null }
+
+    /** Hay alguna forma de filtro puesta (la del sistema o la VPN). */
+    fun isFiltering(c: Context): Boolean =
+        SystemDns.active(c) != null || SaviorVpnService.running
 
     fun isVpnRunning(): Boolean = SaviorVpnService.running
 
     /**
-     * Con DNS privado en modo "nombre de host", Android cifra las consultas hacia
-     * ese proveedor y se salta el filtro. "Automático" y "Desactivado" sirven.
+     * DNS privado fijado en un nombre que no es de los nuestros: Android manda allí las consultas,
+     * sin filtrar, y con él la VPN no resuelve nada. En uno de los nuestros es el filtro.
      */
-    fun isPrivateDnsStrict(c: Context): Boolean = safelyOr("DNS privado", false) {
-        Settings.Global.getString(c.contentResolver, "private_dns_mode") == "hostname"
-    }
+    fun isPrivateDnsStrict(c: Context): Boolean = SystemDns.isStrict(c) && SystemDns.active(c) == null
 
     fun isBatteryExempt(c: Context): Boolean = safelyOr("batería", false) {
         (c.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -90,52 +128,4 @@ object Status {
     } catch (e: Throwable) {
         false
     }
-
-    /** null si no se sabe (Android 9 o anterior, o el filtro aún no ha arrancado). */
-    fun isAlwaysOnVpn(): Boolean? = SaviorVpnService.alwaysOn
-
-    /**
-     * «Pausar la actividad si no se usa» apagado: si no, Android puede detener la app sola. En MIUI
-     * `isAutoRevokeWhitelisted` no refleja su propia pantalla: se pregunta a androidx, que resuelve
-     * la API 30/31 y el respaldo de versiones anteriores. La respuesta es asíncrona, así que se
-     * guarda y se refresca (al volver a la app y, como mucho cada 3 s, al consultarla).
-     */
-    fun isAutoRevokeExempt(c: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
-        if (SystemClock.elapsedRealtime() - unusedAt > UNUSED_REFRESH_MS) refreshUnusedRestrictions(c)
-        return UnusedApps.isDone(unusedStatus)
-    }
-
-    @Volatile
-    private var unusedStatus: Int? = null
-    private var unusedAt = -UNUSED_REFRESH_MS
-    private val unusedBusy = AtomicBoolean(false)
-    private val unusedBg by lazy {
-        Executors.newSingleThreadExecutor { r -> Thread(r, "savior-unused").apply { isDaemon = true } }
-    }
-
-    /** Fuera del hilo principal: el consultante puede hablar con otros procesos. */
-    fun refreshUnusedRestrictions(c: Context) {
-        unusedAt = SystemClock.elapsedRealtime()
-        if (!unusedBusy.compareAndSet(false, true)) return
-        val app = c.applicationContext
-        try {
-            unusedBg.execute {
-                try {
-                    val f = PackageManagerCompat.getUnusedAppRestrictionsStatus(app)
-                    f.addListener({
-                        unusedStatus = try { f.get() } catch (e: Throwable) { null }
-                        unusedBusy.set(false)
-                    }, Runnable::run)
-                } catch (e: Throwable) {
-                    Safe.failed("pausa por inactividad", e)
-                    unusedBusy.set(false)
-                }
-            }
-        } catch (e: Throwable) {
-            unusedBusy.set(false)
-        }
-    }
-
-    private const val UNUSED_REFRESH_MS = 3_000L
 }

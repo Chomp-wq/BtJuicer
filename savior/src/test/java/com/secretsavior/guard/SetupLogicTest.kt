@@ -1,6 +1,5 @@
 package com.secretsavior.guard
 
-import androidx.core.content.UnusedAppRestrictionsConstants as U
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,17 +38,5 @@ class SetupLogicTest {
         assertFalse(SwitchText.isOn(false, "Activado", "Apagado"))
         assertFalse(SwitchText.isOn(false, null, null))
         assertFalse(SwitchText.isOn(false))
-    }
-
-    @Test
-    fun `estado de pausa por inactividad`() {
-        assertTrue(UnusedApps.isDone(U.FEATURE_NOT_AVAILABLE))
-        assertTrue(UnusedApps.isDone(U.DISABLED))
-        assertFalse(UnusedApps.isDone(U.API_30_BACKPORT))
-        assertFalse(UnusedApps.isDone(U.API_30))
-        assertFalse(UnusedApps.isDone(U.API_31))
-        assertTrue(UnusedApps.isDone(U.ERROR))
-        assertTrue(UnusedApps.isDone(null))
-        assertTrue(UnusedApps.isDone(99))
     }
 }

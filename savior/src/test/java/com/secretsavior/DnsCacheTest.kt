@@ -182,33 +182,18 @@ class DnsCacheTest {
     }
 
     @Test
-    fun forgetStaleKeepsFreshEntriesServed() {
+    fun forgettingDropsEverythingAndLaterEntriesWorkAsUsual() {
         val c = cache()
-        c.store(query("example.com"), response("example.com", listOf(a(60))))
-        now += 10_000
-        c.forgetStale()
-        val hit = c.lookup(query("example.com"))!!
-        assertFalse(hit.stale)
-    }
-
-    @Test
-    fun forgetStaleStopsServingExpiredEntriesStoredBefore() {
-        val c = cache()
-        c.store(query("example.com"), response("example.com", listOf(a(30))))
-        now += 31_000 // caducada: se serviría como caducada
-        c.forgetStale()
-        assertNull(c.lookup(query("example.com")))
-        assertEquals(0, c.size) // y se tira
-    }
-
-    @Test
-    fun entriesStoredAfterForgetStaleAreServedStaleNormally() {
-        val c = cache()
-        c.forgetStale()
-        now += 1_000
-        c.store(query("example.com"), response("example.com", listOf(a(30))))
+        c.store(query("fresh.com"), response("fresh.com", listOf(a(86_400)))) // un secuestro con TTL de un día
+        c.store(query("old.com"), response("old.com", listOf(a(30))))
         now += 31_000
-        assertTrue(c.lookup(query("example.com"))!!.stale)
+        c.forget(0)
+        assertNull(c.lookup(query("fresh.com")))
+        assertNull(c.lookup(query("old.com")))
+        assertEquals(0, c.size)
+        c.store(query("old.com"), response("old.com", listOf(a(30))))
+        now += 31_000
+        assertTrue(c.lookup(query("old.com"))!!.stale)
     }
 
     @Test
@@ -353,16 +338,16 @@ class DnsCacheTest {
     // --- Popularidad (calentamiento tras cambiar de red) ----------------------------------
 
     @Test
-    fun hottestReturnsTheMostServedQueriesFirst() {
-        val c = cache()
-        for (n in listOf("a.com", "b.com", "c.com")) c.store(query(n), response(n))
-        repeat(5) { c.lookup(query("b.com")) }
-        repeat(2) { c.lookup(query("a.com")) }
-        // c.com nunca se sirvió: no es popular
-        val hot = c.hottest(10).map { DnsPacket.questionKey(it) }
-        assertEquals(listOf("b.com/1/1", "a.com/1/1"), hot)
-        assertEquals(listOf("b.com/1/1"), c.hottest(1).map { DnsPacket.questionKey(it) })
-        assertTrue(c.hottest(0).isEmpty())
+    fun forgettingReturnsTheMostServedQueriesFirst() {
+        fun served(): DnsCache = cache().also { c ->
+            for (n in listOf("a.com", "b.com", "c.com")) c.store(query(n), response(n))
+            repeat(5) { c.lookup(query("b.com")) }
+            repeat(2) { c.lookup(query("a.com")) }
+            // c.com nunca se sirvió: no es popular
+        }
+        assertEquals(listOf("b.com/1/1", "a.com/1/1"), served().forget(10).map { DnsPacket.questionKey(it) })
+        assertEquals(listOf("b.com/1/1"), served().forget(1).map { DnsPacket.questionKey(it) })
+        assertTrue(served().forget(0).isEmpty())
     }
 
     @Test
@@ -373,19 +358,14 @@ class DnsCacheTest {
         c.store(query("a.com"), response("a.com", listOf(a(60, 7)))) // la renovación
         c.store(query("b.com"), response("b.com"))
         c.lookup(query("b.com"))
-        assertEquals("a.com/1/1", DnsPacket.questionKey(c.hottest(1).single()))
+        assertEquals("a.com/1/1", DnsPacket.questionKey(c.forget(1).single()))
     }
 
     @Test
-    fun hottestSkipsNegativesAndReturnsCopies() {
+    fun namesThatDoNotExistAreNotWorthWarmingUp() {
         val c = cache()
         c.store(query("gone.com"), response("gone.com", answers = emptyList(), authority = listOf(soa(60, 60)), rcode = 3))
         repeat(3) { c.lookup(query("gone.com")) }
-        assertTrue(c.hottest(5).isEmpty())
-        c.store(query("a.com", id = 0x4242), response("a.com"))
-        c.lookup(query("a.com"))
-        val q = c.hottest(1).single()
-        q[0] = 0
-        assertEquals(0x4242, id(c.hottest(1).single()))
+        assertTrue(c.forget(5).isEmpty())
     }
 }

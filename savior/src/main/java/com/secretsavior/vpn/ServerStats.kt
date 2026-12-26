@@ -67,7 +67,7 @@ class ServerStats(
         return base + recent * MISS_COST_MS + (if (losing(s)) BACK_OF_THE_LINE else 0.0)
     }
 
-    /** De mejor a peor; los empates conservan el orden de la lista (CleanBrowsing primero). */
+    /** De mejor a peor; los empates conservan el orden de la lista. */
     fun order(list: List<InetSocketAddress>): List<InetSocketAddress> = list.sortedBy { cost(it) }
 
     /**

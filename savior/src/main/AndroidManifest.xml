@@ -29,7 +29,7 @@
 
     <!-- Visibilidad de paquetes (Android 11+). Sin ella getResourcesForApplication, getPackageInfo y
          resolveActivity no ven estas apps: ni se leen sus textos en cualquier idioma (Labels.kt),
-         ni se reconoce X, el lanzador o el teléfono (Owner.kt). Sin QUERY_ALL_PACKAGES. -->
+         ni se reconoce X (Owner.kt). Sin QUERY_ALL_PACKAGES. -->
     <queries>
         <package android:name="com.android.settings" />
         <package android:name="com.miui.securitycenter" />
@@ -38,17 +38,7 @@
         <package android:name="com.twitter.android" />
         <package android:name="com.twitter.android.lite" />
 
-        <!-- Lanzador y teléfono: protectedPackages() no los suspende. -->
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.HOME" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.DIAL" />
-            <data android:scheme="tel" />
-        </intent>
-
-        <!-- Qué apps son navegadores (ver guard/Browsers.kt). -->
+        <!-- Qué apps son navegadores (guard/Browsers.kt), también las que Owner.kt oculta o gobierna. -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
@@ -120,6 +110,17 @@
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Con el Blindaje (propietaria del dispositivo) Android enlaza solo este servicio y
+             mantiene vivo el proceso, sin notificación. -->
+        <service
+            android:name=".guard.KeeperService"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_SERVICE" />
             </intent-filter>
         </service>
 

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- El mismo fondo que ui/Theme.kt: si no, al abrir la app se ve un destello blanco. -->
     <style name="Theme.SecretSavior" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowBackground">#F7F8F6</item>
     </style>
 </resources>

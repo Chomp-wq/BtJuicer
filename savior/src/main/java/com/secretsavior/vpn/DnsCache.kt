@@ -4,7 +4,7 @@ package com.secretsavior.vpn
  * Caché de respuestas DNS con "serve-stale" y prefetch. Sin Android: se prueba suelto.
  *
  * Por qué: toda consulta que no está en la caché del propio Android paga una ida y vuelta
- * entera hasta CleanBrowsing (40–150 ms, más con datos móviles). Las CDN usan TTL cortos
+ * entera hasta el resolutor (más con datos móviles). Las CDN usan TTL cortos
  * (20–60 s), así que los mismos nombres se vuelven a pedir sin parar y casi cada conexión
  * espera ese viaje. Servir al momento una respuesta algo caducada y renovarla en segundo
  * plano (RFC 8767 "serve-stale"; Unbound lo llama serve-expired y AdGuard "optimistic cache")
@@ -50,7 +50,7 @@ class DnsCache(
         val ttlOffsets: IntArray,
         /** Fin de la pregunta dentro de [response]. */
         val questionEnd: Int,
-        /** La consulta que la originó, para poder renovarla tras un cambio de red (ver [hottest]). */
+        /** La consulta que la originó, para poder repetirla tras un cambio de red (ver [forget]). */
         val query: ByteArray,
         /** Veces que se sirvió: lo popular se renueva primero. Se conserva al renovar la entrada. */
         var hits: Int = 0,
@@ -64,33 +64,22 @@ class DnsCache(
     private var staleCount = 0
     private var missCount = 0
 
-    /** Las entradas guardadas antes de este instante no se sirven caducadas (ver [forgetStale]). */
-    private var staleCutoff = Long.MIN_VALUE
-
     /** Contestadas con una respuesta vigente, contestadas con una caducada, y sin respuesta. */
     val hits: Int get() = synchronized(lock) { hitCount }
     val staleHits: Int get() = synchronized(lock) { staleCount }
     val misses: Int get() = synchronized(lock) { missCount }
 
     /**
-     * Deja de servir caducadas las respuestas guardadas hasta ahora; vigentes (dentro de su TTL)
-     * siguen valiendo. Se llama al cambiar de red: lo que contestó otra red (un Wi-Fi de hotel o
-     * de portal cautivo que secuestra el DNS, por ejemplo) no debe reutilizarse durante horas al
-     * salir de ella. Dentro de su TTL sí es aceptable, y es lo que hace también la caché de
-     * Android. Lo guardado después de esta llamada se sirve caducado con normalidad.
+     * Olvida todo lo guardado y devuelve las consultas de las [n] entradas más servidas (con datos,
+     * no negativas), de más a menos. Se llama al cambiar de red: un Wi-Fi que secuestra el DNS da
+     * direcciones suyas con el TTL que quiere (hasta un día), y servirlas ya fuera de él deja esos
+     * sitios rotos. La caché de Android también es de cada red. Las más usadas se vuelven a pedir
+     * enseguida, así que la primera página en la red nueva casi no lo nota.
      */
-    fun forgetStale() {
-        val t = clock()
-        synchronized(lock) { staleCutoff = t }
-    }
-
-    /**
-     * Las consultas de las [n] entradas más servidas (con datos, no negativas), de más a menos. Tras
-     * cambiar de red se renuevan: los nombres que se usan sin parar ya estarán resueltos para la red
-     * nueva cuando la primera página los pida. Copias: quien llama puede tocarlas.
-     */
-    fun hottest(n: Int): List<ByteArray> = synchronized(lock) {
-        map.values.filter { it.hits > 0 && !it.negative }.sortedByDescending { it.hits }.take(n).map { it.query.copyOf() }
+    fun forget(n: Int): List<ByteArray> = synchronized(lock) {
+        val hottest = map.values.filter { it.hits > 0 && !it.negative }.sortedByDescending { it.hits }.take(n).map { it.query }
+        map.clear()
+        hottest
     }
 
     /** Entradas guardadas ahora mismo. */
@@ -137,7 +126,7 @@ class DnsCache(
                 val refresh = !e.negative && remaining < maxOf(ttlMs / 10, PREFETCH_MIN_MS)
                 return Hit(out, stale = false, needsRefresh = refresh)
             }
-            if (!e.negative && age - ttlMs < maxStaleMs && e.storedAt >= staleCutoff) {
+            if (!e.negative && age - ttlMs < maxStaleMs) {
                 for (o in e.ttlOffsets) put32(out, o, staleTtlSec.toLong())
                 return Hit(out, stale = true, needsRefresh = true)
             }

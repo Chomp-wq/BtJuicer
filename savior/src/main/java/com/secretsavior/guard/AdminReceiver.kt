@@ -3,8 +3,11 @@ package com.secretsavior.guard
 import android.app.admin.DeviceAdminReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import com.secretsavior.R
 import com.secretsavior.data.Store
+import com.secretsavior.provision.Provisioner
 
 /**
  * Mientras esta app sea administrador del dispositivo, Android no deja
@@ -14,22 +17,35 @@ import com.secretsavior.data.Store
 class AdminReceiver : DeviceAdminReceiver() {
 
     /**
-     * El administrador se pide al final, con «Activar y bloquear»: es el momento en que se
-     * bloquea. También ocurre al volverse propietaria del dispositivo (que lo activa sola).
+     * Ser administrador bloquea. Pero `dpm set-device-owner` lo activa *antes* de saber si podrá
+     * terminar, y si no puede lo quita: bloquear aquí mismo encerraría a quien aún no ha activado
+     * nada. Por eso se mira un poco después si sigue puesto ([Store.isLocked] bloquea entonces).
+     * Si el proceso muere mientras tanto da igual: la siguiente vez que se pregunte, bloqueará.
      */
-    override fun onEnabled(context: Context, intent: Intent) {
-        safely("administrador activado") {
-            Store.lock(context)
-            Store.setPendingCommit(context, false)
-            Watchdog.ensure(context)
-        }
+    override fun onEnabled(context: Context, intent: Intent) = safely("administrador activado") {
+        val app = context.applicationContext
+        Handler(Looper.getMainLooper()).postDelayed({
+            safely("administrador activado") {
+                // Con un intento en marcha lo remata Provisioner, que sí sabe cómo acabó.
+                if (!Provisioner.settingOwner && Store.isLocked(app)) {
+                    Watchdog.ensure(app)
+                }
+            }
+        }, SETTLE_MS)
     }
 
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence =
         safelyOr("aviso de administrador", "") { context.getString(R.string.admin_warning) }
 
     /** Si pese a todo se desactiva, la app lo nota y pide volver a activarlo. */
-    override fun onDisabled(context: Context, intent: Intent) {
-        safely("administrador desactivado") { if (Store.isLocked(context)) Watchdog.nag(context) }
+    override fun onDisabled(context: Context, intent: Intent) = safely("administrador desactivado") {
+        // Durante un intento de Blindaje lo quita el propio Android; el resultado ya lo cuenta.
+        // [Store.lockedAt] y no isLocked: aquí Android aún la da por administradora, y un intento
+        // fallido desde un ordenador dejaría bloqueado a quien no había bloqueado nada.
+        if (!Provisioner.settingOwner && Store.lockedAt(context) > 0L) Watchdog.nag(context)
+    }
+
+    private companion object {
+        const val SETTLE_MS = 3_000L
     }
 }

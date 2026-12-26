@@ -34,6 +34,8 @@ class Srv(
     @Volatile var delayMs: Long = 0,
     @Volatile var ttl: Int = 300,
     @Volatile var servfail: Boolean = false,
+    /** Qué error es: 2 SERVFAIL, 5 REFUSED. */
+    val rcode: Int = 2,
 ) : AutoCloseable {
     val socket = DatagramSocket(0, InetAddress.getLoopbackAddress())
     val address = InetSocketAddress(InetAddress.getLoopbackAddress(), socket.localPort)
@@ -70,7 +72,7 @@ class Srv(
         val out = ByteArrayOutputStream()
         out.write(query, 0, 2)
         if (servfail) {
-            out.write(byteArrayOf(0x81.toByte(), 0x82.toByte(), 0, 1, 0, 0, 0, 0, 0, 0))
+            out.write(byteArrayOf(0x81.toByte(), (0x80 or rcode).toByte(), 0, 1, 0, 0, 0, 0, 0, 0))
             out.write(query, 12, end - 12)
             return out.toByteArray()
         }

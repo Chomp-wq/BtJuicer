@@ -1,6 +1,7 @@
 package com.secretsavior
 
 import com.secretsavior.guard.ContentRules
+import com.secretsavior.filter.Provider
 import com.secretsavior.vpn.DnsFilter
 import com.secretsavior.vpn.DnsPacket
 import com.secretsavior.vpn.IpPacket
@@ -39,6 +40,14 @@ class FilterTest {
     @Test
     fun blocksEncryptedDnsProviders() {
         for (d in listOf("dns.google", "cloudflare-dns.com", "mozilla.cloudflare-dns.com"))
+            assertTrue(d, DnsFilter.isBlocked(d))
+    }
+
+    @Test
+    fun theNamesOfOurOwnResolversAreNotBlocked() {
+        for (p in Provider.entries) assertFalse(p.host, DnsFilter.isBlocked(p.host))
+        // el resto de esos dominios da DNS cifrado sin filtro
+        for (d in listOf("cloudflare-dns.com", "security.cloudflare-dns.com", "adguard-dns.com", "dns.adguard-dns.com", "unfiltered.adguard-dns.com"))
             assertTrue(d, DnsFilter.isBlocked(d))
     }
 

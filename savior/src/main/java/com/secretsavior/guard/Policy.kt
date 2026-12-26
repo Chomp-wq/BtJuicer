@@ -22,7 +22,7 @@ object Policy {
     }
 
     /** Lo mismo que Store.Grace; copia propia para que esto no dependa de Android. */
-    enum class Grace { BATTERY, AUTOSTART, NOTIFICATION_ACCESS, ALWAYS_ON_VPN, AUTO_REVOKE }
+    enum class Grace { BATTERY, AUTOSTART, NOTIFICATION_ACCESS, ALWAYS_ON_VPN, AUTO_REVOKE, PRIVATE_DNS, DEV_OPTIONS }
 
     class Input(
         val surface: Surface,
@@ -40,13 +40,18 @@ object Policy {
         val strict: Boolean,
         val grace: Grace?,
         val adminActive: Boolean,
-        val privateDnsStrict: Boolean,
+        /** Hay filtro puesto, por DNS privado o por la VPN: cambiar el uno o restablecer la red lo quita. */
+        val filterOn: Boolean,
         val vpnPermitted: Boolean,
         val devBlocked: Boolean,
         /** Hace poco se vio una pantalla que nombraba a la app. */
         val recentOurs: Boolean,
         /** Segundo espacio de Xiaomi (com.miui.securitycore): cualquier fila de usuarios cierra. */
         val secondSpaceSurface: Boolean = false,
+        /** El autoencendido ya se vio puesto: no hace falta volver a esa lista. */
+        val autostartSeen: Boolean = false,
+        /** La red de ahora ya lleva un proxy. */
+        val proxyOn: Boolean = false,
     )
 
     class Verdict(
@@ -66,6 +71,9 @@ object Policy {
 
     /** Un diálogo de confirmación tiene pocos textos: título, mensaje y dos botones. */
     const val DIALOG_MAX_TEXTS = 12
+
+    /** Con menos (título, mensaje, un botón), el diálogo de desinstalar aún no dice de qué app es. */
+    const val DIALOG_LOADED_TEXTS = 3
 
     private fun has(mask: Int, bits: Int) = mask and bits != 0
 
@@ -101,6 +109,9 @@ object Policy {
         return true
     }
 
+    /** Vincular por depuración inalámbrica se hace desde la app: mientras tanto esas pantallas se abren. */
+    private fun devClosed(devBlocked: Boolean, grace: Grace?) = devBlocked && grace != Grace.DEV_OPTIONS
+
     /** Lista de autoinicio del fabricante: por la clase de la ventana o su título, nunca por una fila. */
     fun autostartList(kind: Int, titleMask: Int): Boolean =
         has(kind, WinKind.AUTOSTART) || has(titleMask, Concept.AUTOSTART)
@@ -119,13 +130,13 @@ object Policy {
         strict: Boolean,
         devBlocked: Boolean,
     ): Boolean {
-        // Accesibilidad no se vuelve a abrir mientras el guardián viva: sin excepciones ni gracia.
-        if (has(titleMask, Concept.ACCESSIBILITY)) return true
+        // El instalador, los permisos y la VPN se leen antes de decidir: su título es el de otra app.
         if (!settingsLike) return false
-        if (has(kind, WinKind.ACCESSIBILITY)) return true
+        // Accesibilidad no se vuelve a abrir mientras el guardián viva: sin excepciones ni gracia.
+        if (has(titleMask, Concept.ACCESSIBILITY) || has(kind, WinKind.ACCESSIBILITY)) return true
         if (has(kind, WinKind.USERS) || usersTitle) return true
         if (adminActive && has(kind, WinKind.APN)) return true
-        if (devBlocked && (has(kind, WinKind.DEV) || has(titleMask, Concept.DEVELOPER_OPTIONS))) return true
+        if (devClosed(devBlocked, grace) && (has(kind, WinKind.DEV) || has(titleMask, Concept.DEVELOPER_OPTIONS))) return true
         if (adminActive && has(titleMask, Concept.OURS) &&
             !graceAllows(grace, Concept.OURS or (titleMask and Concept.NOTIFICATION_ACCESS), kind, false, strict)
         ) {
@@ -139,10 +150,11 @@ object Policy {
         val strong = has(i.mask, Concept.STRONG)
         val settingsLike = i.surface == Surface.SETTINGS || i.surface == Surface.VENDOR
         val allowed = ours && graceAllows(i.grace, i.mask, i.kind, i.dangerId, i.strict)
+        val devClosed = devClosed(i.devBlocked, i.grace)
 
         // Filas que se tapan (sólo Ajustes y fabricante dibujan capas).
         var shield = Concept.ACCESSIBILITY or Concept.USERS_SECOND_SPACE
-        if (i.devBlocked) shield = shield or Concept.DEVELOPER_OPTIONS or Concept.BUILD_NUMBER
+        if (devClosed) shield = shield or Concept.DEVELOPER_OPTIONS or Concept.BUILD_NUMBER
         if (ours) {
             shield = shield or Concept.STRONG or Concept.DEACTIVATE_ADMIN
             if (has(i.kind, WinKind.ADMIN)) shield = shield or Concept.DEACTIVATE_ADMIN_WEAK
@@ -151,19 +163,26 @@ object Policy {
         }
         if (i.grace == Grace.ALWAYS_ON_VPN) shield = shield or Concept.VPN_DISCONNECT_FORGET or Concept.LOCKDOWN_TOGGLE
         val shieldOurs = ours && !allowed
-        val keep = settingsLike && i.texts < LOADED_TEXTS
+        val keep = if (i.surface == Surface.INSTALLER) {
+            has(i.kind, WinKind.UNINSTALL) && !ours && i.texts < DIALOG_LOADED_TEXTS
+        } else {
+            settingsLike && i.texts < LOADED_TEXTS
+        }
 
         fun verdict(close: Boolean) = Verdict(close, shield, shieldOurs, shieldIds = ours, keepCover = keep && !close)
 
         when (i.surface) {
-            // Instalar una actualización nombra a la app sin ser un riesgo: sólo se cierra la
-            // desinstalación (por su texto, por la clase de la ventana o por el id de su botón).
+            // Desinstalar otra app no es asunto nuestro, e instalar (también una actualización de
+            // ésta, que la nombra) no se cierra nunca. Sólo la desinstalación que nombra a la app.
             Surface.INSTALLER -> return verdict(
-                has(i.kind, WinKind.UNINSTALL) || has(i.mask, Concept.STRONG or Concept.DEACTIVATE_ADMIN) || i.dangerId,
+                ours && !has(i.kind, WinKind.INSTALL) &&
+                    (has(i.kind, WinKind.UNINSTALL) || has(i.mask, Concept.STRONG or Concept.DEACTIVATE_ADMIN) || i.dangerId),
             )
             // Sin permiso de VPN aún, el diálogo es el de pedirlo: se deja. Con permiso, cualquiera que
             // nombre a la app es el de «Desconectar».
             Surface.VPN_DIALOGS -> return verdict(i.vpnPermitted && ours)
+            // «¿Permitir que Secret Savior te envíe notificaciones?»: conceder no apaga nada.
+            Surface.PERMISSIONS -> if (has(i.kind, WinKind.GRANT)) return verdict(false)
             else -> Unit
         }
 
@@ -173,11 +192,12 @@ object Policy {
         if (!i.adminActive) return verdict(false)
 
         if (has(i.kind, WinKind.USERS)) return verdict(true)
-        if (i.devBlocked && has(i.kind, WinKind.DEV)) return verdict(true)
+        if (devClosed && has(i.kind, WinKind.DEV)) return verdict(true)
         if (i.secondSpaceSurface && has(i.mask, Concept.USERS_SECOND_SPACE)) return verdict(true)
         // Un proxy manual resuelve el DNS fuera del teléfono y se salta el filtro.
         // Igual el campo de PAC (proxy automático) y el editor de APN (su campo «Proxy»).
-        if (settingsLike && (has(i.mask, Concept.PROXY_EDITOR) || has(i.kind, WinKind.APN))) return verdict(true)
+        // Con uno ya puesto se deja llegar: hay que poder quitarlo, y mientras tanto no se navega.
+        if (settingsLike && (has(i.mask, Concept.PROXY_EDITOR) && !i.proxyOn || has(i.kind, WinKind.APN))) return verdict(true)
         // El diálogo de confirmación de parar/desinstalar/borrar no nombra a la app: sólo pregunta.
         if (!ours && strong && i.texts <= DIALOG_MAX_TEXTS && i.recentOurs) return verdict(true)
 
@@ -185,7 +205,8 @@ object Policy {
             // Las listas del optimizador nombran a la app sin peligro (se congelaba la app de
             // Seguridad): sólo se cierra su ficha, reconocida por lo que ofrece (palabras, id de
             // botón, clase de la ventana) o, si el idioma no se conoce, por nombrar a la app.
-            if (i.autostartList) return verdict(true)
+            // Encendido de fábrica o visto encendido, no se vuelve a abrir. Si falta, la app abre la puerta una vez.
+            if (i.autostartList) return verdict(i.grace != Grace.AUTOSTART || i.autostartSeen)
             if (ours && (strong || i.dangerId || has(i.kind, WinKind.APP_DETAILS or WinKind.ADMIN) || i.strict)) {
                 return verdict(true)
             }
@@ -194,9 +215,9 @@ object Policy {
         }
 
         if (ours) return verdict(!allowed)
-        // Con DNS privado estricto los navegadores quedan cerrados; hay que dejar llegar al editor
-        // para quitarlo, o se quedarían cerrados para siempre.
-        if (has(i.mask, Concept.PRIVATE_DNS_EDITOR) && !i.privateDnsStrict) return verdict(true)
+        // El filtro es ese ajuste: con él puesto no se toca. Sin filtro, el usuario tiene que poder
+        // llegar para ponerlo (o para quitar un nombre ajeno que lo deja sin internet).
+        if (has(i.mask, Concept.PRIVATE_DNS_EDITOR) && i.filterOn && i.grace != Grace.PRIVATE_DNS) return verdict(true)
         return verdict(false)
     }
 }

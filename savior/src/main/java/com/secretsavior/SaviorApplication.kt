@@ -3,7 +3,10 @@ package com.secretsavior
 import android.app.Application
 import android.os.Looper
 import android.util.Log
+import com.secretsavior.filter.FilterKeeper
 import com.secretsavior.guard.UncaughtPolicy
+import com.secretsavior.guard.safely
+import com.secretsavior.provision.Provisioner
 
 /**
  * Un solo proceso para la interfaz, el guardián y el túnel VPN: si cae por una excepción en un
@@ -33,5 +36,7 @@ class SaviorApplication : Application() {
             }
         } catch (_: Throwable) {
         }
+        Provisioner.clearStale(this)
+        safely("arranque del filtro") { FilterKeeper.startIfWanted(this) }
     }
 }

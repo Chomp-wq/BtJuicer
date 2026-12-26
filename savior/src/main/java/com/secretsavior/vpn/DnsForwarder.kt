@@ -34,6 +34,10 @@ import java.util.concurrent.atomic.AtomicLong
  * entregarse como suya; el cliente la descarta por no ser su pregunta y se queda esperando una
  * respuesta que ya no llega, con segundos de parón.
  *
+ * Un error del servidor (SERVFAIL, REFUSED...) no es una respuesta: como se pregunta a varios, el
+ * que falla suele ser el más rápido, y antes ganaba al que iba a contestar bien. Se guarda y se
+ * espera a los demás, un poco: si nadie da nada mejor, se entrega.
+ *
  * Paquetes por consulta ([ServerStats]): sale a los dos mejores primarios (uno por familia si hay
  * IPv6), y pasado un retraso adaptativo (2,5 × el mejor RTT, 150–800 ms) se pregunta además a los
  * demás, [fallbacks] incluidos. Sin respuesta en [giveUpAfterMs] se contesta null (o con la
@@ -120,6 +124,16 @@ class DnsForwarder(
 
         /** A quién se le preguntó y cuándo (la primera vez): sólo de ellos se acepta respuesta. */
         val sentAt = ConcurrentHashMap<InetSocketAddress, Long>()
+
+        /** Quiénes contestaron con un error, y el primero de esos errores. */
+        val refusedBy: MutableSet<InetSocketAddress> = ConcurrentHashMap.newKeySet()
+
+        @Volatile
+        var error: ByteArray? = null
+
+        /** Ya se preguntó a todos. */
+        @Volatile
+        var wide = false
 
         private val waiters = ArrayList<Waiter>(1)
         private var finished = false
@@ -303,6 +317,7 @@ class DnsForwarder(
         if (ck != null && inflight.putIfAbsent(ck, p) == null) p.coalesceKey = ck
 
         val primariesDown = now() < primariesDownUntil
+        p.wide = primariesDown
         dispatch(p, wide = primariesDown)
         val hedge = escalateAfterMs ?: stats.hedgeDelayMs(primaries)
         val direct = primariesDown || hedge >= giveUpAfterMs
@@ -370,16 +385,67 @@ class DnsForwarder(
 
     private fun escalate(id: Int, p: Pending, hedge: Long) {
         if (pending[id] !== p) return
+        if (p.error != null) { // alguien contestó, aunque mal: el enlace vive y no es un primario mudo
+            askEveryoneAfterError(id, p)
+            return
+        }
         val t = now()
         escalationStreak = if (t - lastEscalation < STREAK_WINDOW_MS) escalationStreak + 1 else 1
         lastEscalation = t
         if (escalationStreak >= STREAK_TO_MARK_DOWN) primariesDownUntil = t + DOWN_FOR_MS
         for (a in p.sentAt.keys) stats.missed(a) // a quienes se preguntó y no contestaron a tiempo
+        p.wide = true
         dispatch(p, wide = true)
         p.timer = timers.schedule(safe { expire(id, p) }, maxOf(1L, giveUpAfterMs - hedge), TimeUnit.MILLISECONDS)
     }
 
+    /** [from] contestó con un error: se guarda y se espera a los demás, pero no los cuatro segundos. */
+    private fun hold(id: Int, p: Pending, from: InetSocketAddress, error: ByteArray) {
+        if (!p.refusedBy.add(from)) return
+        stats.missed(from)
+        detector.answered()
+        synchronized(p.refusedBy) {
+            val first = p.error == null
+            if (first) p.error = error
+            val everyoneFailed = p.refusedBy.containsAll(p.sentAt.keys)
+            when {
+                everyoneFailed && p.wide -> deliverError(id, p)
+                everyoneFailed -> askEveryoneAfterError(id, p)
+                first && p.wide -> endIn(ERROR_GRACE_MS, id, p)
+                // si no, la escalada ya está programada y llega antes que el abandono
+            }
+        }
+    }
+
+    private fun askEveryoneAfterError(id: Int, p: Pending) {
+        if (p.wide) return
+        p.wide = true
+        dispatch(p, wide = true)
+        endIn(ERROR_GRACE_MS, id, p)
+    }
+
+    private fun endIn(ms: Long, id: Int, p: Pending) {
+        p.timer?.cancel(false)
+        try {
+            p.timer = timers.schedule(safe { deliverError(id, p) }, ms, TimeUnit.MILLISECONDS)
+        } catch (e: RejectedExecutionException) {
+            deliverError(id, p)
+        }
+    }
+
+    private fun deliverError(id: Int, p: Pending) {
+        if (!pending.remove(id, p)) return
+        p.timer?.cancel(false)
+        release(p)
+        noteLatency(now() - p.startedAt)
+        deliverAll(p, p.error)
+    }
+
     private fun expire(id: Int, p: Pending) {
+        if (p.error != null) {
+            deliverError(id, p)
+            return
+        }
         if (!pending.remove(id, p)) return
         release(p)
         failed.incrementAndGet()
@@ -435,27 +501,19 @@ class DnsForwarder(
 
     /**
      * La red por defecto cambió de verdad (Wi-Fi a datos o al revés; no un parpadeo de otra red).
-     * Se olvidan las caducadas de la anterior, se hace el reinicio completo del camino (socket nuevo,
+     * Se olvida lo que contestó la anterior, se hace el reinicio completo del camino (socket nuevo,
      * castigos y RTT fuera, fin del modo DoT), se reenvía lo que está en vuelo y se calientan las
-     * consultas más usadas para que las primeras páginas no esperen. Se llama desde el hilo de
-     * ConnectivityManager. No toca los temporizadores: la escalada y el abandono siguen su curso, y
-     * reenviar es inofensivo (la primera respuesta gana).
+     * consultas más usadas para que las primeras páginas no esperen. No toca los temporizadores: la
+     * escalada y el abandono siguen su curso, y reenviar es inofensivo (la primera respuesta gana).
      */
     fun onNetworkChanged() {
         if (closed) return
-        cache?.forgetStale()
+        val hottest = cache?.forget(warmUpCount).orEmpty()
         synchronized(dotLock) { if (dotUntil != DOT_OFF) exitDot() }
         consecutiveStalls.set(0)
         resetPath(newNetwork = true)
         resendInFlight()
-        warmUp()
-    }
-
-    /** Renueva por la red nueva las consultas más servidas; pasan por el reenviador de siempre. */
-    private fun warmUp() {
-        val c = cache ?: return
-        if (warmUpCount <= 0 || pending.size > MAX_PENDING / 2) return
-        for (q in c.hottest(warmUpCount)) forward(q, null)
+        if (pending.size <= MAX_PENDING / 2) for (q in hottest) forward(q, null)
     }
 
     /** Tiempo medio de respuesta (media móvil), para verlo en la app y saber si el resolutor va lento. */
@@ -553,12 +611,13 @@ class DnsForwarder(
         for (addr in to) {
             val v6 = addr.address is Inet6Address
             if (skipV6 && v6) continue
-            p.sentAt.putIfAbsent(addr, now()) // antes de enviar: la respuesta puede llegar al instante
+            val first = p.sentAt.putIfAbsent(addr, now()) == null // antes de enviar: la respuesta puede llegar al instante
             try {
                 socket.send(DatagramPacket(p.query, p.query.size, addr))
                 p.sendOk = true
             } catch (e: Exception) {
                 if (v6) noIpv6Until = now() + IPV6_BACKOFF_MS
+                if (first) p.sentAt.remove(addr) // no salió: de ése no hay nada que esperar
                 // Sin red en este instante (IOException) o sin IPv6 en este sistema
                 // (UnsupportedAddressTypeException, que no es de E/S): el temporizador decidirá.
                 // Dejarla escapar tumbaría al hilo que llama, que puede ser el lector del túnel.
@@ -625,6 +684,10 @@ class DnsForwarder(
         // la buena no debe gastar la consulta, o la buena llegaría después a nadie.
         val sent = p.sentAt[from] ?: return
         if (p.key != null && DnsPacket.questionKey(buf, len) != p.key) return
+        if (isServerError(buf)) {
+            hold(id, p, from, buf.copyOf(len))
+            return
+        }
         if (!pending.remove(id, p)) return
 
         p.timer?.cancel(false)
@@ -693,13 +756,13 @@ class DnsForwarder(
 
     /**
      * Entrega a [w] una sola vez. Con respuesta: con su id y las mayúsculas de su pregunta. Sin ella, o
-     * con un SERVFAIL del servidor, su caducada si la tiene (nunca una negativa: la caché no las guarda así).
+     * con un error del servidor, su caducada si la tiene (nunca una negativa: la caché no las guarda así).
      */
     private fun complete(w: Waiter, response: ByteArray?) {
         if (!w.delivered.compareAndSet(false, true)) return
         w.staleTimer?.cancel(false)
         val out: ByteArray? = when {
-            w.stale != null && (response == null || (response[3].toInt() and 0xF) == RCODE_SERVFAIL) -> {
+            w.stale != null && (response == null || isServerError(response)) -> {
                 staleServed.incrementAndGet()
                 w.stale
             }
@@ -778,7 +841,12 @@ class DnsForwarder(
         private const val TCP_QUEUE = 32
         private const val TCP_CONNECT_MS = 2_000
         private const val TCP_READ_MS = 3_000
-        private const val RCODE_SERVFAIL = 2
+
+        /** Cuánto se espera a que alguien conteste bien cuando otro ya contestó con un error. */
+        const val ERROR_GRACE_MS = 400L
+
+        /** SERVFAIL, NOTIMP, REFUSED...: todo lo que no es «aquí está» (0) ni «no existe» (3). */
+        private fun isServerError(b: ByteArray): Boolean = (b[3].toInt() and 0xF).let { it != 0 && it != 3 }
 
         private fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
 

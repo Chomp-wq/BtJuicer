@@ -26,14 +26,17 @@ class PolicyTest {
         strict: Boolean = false,
         grace: Grace? = null,
         adminActive: Boolean = true,
-        privateDnsStrict: Boolean = false,
+        filterOn: Boolean = false,
         vpnPermitted: Boolean = true,
         devBlocked: Boolean = false,
         recentOurs: Boolean = false,
         secondSpaceSurface: Boolean = false,
+        autostartSeen: Boolean = false,
+        proxyOn: Boolean = false,
     ) = Policy.Input(
         surface, mask, kind, dangerId, texts, autostartList, strict, grace, adminActive,
-        privateDnsStrict, vpnPermitted, devBlocked, recentOurs, secondSpaceSurface,
+        filterOn, vpnPermitted, devBlocked, recentOurs, secondSpaceSurface,
+        autostartSeen, proxyOn,
     )
 
     private fun closes(i: Policy.Input) = Policy.decide(i).close
@@ -101,7 +104,10 @@ class PolicyTest {
     @Test
     fun autostartListClosesWhenLocked() {
         assertTrue(closes(input(Surface.VENDOR, 0, autostartList = true)))
-        assertTrue(closes(input(Surface.VENDOR, OURS or Concept.AUTOSTART, autostartList = true, grace = Grace.AUTOSTART)))
+        val asked = input(Surface.VENDOR, OURS or Concept.AUTOSTART, autostartList = true, grace = Grace.AUTOSTART)
+        assertFalse("falta encenderlo y la app abrió la puerta", closes(asked))
+        assertTrue("ya se vio encendido", closes(input(Surface.VENDOR, OURS, autostartList = true, grace = Grace.AUTOSTART, autostartSeen = true)))
+        assertTrue(closes(input(Surface.VENDOR, OURS, autostartList = true, grace = Grace.BATTERY)))
     }
 
     @Test
@@ -228,15 +234,20 @@ class PolicyTest {
     }
 
     @Test
-    fun privateDnsEditorClosesUnlessStrictAlready() {
-        assertTrue(closes(input(Surface.SETTINGS, Concept.PRIVATE_DNS_EDITOR)))
-        assertFalse(closes(input(Surface.SETTINGS, Concept.PRIVATE_DNS_EDITOR, privateDnsStrict = true)))
+    fun privateDnsEditorClosesOnlyWhileItIsTheFilter() {
+        val editor = Concept.PRIVATE_DNS_EDITOR
+        assertTrue(closes(input(Surface.SETTINGS, editor, filterOn = true)))
+        // Sin filtro hay que poder llegar: es donde se pone, o donde se quita un nombre que deja sin red.
+        assertFalse(closes(input(Surface.SETTINGS, editor)))
+        assertFalse(closes(input(Surface.SETTINGS, editor, filterOn = true, grace = Grace.PRIVATE_DNS)))
+        assertTrue("otra ventana de gracia no vale", closes(input(Surface.SETTINGS, editor, filterOn = true, grace = Grace.BATTERY)))
     }
 
     @Test
     fun proxyEditorClosesWhenLocked() {
         assertTrue(closes(input(Surface.SETTINGS, Concept.PROXY_EDITOR)))
         assertFalse(closes(input(Surface.SETTINGS, Concept.PROXY_EDITOR, adminActive = false)))
+        assertFalse("con uno puesto hay que poder quitarlo", closes(input(Surface.SETTINGS, Concept.PROXY_EDITOR, proxyOn = true)))
     }
 
     @Test
@@ -261,6 +272,21 @@ class PolicyTest {
     }
 
     @Test
+    fun developerGraceOpensDeveloperScreensAndNothingElse() {
+        val dev = Grace.DEV_OPTIONS
+        assertFalse(closes(input(Surface.SETTINGS, 0, kind = WinKind.DEV, devBlocked = true, grace = dev)))
+        assertFalse(event(kind = WinKind.DEV, devBlocked = true, grace = dev))
+        assertFalse(event(titleMask = Concept.DEVELOPER_OPTIONS, devBlocked = true, grace = dev))
+        // Para llegar hay que poder tocar las filas.
+        val v = Policy.decide(input(Surface.SETTINGS, 0, devBlocked = true, grace = dev))
+        assertEquals(0, v.shield and (Concept.DEVELOPER_OPTIONS or Concept.BUILD_NUMBER))
+        // Con otra ventana de gracia siguen cerradas, y ésta no abre la ficha ni Accesibilidad.
+        assertTrue(closes(input(Surface.SETTINGS, 0, kind = WinKind.DEV, devBlocked = true, grace = Grace.PRIVATE_DNS)))
+        assertTrue(closes(input(Surface.SETTINGS, OURS or Concept.FORCE_STOP, devBlocked = true, grace = dev)))
+        assertTrue(event(titleMask = Concept.ACCESSIBILITY, grace = dev))
+    }
+
+    @Test
     fun accessibilityRowsAreAlwaysShielded() {
         val v = Policy.decide(input(Surface.SETTINGS, Concept.ACCESSIBILITY))
         assertTrue(v.shield and Concept.ACCESSIBILITY != 0)
@@ -278,8 +304,12 @@ class PolicyTest {
     }
 
     @Test
-    fun installerAndDialogsHaveNoCover() {
-        assertFalse(Policy.decide(input(Surface.INSTALLER, 0, texts = 1)).keepCover)
+    fun uninstallDialogIsCoveredOnlyUntilItSaysWhichApp() {
+        val uninstall = WinKind.UNINSTALL
+        assertTrue(Policy.decide(input(Surface.INSTALLER, 0, kind = uninstall, texts = 1)).keepCover)
+        assertFalse(Policy.decide(input(Surface.INSTALLER, 0, kind = uninstall, texts = 4)).keepCover)
+        assertFalse("instalar no se tapa", Policy.decide(input(Surface.INSTALLER, 0, kind = WinKind.INSTALL, texts = 1)).keepCover)
+        assertFalse(Policy.decide(input(Surface.VPN_DIALOGS, 0, texts = 1)).keepCover)
     }
 
     // --- instalador y diálogos de VPN ---------------------------------------------------------
@@ -301,7 +331,30 @@ class PolicyTest {
         assertTrue(closes(input(Surface.INSTALLER, OURS, kind = WinKind.UNINSTALL, strict = true)))
         assertTrue(closes(input(Surface.INSTALLER, OURS, dangerId = true, strict = true)))
         // Sin pasar por Ajustes ni administrador: no hay puerta de «sin administrador».
-        assertTrue(closes(input(Surface.INSTALLER, Concept.UNINSTALL, adminActive = false)))
+        assertTrue(closes(input(Surface.INSTALLER, OURS or Concept.UNINSTALL, adminActive = false)))
+    }
+
+    @Test
+    fun uninstallingAnotherAppIsNotOurBusiness() {
+        assertFalse(closes(input(Surface.INSTALLER, Concept.UNINSTALL)))
+        assertFalse(closes(input(Surface.INSTALLER, Concept.UNINSTALL, kind = WinKind.UNINSTALL, dangerId = true, strict = true)))
+        val es = Labels.build("es")
+        val mask = es.mask("Netflix") or es.mask("¿Quieres desinstalar esta aplicación?") or es.mask("Aceptar")
+        assertFalse(closes(input(Surface.INSTALLER, mask, kind = WinKind.UNINSTALL, texts = 4)))
+        assertTrue(closes(input(Surface.INSTALLER, mask or es.mask("Secret Savior"), kind = WinKind.UNINSTALL, texts = 4)))
+    }
+
+    @Test
+    fun installingNeverClosesWhateverItSays() {
+        // «Si la desinstalas se borrarán sus datos» también sale al actualizar.
+        val mask = OURS or Concept.UNINSTALL or Concept.CLEAR_DATA
+        assertFalse(closes(input(Surface.INSTALLER, mask, kind = WinKind.INSTALL, dangerId = true)))
+    }
+
+    @Test
+    fun grantingUsAPermissionIsNotAThreat() {
+        assertFalse(closes(input(Surface.PERMISSIONS, OURS, kind = WinKind.GRANT)))
+        assertTrue("su página de permisos, sí", closes(input(Surface.PERMISSIONS, OURS)))
     }
 
     @Test
@@ -336,8 +389,9 @@ class PolicyTest {
     fun eventAccessibilityByTitleOrClassNeverGraced() {
         assertTrue(event(titleMask = Concept.ACCESSIBILITY, grace = Grace.BATTERY, adminActive = false))
         assertTrue(event(kind = WinKind.ACCESSIBILITY, grace = Grace.AUTO_REVOKE, adminActive = false))
-        // La clase sólo cuenta en Ajustes/fabricante.
+        // Sólo cuenta en Ajustes/fabricante: instalar una app que se llame «Accesibilidad» no es abrirla.
         assertFalse(event(settingsLike = false, kind = WinKind.ACCESSIBILITY))
+        assertFalse(event(settingsLike = false, titleMask = Concept.ACCESSIBILITY))
     }
 
     @Test

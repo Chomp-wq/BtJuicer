@@ -80,5 +80,9 @@ jobs:
               --notes "APK compilados automáticamente (BT-Juicer.apk de depuración y Secret-Savior.apk de release). Descarga el que quieras y ábrelo en el teléfono." \
               --prerelease
           fi
-          gh release upload "$TAG" out/BT-Juicer.apk out/Secret-Savior.apk --clobber
+          # Desde la rama de Secret Savior sólo se sube la suya: la BT Juicer de esta rama es más
+          # vieja que la de main y la pisaría.
+          APKS="out/BT-Juicer.apk out/Secret-Savior.apk"
+          if [ "$GITHUB_REF_NAME" = "claude/secret-savior-05ik70" ]; then APKS=out/Secret-Savior.apk; fi
+          gh release upload "$TAG" $APKS --clobber
           echo "APK: $(gh release view "$TAG" --json url --jq .url)"

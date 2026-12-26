@@ -166,7 +166,7 @@ class SafeSearchTest {
         assertTrue(ContentRules.urlLooksBlocked("pornhub.com"))
         assertTrue(ContentRules.urlLooksBlocked("https://x.com/home"))
         assertTrue("no vale disfrazarse de sitio de ayuda", ContentRules.urlLooksBlocked("https://nofap.com@pornhub.com/"))
-        assertTrue("ni citarlo en una búsqueda", ContentRules.urlLooksBlocked("porn nofap.com"))
+        assertTrue("ni citarlo en una búsqueda", ContentRules.urlLooksBlocked("porn fightthenewdrug.org"))
         assertFalse(ContentRules.urlLooksBlocked("https://github.com/foo"))
         assertFalse(ContentRules.urlLooksBlocked(""))
     }

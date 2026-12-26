@@ -175,6 +175,48 @@ class ForwarderTest {
         assertNull(ask(f, 2))
     }
 
+    // --- Un servidor que contesta con un error ----------------------------------------------
+
+    private fun srv(rcode: Int? = null, delayMs: Long = 0, silent: Boolean = false) =
+        Srv(silent = silent, delayMs = delayMs, servfail = rcode != null, rcode = rcode ?: 0).also { closeables += it }
+
+    private fun overSrv(primaries: List<Srv>, fallbacks: List<Srv>, escalateMs: Long, giveUpMs: Long = 15_000) =
+        DnsForwarder(primaries.map { it.address }, fallbacks.map { it.address }, protect = {}, cache = null, escalateAfterMs = escalateMs, giveUpAfterMs = giveUpMs)
+            .also { closeables += it }
+
+    private fun rcodeOf(r: ByteArray) = r[3].toInt() and 0xF
+
+    @Test
+    fun aQuickErrorDoesNotBeatTheGoodAnswerBehindIt() {
+        for (rcode in listOf(2, 5)) {
+            val f = overSrv(listOf(srv(rcode), srv(delayMs = 150)), listOf(srv(silent = true)), escalateMs = 10_000)
+            val r = ask(f, 1)!!
+            assertEquals("error $rcode", 0, rcodeOf(r))
+            assertEquals("1.1.1.1", ipOfAnswer(r))
+        }
+    }
+
+    @Test
+    fun whenEveryPrimaryFailsTheFallbacksAreAskedAtOnce() {
+        val reserve = srv()
+        val f = overSrv(listOf(srv(2), srv(5)), listOf(reserve), escalateMs = 10_000)
+        val t0 = System.nanoTime()
+        assertEquals(0, rcodeOf(ask(f, 1)!!))
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertEquals(1, reserve.received.get())
+        assertTrue("sin esperar a la escalada: $ms ms", ms < 5_000)
+    }
+
+    @Test
+    fun ifNobodyDoesBetterTheErrorIsDeliveredWithoutWaitingForTheSilentOnes() {
+        val f = overSrv(listOf(srv(2)), listOf(srv(silent = true)), escalateMs = 100)
+        val t0 = System.nanoTime()
+        assertEquals(2, rcodeOf(ask(f, 1)!!))
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("$ms ms", ms < 5_000) // el abandono son 15 s
+        assertEquals("contestaron: no es una consulta perdida", 0, f.unanswered)
+    }
+
     @Test
     fun aSlowLookupDoesNotHoldUpTheOthers() {
         // 300 consultas a la vez contra un resolutor que tarda 100 ms en cada una. Con un

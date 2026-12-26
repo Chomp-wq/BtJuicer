@@ -1,26 +1,30 @@
 package com.secretsavior.vpn
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
-import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.OsConstants
+import android.provider.Settings
 import android.util.Log
 import com.secretsavior.MainActivity
 import com.secretsavior.data.Store
+import com.secretsavior.filter.FilterKeeper
+import com.secretsavior.filter.Provider
+import com.secretsavior.filter.SystemDns
 import com.secretsavior.guard.Notice
+import com.secretsavior.guard.Status
 import com.secretsavior.guard.Watchdog
+import com.secretsavior.guard.safely
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -30,32 +34,22 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * Filtro DNS local. No es una VPN de verdad: ningún dato viaja por un servidor
- * ajeno. Sólo declara un "servidor DNS" falso dentro de la subred del túnel y
- * enruta esa subred; el resto del tráfico sale por la red de siempre.
+ * Filtro DNS local, de reserva: lo normal es el DNS privado de Android (ver [FilterKeeper], que
+ * decide cuándo toca cada uno). No es una VPN de verdad: ningún dato viaja por un servidor ajeno.
+ * Sólo declara un "servidor DNS" falso dentro de la subred del túnel y enruta esa subred; el resto
+ * del tráfico sale por la red de siempre.
  *
- * Cada consulta que llega al túnel pasa por [DnsFilter]. Si el nombre está
- * bloqueado se contesta con 0.0.0.0; si no, se reenvía a un resolutor con
- * filtro familiar. No hay acción de "parar": este servicio sólo se detiene si el
- * sistema lo revoca, y entonces [Watchdog] lo vuelve a levantar.
+ * Cada consulta que llega al túnel pasa por [DnsFilter]. Si el nombre está bloqueado se contesta
+ * con 0.0.0.0; si no, se reenvía a un resolutor con filtro familiar.
  */
 class SaviorVpnService : VpnService() {
 
+    @Volatile
     private var tun: ParcelFileDescriptor? = null
     private var reader: Thread? = null
     @Volatile
     private var forwarder: DnsForwarder? = null
     private val writeLock = Any()
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private var netThread: HandlerThread? = null
-
-    /**
-     * La red real por defecto (no VPN). Sólo avisa cuando cambia de verdad; sirve también para pedir a
-     * Android que revalide ESA red cuando el DNS se atasca (ver [revalidateUnderlying]).
-     */
-    private val tracker = DefaultNetworkTracker<Network> { net ->
-        if (net != null) forwarder?.onNetworkChanged() // al quedarse sin red no hay nada que reiniciar
-    }
 
     /** Como mucho una petición de revalidación por minuto: no es para martillear al sistema. */
     private val revalidateGate = MinGap(REVALIDATE_GAP_MS)
@@ -64,18 +58,34 @@ class SaviorVpnService : VpnService() {
     @Volatile
     private var dnsBytes = Subnets.CANDIDATES.first().dnsBytes
 
-    private val pipeline = DnsPipeline({ forwarder }, { Store.countBlock(this) })
+    private val pipeline = DnsPipeline { forwarder }
 
     /** Barrido de conexiones DNS-sobre-TCP inactivas; el hilo sólo existe mientras las hay. */
     @Volatile
     private var sweeper: ScheduledThreadPoolExecutor? = null
 
-    /** Lo destruye el sistema: el hilo lector no debe llamar a stopSelf sobre un servicio ya relanzado. */
+    /** Se paró a propósito: no hay que volver a levantarlo. */
     @Volatile
-    private var destroyed = false
+    private var onPurpose = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goForeground()
+        goForeground() // obligatorio también si no se va a quedar: Android lo exige tras startForegroundService
+        // Con el DNS privado estricto puesto, el teléfono entero se quedaría sin DNS al levantar el
+        // túnel: el sistema la arranca solo si está como «siempre activa», y eso no puede pasar.
+        if (halted || SystemDns.isStrict(this)) {
+            // Con esa acción sólo la arranca Android, por ser la «siempre activa».
+            if (intent?.action == SERVICE_INTERFACE && !Status.isDeviceOwner(this)) {
+                safely("VPN siempre activa") {
+                    Store.setOldAlwaysOn(this, true)
+                    // Android lo relee al arrancar: con esto el próximo reinicio ya sale limpio.
+                    if (Status.hasSecureSettings(this)) Settings.Secure.putString(contentResolver, FilterKeeper.ALWAYS_ON, null)
+                }
+            }
+            quit()
+            return START_NOT_STICKY
+        }
+        onPurpose = false
+        FilterKeeper.start(this)
         // Cada establish() nuevo corta TODAS las conexiones del teléfono: con el túnel en marcha
         // (vigilante, «siempre activo», el sistema reenviando el arranque) no se toca; ver start().
         start()
@@ -103,6 +113,7 @@ class SaviorVpnService : VpnService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    @Synchronized
     private fun start() {
         if (running) return
         DnsFilter.extra = Store.extraDomains(this)
@@ -120,7 +131,6 @@ class SaviorVpnService : VpnService() {
             if (established != null) break
         }
         val pfd = established ?: run {
-            failures++
             stopSelf()
             return
         }
@@ -132,7 +142,7 @@ class SaviorVpnService : VpnService() {
                 protectTcp = { protect(it) },
                 // El receptor es quien entrega cada respuesta: que no pierda la CPU frente a segundo plano.
                 onThreadStart = prio,
-                onStall = { revalidateUnderlying() },
+                onStall = { if (revalidateGate.tryAcquire()) FilterKeeper.revalidate() },
                 // UDP/53 bloqueado o interceptado en esta red: DNS sobre TLS a los mismos resolutores con filtro.
                 dot = { onMessage -> TlsDotTransport(DOT, TlsDotTransport.tls { protect(it) }, onMessage, prio) },
             )
@@ -149,25 +159,60 @@ class SaviorVpnService : VpnService() {
             } catch (e: IOException) {
                 // ya estaba cerrado
             }
-            failures++
             stopSelf()
             return
         }
-        failures = 0
         forwarder = fwd
         dnsBytes = subnet.dnsBytes
         tun = pfd
         current = this
-        running = true
-        watchNetworks()
         reader = Thread({
             try {
                 loop(pfd)
             } catch (t: Throwable) {
-                // Un lector muerto con running == true dejaría al teléfono sin DNS: se tira el servicio.
-                if (!destroyed) try { stopSelf() } catch (t2: Throwable) { }
+                Log.w(TAG, "bucle del túnel", t)
+            }
+            // Un lector muerto con el túnel en pie dejaría al teléfono sin DNS.
+            if (tun === pfd) {
+                teardown()
+                stopSelf()
             }
         }, "savior-tun").also { it.start() }
+        FilterKeeper.vpnChanged()
+    }
+
+    /**
+     * Cierra el túnel ya. Tiene que ser lo primero: mientras exista, el sistema mantiene enlazado
+     * el servicio y stopSelf() por sí solo no lo para.
+     */
+    @Synchronized
+    private fun teardown() {
+        if (current === this) current = null
+        val pfd = tun
+        tun = null // antes de cerrar: así el lector sabe que es a propósito
+        reader?.interrupt()
+        reader = null
+        sweeper?.shutdownNow()
+        sweeper = null
+        forwarder?.close()
+        forwarder = null
+        try {
+            pfd?.close()
+        } catch (e: IOException) {
+            // ya estaba cerrado
+        }
+    }
+
+    private fun quit() {
+        onPurpose = true
+        // Siendo propietaria la quita ella; si no, sólo puede el usuario, y hay que decírselo. Sin el
+        // túnel en pie Android contesta siempre que no.
+        if (tun != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) safely("VPN siempre activa") {
+            Store.setOldAlwaysOn(this, isAlwaysOn && !Status.isDeviceOwner(this))
+        }
+        teardown()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun buildTunnel(subnet: Subnets.Candidate, withV6: Boolean): Builder {
@@ -217,100 +262,17 @@ class SaviorVpnService : VpnService() {
      * [EXCLUDED_APPS], DNS incluido, sale por la red real: el filtro de contenido no les llega,
      * pero ninguna de ellas es una vía de pornografía. Prime Video no necesita esto: no detecta
      * la VPN.
+     *
+     * Esta app también va fuera: así «la red por defecto» que ve [FilterKeeper] es la de verdad, y
+     * lo que prueba en ella no pasa por aquí.
      */
     private fun excludeFromTunnel(builder: Builder) {
-        for (pkg in EXCLUDED_APPS) {
+        for (pkg in EXCLUDED_APPS + packageName) {
             try {
                 builder.addDisallowedApplication(pkg)
             } catch (e: PackageManager.NameNotFoundException) {
                 // no está instalada: nada que excluir
             }
-        }
-    }
-
-    /**
-     * Sigue la red real por defecto y avisa al reenviador sólo cuando CAMBIA. Antes se reaccionaba a
-     * cada red que aparecía o desaparecía: con «datos móviles siempre activos», una red móvil de fondo
-     * que parpadea en Wi-Fi vaciaba la caché de caducadas y reenviaba todo en cada parpadeo.
-     * Android 12+ dice él mismo cuál es la mejor (registerBestMatchingNetworkCallback); antes se deduce
-     * de las redes disponibles (validada antes que no, Wi-Fi/Ethernet antes que móvil). Las VPN no
-     * cuentan. Se parte de la red actual, de modo que el primer aviso del registro no es un cambio.
-     */
-    private fun watchNetworks() {
-        try {
-            val cm = getSystemService(ConnectivityManager::class.java) ?: return
-            val thread = HandlerThread("savior-net").also { it.start() }
-            netThread = thread
-            val handler = Handler(thread.looper)
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-            tracker.seed(currentNetworks(cm))
-            val cb: ConnectivityManager.NetworkCallback
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                cb = object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) = tracker.onBest(network)
-                    override fun onLost(network: Network) = tracker.onBestLost(network)
-                }
-                cm.registerBestMatchingNetworkCallback(request, cb, handler)
-            } else {
-                cb = object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) = tracker.onAvailable(network, capsOf(cm.getNetworkCapabilities(network)))
-                    override fun onCapabilitiesChanged(network: Network, nc: NetworkCapabilities) = tracker.onCaps(network, capsOf(nc)!!)
-                    override fun onLost(network: Network) = tracker.onLost(network)
-                }
-                cm.registerNetworkCallback(request, cb, handler)
-            }
-            networkCallback = cb
-        } catch (e: Exception) {
-            Log.w(TAG, "sin aviso de cambios de red", e)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun currentNetworks(cm: ConnectivityManager): Map<Network, DefaultNetworkTracker.Caps> {
-        val out = LinkedHashMap<Network, DefaultNetworkTracker.Caps>()
-        try {
-            for (n in cm.allNetworks) {
-                val nc = cm.getNetworkCapabilities(n) ?: continue
-                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-                    !nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                ) continue
-                out[n] = capsOf(nc)!!
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "no se pudo mirar las redes", e)
-        }
-        return out
-    }
-
-    private fun capsOf(nc: NetworkCapabilities?): DefaultNetworkTracker.Caps? = nc?.let {
-        DefaultNetworkTracker.Caps(
-            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-            when {
-                it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> DefaultNetworkTracker.Transport.ETHERNET
-                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> DefaultNetworkTracker.Transport.WIFI
-                it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> DefaultNetworkTracker.Transport.CELLULAR
-                else -> DefaultNetworkTracker.Transport.OTHER
-            },
-        )
-    }
-
-    /**
-     * El DNS se atasca aguas arriba. Sin VPN, Android lo notaría por los timeouts de DNS de cada app
-     * (y por las estadísticas TCP) en la red móvil y la recuperaría solo; con la VPN ese DNS se
-     * atribuye a nuestra red y esa señal se pierde. Le decimos que la red real no da conectividad
-     * para que la revalide, y si de verdad está atascada entra su recuperación. Como mucho una vez
-     * por minuto; se llama desde un hilo del reenviador.
-     */
-    private fun revalidateUnderlying() {
-        if (!revalidateGate.tryAcquire()) return
-        try {
-            val net = tracker.current ?: return
-            getSystemService(ConnectivityManager::class.java)?.reportNetworkConnectivity(net, false)
-        } catch (e: Throwable) {
-            Log.w(TAG, "no se pudo pedir la revalidación", e)
         }
     }
 
@@ -364,7 +326,7 @@ class SaviorVpnService : VpnService() {
                 } catch (e: IOException) {
                     // Salir de aquí rehace la VPN y corta todas las conexiones del teléfono: un
                     // error suelto de lectura no lo justifica; sólo si persiste (descriptor muerto).
-                    if (!TunnelRecovery.retryRead(destroyed, ++ioErrors, MAX_IO_ERRORS)) throw e
+                    if (!TunnelRecovery.retryRead(tun !== pfd, ++ioErrors, MAX_IO_ERRORS)) throw e
                     Thread.sleep(IO_RETRY_MS)
                     continue
                 }
@@ -382,24 +344,14 @@ class SaviorVpnService : VpnService() {
                 }
             }
         } catch (e: InterruptedException) {
-            // onDestroy: salir
+            // teardown: salir
         } catch (e: IOException) {
             // el túnel se cerró: salir del bucle es lo correcto
-        } catch (e: Throwable) {
-            Log.w(TAG, "bucle del túnel", e)
-        }
-        // Sea cual sea la causa de la salida (incluido un Error): un lector muerto con running == true
-        // dejaría al teléfono sin DNS. Se tira el servicio: running pasa a false y el vigilante lo rehace.
-        if (!destroyed) {
-            try {
-                stopSelf()
-            } catch (t: Throwable) {
-            }
         }
     }
 
     private fun scheduleSweep(delayMs: Long, task: Runnable) {
-        if (destroyed) return
+        if (tun == null) return
         val ex = sweeper ?: synchronized(this) {
             sweeper ?: ScheduledThreadPoolExecutor(1) { r -> Thread(r, "savior-tcp-sweep").apply { isDaemon = true } }
                 .apply {
@@ -484,43 +436,21 @@ class SaviorVpnService : VpnService() {
         }
     }
 
+    /** Otra VPN tomó el relevo: el túnel ya no existe. */
     override fun onRevoke() {
-        // Otra VPN tomó el relevo. El sistema detiene el servicio; onDestroy se encarga del resto.
+        safely("VPN retirada") { teardown() }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        destroyed = true
-        running = false
-        Store.flushNow(this)
-        if (current === this) current = null
-        reader?.interrupt()
-        networkCallback?.let {
-            try {
-                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it)
-            } catch (e: Exception) {
-                // no estaba registrado
-            }
+        teardown()
+        if (!onPurpose) {
+            // La paró el sistema u otra VPN. Un respiro: si es que otra está arrancando, que acabe.
+            val app = applicationContext
+            Handler(Looper.getMainLooper()).postDelayed({
+                safely("volver a filtrar") { if (!FilterKeeper.ensure(app) && Store.isLocked(app)) Watchdog.nag(app) }
+            }, 1_500L)
         }
-        networkCallback = null
-        netThread?.quitSafely()
-        netThread = null
-        sweeper?.shutdownNow()
-        sweeper = null
-        forwarder?.close()
-        forwarder = null
-        try {
-            tun?.close()
-        } catch (e: IOException) {
-            // ya estaba cerrado
-        }
-        tun = null
-        // Si fue el sistema quien nos paró, volver. Si ya no hay permiso, pedirlo. Si el
-        // túnel ni siquiera se pudo crear, esperar más: reintentar cada segundo sólo gasta batería.
-        val app = applicationContext
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (!Watchdog.ensure(app)) Watchdog.nag(app)
-        }, if (failures > 0) 30_000L else 1_500L)
         super.onDestroy()
     }
 
@@ -532,33 +462,19 @@ class SaviorVpnService : VpnService() {
         private const val REVALIDATE_GAP_MS = 60_000L
 
         /**
-         * CleanBrowsing "Adult Filter": bloquea pornografía y contenido explícito y fuerza
-         * búsqueda segura en Google y Bing. Deja pasar sitios mixtos como Reddit (para eso
-         * está el guardián). Se pregunta a todos a la vez y gana el primero.
-         *
-         * Van también las direcciones IPv6: en redes móviles sólo IPv6 (muchas lo son) la
-         * IPv4 pasa por una traducción (464XLAT) que añade latencia. Donde no hay IPv6, el
-         * envío falla al instante y no cuesta nada.
+         * Se pregunta a los dos mejores de [PRIMARY] y, si tardan, también a [FALLBACK] (ver
+         * [DnsForwarder]). Cloudflare tiene servidores en México y CleanBrowsing no: eso acorta
+         * cada consulta y además hace que las CDN den servidores cercanos.
          */
-        val PRIMARY = listOf(
-            dns("185.228.168.10"), dns("185.228.169.11"),
-            dns("2a0d:2a00:1::1"), dns("2a0d:2a00:2::1"),
-        )
+        val PRIMARY = upstreams(Provider.CLOUDFLARE)
+        val FALLBACK = upstreams(Provider.CLEANBROWSING)
 
-        /** Cloudflare for Families (malware y adultos), sólo si CleanBrowsing no contesta. */
-        val FALLBACK = listOf(
-            dns("1.1.1.3"), dns("1.0.0.3"),
-            dns("2606:4700:4700::1113"), dns("2606:4700:4700::1003"),
-        )
+        private fun upstreams(p: Provider) = (p.v4 + p.v6).map { InetSocketAddress(it, 53) }
 
-        /**
-         * DNS sobre TLS de reserva (RFC 7858), sólo a los resolutores con filtro de siempre, con el
-         * nombre del certificado comprobado. Primero CleanBrowsing, que es el filtro principal.
-         */
-        private val DOT = listOf(
-            TlsDotTransport.Target(dns("185.228.168.10", 853), "adult-filter-dns.cleanbrowsing.org"),
-            TlsDotTransport.Target(dns("1.1.1.3", 853), "family.cloudflare-dns.com"),
-        )
+        /** DNS sobre TLS (RFC 7858) a los mismos, con el nombre del certificado comprobado. */
+        private val DOT = listOf(Provider.CLOUDFLARE, Provider.CLEANBROWSING).map {
+            TlsDotTransport.Target(InetSocketAddress(it.v4.first(), 853), it.host)
+        }
 
         /** Cómo va el DNS, o null si el filtro no corre o aún no ha contestado nada. */
         val dnsHealth: DnsHealth?
@@ -592,42 +508,34 @@ class SaviorVpnService : VpnService() {
         @Volatile
         private var current: SaviorVpnService? = null
 
-        private fun dns(ip: String, port: Int = 53) = InetSocketAddress(ip, port)
-
         /** Apps que se niegan a funcionar si ven cualquier VPN activa, sea cual sea su propósito. */
         val EXCLUDED_APPS = listOf("com.netflix.mediaclient")
 
+        /** Hay túnel. */
+        val running: Boolean get() = current != null
+
+        /** Mientras valga true no se levanta el túnel aunque llegue un arranque que ya estaba en camino. */
         @Volatile
-        var running = false
-            private set
+        internal var halted = false
 
-        /**
-         * Si el sistema la tiene como «VPN siempre activa» (Android 10+); null si no se sabe. Se
-         * pregunta al servicio vivo cada vez: activarla en Ajustes no reinicia el servicio, y
-         * guardarla sólo al arrancar la dejaría siempre desactualizada.
-         */
-        val alwaysOn: Boolean?
-            get() {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-                val svc = current ?: return null
-                return try {
-                    svc.isAlwaysOn
-                } catch (e: Throwable) {
-                    null // algún fabricante lo rechaza; "no se sabe" no bloquea a nadie
-                }
-            }
+        /** Devuelve si Android aceptó el arranque (desde segundo plano puede negarse). */
+        internal fun start(c: Context): Boolean = try {
+            c.startForegroundService(Intent(c, SaviorVpnService::class.java))
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "no se pudo arrancar la VPN", e)
+            false
+        }
 
-        /** «Bloquear conexiones sin VPN» (Android 10+); null si no se sabe. También en vivo. */
-        val lockdown: Boolean?
-            get() {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-                val svc = current ?: return null
-                return try {
-                    svc.isLockdownEnabled
-                } catch (e: Throwable) {
-                    null
-                }
-            }
+        /** Para el túnel y no vuelve hasta que se cierra: después ya se puede poner el DNS privado. */
+        internal fun stop() {
+            current?.quit()
+        }
+
+        /** El teléfono salió a otra red. */
+        internal fun networkChanged() {
+            current?.forwarder?.onNetworkChanged()
+        }
 
         /** Resolutores públicos a capturar: todos menos los aguas arriba de [PRIMARY] y [FALLBACK]. */
         private val resolverTable: Resolvers.Table by lazy {
@@ -636,9 +544,5 @@ class SaviorVpnService : VpnService() {
 
         /** Dirección ULA (RFC 4193) del túnel: sólo existe para poder declarar rutas IPv6. */
         private const val TUN_ULA = "fd53:5a76:7230::2"
-
-        /** Intentos seguidos en que establish() no dio túnel. */
-        @Volatile
-        private var failures = 0
     }
 }
