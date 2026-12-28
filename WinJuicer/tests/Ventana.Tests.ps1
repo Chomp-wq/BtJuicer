@@ -4616,8 +4616,8 @@ Describe 'Ventana: la protección, con la ventana de verdad' -Skip:(-not $OnWind
         $r.Keys | Should -Be @($true, $true, $false)
         $r.Missing | Should -BeNullOrEmpty
         $r.Before | Should -Be 0
-        $r.Buttons | Should -Be @('Línea 024', 'Dale Una Vuelta', 'Abrir las cuentas de Windows', 'Copiar el nombre del DNS')
-        $r.Opened | Should -Be @('https://www.sanidad.gob.es/linea024/home.htm', 'https://www.daleunavuelta.org/', 'ms-settings:otherusers')
+        $r.Buttons | Should -Be @('Línea 024', 'Línea de la Vida', 'Dale Una Vuelta', 'Abrir las cuentas de Windows', 'Copiar el nombre del DNS')
+        $r.Opened | Should -Be @('https://www.sanidad.gob.es/linea024/home.htm', 'https://www.gob.mx/conasama/articulos/linea-de-la-vida-800-911-2000', 'https://www.daleunavuelta.org/', 'ms-settings:otherusers')
         $r.Accounts | Should -BeTrue
         $r.Task | Should -BeFalse
         $r.After | Should -Be $r.Status

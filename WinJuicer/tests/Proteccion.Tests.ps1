@@ -87,6 +87,10 @@ Describe 'Antes de activar la protección' {
             $p.Items[0].Text | Should -BeLike '*no se abra ninguna web*Prueba en otra red.'
         }
         Get-MachineText $M | Should -Be $before
+        # Already on, and going up to the strict one: it is not a matter of turning it on.
+        $p.Items[0].Text | Should -BeLike '*Si la activas aquí*'
+        Set-OldShield 1
+        (Get-JuicerShieldPreflight 2).Items[0].Text | Should -BeLike '*Si pasas a la estricta aquí*'
         # The second filter is enough: that is what the protection would use there.
         $State.DnsDown.Remove('1.0.0.3')
         (Get-JuicerShieldPreflight 2).Stop | Should -BeFalse

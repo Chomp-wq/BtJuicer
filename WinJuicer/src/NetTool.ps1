@@ -260,6 +260,8 @@ namespace WinJuicer {
         public int IntervalMs;
         public long ElapsedMs;
         public string[] Addresses;
+        // The adapter it was started on: whoever ends it may be on another network by then.
+        public string Adapter;
         public double[][] Series;
         // The counters of the adapter, once a second: when (ms since the start), received, sent.
         public long[] ByteMs;
@@ -338,6 +340,7 @@ namespace WinJuicer {
             r.Started = s.Started;
             r.IntervalMs = s.IntervalMs;
             r.Addresses = s.Addresses;
+            r.Adapter = s.AdapterText;
             r.Series = new double[s.Addresses.Length][];
             for (int a = 0; a < s.Addresses.Length; a++) r.Series[a] = s.Probe.Read(a);
             lock (Gate) {
@@ -1166,7 +1169,7 @@ function Read-WinNetWatch {
     $series = @{}
     for ($i = 0; $i -lt $r.Addresses.Length; $i++) { $series[$r.Addresses[$i]] = $r.Series[$i] }
     @{
-        Running = $r.Running; Started = $r.Started; IntervalMs = $r.IntervalMs; ElapsedMs = $r.ElapsedMs; Addresses = $r.Addresses; Series = $series
+        Running = $r.Running; Started = $r.Started; IntervalMs = $r.IntervalMs; ElapsedMs = $r.ElapsedMs; Addresses = $r.Addresses; Series = $series; Guid = $r.Adapter
         Bytes = @{ Ms = $r.ByteMs; In = $r.BytesIn; Out = $r.BytesOut }; Scans = $r.Scans; ScansHeard = $r.ScansHeard
     }
 }

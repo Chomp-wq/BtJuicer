@@ -1729,6 +1729,9 @@ Si pasa a menudo y te hace daño, un médico o un psicólogo puede ayudarte.
 - Tu médico o un psicólogo.
 - En España, el [024](https://www.sanidad.gob.es/linea024/home.htm) atiende gratis las 24 horas
   si tienes pensamientos de suicidio, y el 112 las emergencias.
+- En México, la [Línea de la Vida](https://www.gob.mx/conasama/articulos/linea-de-la-vida-800-911-2000),
+  800 911 2000, atiende gratis las 24 horas con profesionales de salud mental, y el 911 las
+  emergencias.
 - [Dale Una Vuelta](https://www.daleunavuelta.org/) (daleunavuelta.org) responde consultas. Es
   una asociación con su propia postura sobre la pornografía: una opción, no la única.
 - En otro país, pregunta en su servicio de salud.

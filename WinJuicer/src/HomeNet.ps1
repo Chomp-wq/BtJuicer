@@ -692,7 +692,7 @@ $script:HomeNetAdvice = @(
     @{ Id = 'tarjeta-velocidad'; On = 'Casa', 'Tapon'; Order = 2; Cost = 0; Fix = 'reparar.tarjetared'
         Title = 'Quita la velocidad que tiene fijada tu tarjeta de red'; Why = 'Alguien la dejó fija en una velocidad baja.'; How = 'Se arregla desde aquí. Internet se corta unos segundos.' }
     @{ Id = 'mirar-aparato'; On = 'Casa'; Setup = '', 'NoSe'; By = 'Cable'; Order = 3; Cost = 0; NoAgain = $true
-        Title = 'Mira a qué aparato llega tu cable, y dilo arriba'; Why = 'Si llega a un repetidor, a un aparato mesh o a un PLC, el fallo suele estar entre ese aparato y el router, y no en tu cable. Lo que hay que hacer es distinto.'
+        Title = 'Mira a qué aparato llega tu cable, y dilo aquí'; Why = 'Si llega a un repetidor, a un aparato mesh o a un PLC, el fallo suele estar entre ese aparato y el router, y no en tu cable. Lo que hay que hacer es distinto.'
         How = 'Sigue el cable desde el PC. Si acaba en una caja enchufada a la pared, no es el router: el router es el aparato al que llega la línea de la calle.' }
     @{ Id = 'wifi-del-router'; On = 'Casa'; Setup = 'Repetidor'; By = 'Wifi'; Order = 5; Cost = 0
         Title = 'Prueba a conectarte al wifi del router'; Why = 'Por un repetidor, todo pasa dos veces por el aire. Puede ir mejor aunque veas menos rayas.'
@@ -714,7 +714,7 @@ $script:HomeNetAdvice = @(
     @{ Id = 'wifi-parones'; On = 'Casa'; By = 'Wifi'; Order = 6; Cost = 0; Fix = 'red.wifiescaneo'; When = { param($c) $c.Calm }
         Title = 'Prueba el ajuste contra los parones del wifi'; Why = 'Al vigilar tu wifi hubo parones dentro de casa.'; How = 'Ponlo desde aquí y vuelve a vigilar mientras juegas: se compara con lo de antes.' }
     @{ Id = 'vigilar'; On = 'Casa'; By = 'Wifi'; Order = 10; Cost = 0; NoAgain = $true; When = { param($c) $c.Calm }
-        Title = 'Vigila tu conexión mientras juegas'; Why = 'Los parones del wifi van y vienen. Así se ve a qué hora son, y si vienen de tu casa o de fuera.'; How = 'Pulsa «Vigilar mientras juego», juega como siempre y párala al acabar.' }
+        Title = 'Vigila tu conexión mientras juegas'; Why = 'Los parones del wifi van y vienen. Así se ve a qué hora son, y si vienen de tu casa o de fuera.'; How = 'Usa «Vigilar mientras juego», juega como siempre y párala al acabar.' }
 
     @{ Id = 'repetidor-5ghz'; On = 'Casa'; Setup = 'Repetidor'; Cost = 0
         Order = { param($c) if ($c.Calm) { 12 } else { 11 } }
@@ -729,13 +729,13 @@ $script:HomeNetAdvice = @(
         Title = 'Pon el repetidor a medio camino, no al lado del PC'; Why = 'Tiene que llegarle bien el router: desde un sitio donde ya llega mal, sólo repite lo malo.'
         How = 'Muévelo hacia el router y mide. Muchos tienen una luz que dice si están demasiado lejos.' }
     @{ Id = 'repetidor-comparar'; On = 'Casa'; Setup = 'Repetidor'; By = 'Cable'; Order = 15; Cost = 0
-        Title = 'Compara: conecta el PC al wifi del router y mide'; Why = 'Sólo midiendo se sabe qué va mejor en tu casa, si ese wifi o el repetidor.'; How = 'Si tu PC tiene wifi, quita el cable, únelo a la red del router y pulsa Medir: se compara con lo de ahora.' }
+        Title = 'Compara: conecta el PC al wifi del router y mide'; Why = 'Sólo midiendo se sabe qué va mejor en tu casa, si ese wifi o el repetidor.'; How = 'Si tu PC tiene wifi, quita el cable, únelo a la red del router y mide otra vez: se compara con lo de ahora.' }
     @{ Id = 'mesh-principal'; On = 'Casa'; Setup = 'Mesh'; Order = 5; Cost = 0
         Title = 'Conéctate al aparato que está unido al router'; Why = 'Los demás hablan con él por wifi, y ese tramo es el que falla.'; How = 'Si no te llega, acerca los aparatos entre sí.' }
     @{ Id = 'plc-pared'; On = 'Casa'; Setup = 'Plc'; Order = 5; Cost = 0
         Title = 'Enchufa los PLC a la pared, sin regleta'; Why = 'Van por la instalación eléctrica, y una regleta o un filtro les quita mucho.'; How = 'Los dos aparatos. Si puedes, en el mismo circuito de la casa.' }
     @{ Id = 'plc-comparar'; On = 'Casa'; Setup = 'Plc'; Order = 6; Cost = 0
-        Title = 'Compara con el wifi de 5 GHz'; Why = 'Depende de la casa: quédate con el que mida mejor.'; How = 'Desconecta el PLC, únete al wifi de 5 GHz del router y pulsa Medir: se compara con lo de ahora.' }
+        Title = 'Compara con el wifi de 5 GHz'; Why = 'Depende de la casa: quédate con el que mida mejor.'; How = 'Desconecta el PLC, únete al wifi de 5 GHz del router y mide otra vez: se compara con lo de ahora.' }
     @{ Id = 'no-descargar'; On = 'Casa'; Setup = 'Router', 'Mesh', 'Plc', 'NoSe', '', 'Repetidor'; Cost = 0; When = { param($c) -not $c.Calm }
         Order = { param($c) if ($c.Setup -eq 'Repetidor') { 16 } else { 11 } }
         Title = 'Mientras juegas, que nadie descargue ni vea vídeo por ese tramo'; Why = 'Lo comparten todos los aparatos que van por él, tu PC también.'; How = 'Pausa Steam, Epic y las copias en la nube, y pon la tele por cable o por otro wifi.' }
@@ -794,7 +794,7 @@ $script:HomeNetAdvice = @(
         Title = { param($c) "Limita las descargas a unos $([int][Math]::Round($c.Link.LinkSpeed / 1e6 * 0.8)) Mb/s ($([int][Math]::Round($c.Link.LinkSpeed / 8e6 * 0.8)) MB/s) mientras juegas" }
         Why = 'Con el cable sin llenar, no hay cola y el ping no sube.'; How = 'En los ajustes de Steam, apartado de descargas, limita la velocidad (fíjate en la unidad que pide). Epic y otros tienen un límite parecido.' }
     @{ Id = 'tapon-puerto'; On = 'Tapon'; Setup = 'Router', 'NoSe', ''; Order = 6; Cost = 0; When = { param($c) -not ($c.Link.MaxLinkMbps -gt 0 -and $c.Link.MaxLinkMbps -le 100) }
-        Title = 'Prueba otro puerto del router'; Why = 'Entre dos aparatos de 1 Gb/s, el enlace tendría que ir a 1 Gb/s.'; How = 'Si al cambiarlo arriba pone «Por cable, a 1 Gb/s», era eso. Algunos routers tienen un puerto lento a propósito.' }
+        Title = 'Prueba otro puerto del router'; Why = 'Entre dos aparatos de 1 Gb/s, el enlace tendría que ir a 1 Gb/s.'; How = 'Si al cambiarlo pone «Por cable, a 1 Gb/s», era eso. Algunos routers tienen un puerto lento a propósito.' }
     @{ Id = 'tapon-cable'; On = 'Tapon'; Setup = 'Router', 'NoSe', ''; Order = 6; Cost = 1; When = { param($c) -not ($c.Link.MaxLinkMbps -gt 0 -and $c.Link.MaxLinkMbps -le 100) }
         Title = 'Cambia el cable por uno Cat 5e o mejor'; Why = 'Con un hilo roto, el enlace se queda en 100 Mb/s.'; How = 'Si tienes otro por casa, prueba primero con ése.' }
 
@@ -804,7 +804,7 @@ $script:HomeNetAdvice = @(
     @{ Id = 'otra-hora'; On = 'Fuera'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Order = 12; Cost = 0; NoAgain = $true
         Title = 'Mide a otra hora'; Why = 'Si sólo falla por la noche, la red de tu operador va llena a esa hora.'; How = 'Una vez por la mañana y otra a la hora a la que juegas: se guardan y se comparan.' }
     @{ Id = 'operador'; On = 'Fuera'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Order = 13; Cost = 0; NoAgain = $true
-        Title = 'Copia las cifras y llama a tu operador'; Why = 'Con el router bien y nadie usando la línea, lo que falla es suyo.'; How = 'Pulsa «Copiar las cifras» y díselas: pérdidas y variación, a qué horas y desde cuándo.' }
+        Title = 'Copia las cifras y llama a tu operador'; Why = 'Con el router bien y nadie usando la línea, lo que falla es suyo.'; How = 'Díselas tal cual: pérdidas y variación, a qué horas y desde cuándo.' }
 
     # Nothing to measure
     @{ Id = 'abrir-web'; On = 'Nadie', 'SinInternet'; Order = 1; Cost = 0; NoAgain = $true
@@ -828,7 +828,7 @@ $script:HomeNetAdvice = @(
     @{ Id = 'parar'; On = 'Ocupado'; Order = 1; Cost = 0
         Title = 'Para lo que está usando internet en este PC'; Why = 'Mientras juegas también te daría retraso.'; How = { param($c) Get-JuicerLineUseHint $c.Windows } }
 )
-$script:HomeNetAgain = 'Cuando lo hayas hecho, pulsa Medir y te digo si ha servido.'
+$script:HomeNetAgain = 'Cuando lo hayas hecho, mide otra vez y te digo si ha servido.'
 
 # What to do about a verdict (Get-JuicerNetVerdict), the first thing first: @{ Id; Cost; Title; Why; How; Fix; Url } each.
 # The first three are the ones to show. First what costs nothing; the best cable comes third, because it is usually the
@@ -1279,6 +1279,13 @@ function Stop-JuicerNetWatch {
     if (-not $w.Seen -or -not $w.Seen.Answered -or $w.Minutes -lt 1) { return $w }
     $p = Get-JuicerNetPlace
     if (-not (Get-JuicerNetworkKey 'x' $p.Mac)) { return $w }
+    # From the cable to the wifi half way, or to another network: these pauses are not the ones of the network in use now.
+    $raw = & $b.WatchRead
+    $router = Get-JuicerRouterAddress $p.Route
+    if (($raw.Guid -and $p.Route -and [string]$p.Route.Guid -ne [string]$raw.Guid) -or ($router -and @($raw.Addresses) -notcontains $router)) {
+        Write-JuicerLog 'Vigilar la red: no se guarda, porque al pararla el PC salía por otra red'
+        return $w
+    }
     $record = ConvertTo-JuicerWatchRecord -Seen $w.Seen -At ([datetime]$w.Started) -Wireless ($p.Medium -eq 'Wifi') -Tweak (Test-JuicerNetApplied 'red.wifiescaneo')
     $with = @{ Record = $record; Mac = $p.Mac; Keep = $script:NetKeptWatches; Entry = $null }
     try {

@@ -924,7 +924,7 @@ Describe 'La protección, por línea de órdenes: el código dice lo que se ha c
             $out[-1] | Should -Be 0
             $text = Get-CliText $out
             foreach ($s in @(Get-JuicerShieldHelp)) { $text.Contains([string]$s.Title) | Should -BeTrue -Because $s.Title }
-            $text | Should -BeLike '*024*'
+            $text | Should -BeLike '*024*800 911 2000*'
         }
         Get-MachineSnapshot $M | Should -Be $before
         Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 0 -Exactly

@@ -1432,6 +1432,7 @@ function New-JuicerMemoryBackend {
         TcpConnect = @{}                                     # host -> ms, one after another; one that is not here does not answer
         Watch    = $null                                     # what WatchRead gives once the watch has started; Running is WatchOn
         WatchOn  = $null                                     # null = never started
+        WatchGuid = ''                                       # the adapter it was started on
         WifiPower = @{}                                      # 'plan|AC' or 'plan|DC' -> the wifi's power saving
         RemoteSession = $false
         WifiHelper = @{ Installed = $false; Running = $false; Answer = @{ Ok = $true; Error = 0; ReadBack = $true } }   # the task «wifi sin parones»; Answer: how its first try goes
@@ -1758,11 +1759,13 @@ function New-JuicerMemoryBackend {
             param($Addresses, $IntervalMs, $MaxMs, $Guid)
             [void]$script:Mem.Calls.Add("watch $(@($Addresses) -join ',') $IntervalMs $MaxMs $Guid")
             $script:Mem.WatchOn = $true
+            $script:Mem.WatchGuid = [string]$Guid
         }
         WatchRead   = {
             if ($null -eq $script:Mem.WatchOn) { return $null }
             $w = if ($script:Mem.Watch) { $script:Mem.Watch.Clone() } else { @{ Started = [datetime]'2026-01-01'; IntervalMs = 500; ElapsedMs = 0; Addresses = @(); Series = @{}; Bytes = @{ Ms = @(); In = @(); Out = @() }; Scans = @(); ScansHeard = $false } }
             $w.Running = [bool]$script:Mem.WatchOn
+            $w.Guid = $script:Mem.WatchGuid
             $w
         }
         WatchStop   = { if ($script:Mem.WatchOn) { [void]$script:Mem.Calls.Add('watch stop'); $script:Mem.WatchOn = $false } }

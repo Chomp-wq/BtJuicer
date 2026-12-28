@@ -1458,7 +1458,8 @@ function Get-JuicerShieldPreflight {
             $r = & $b.ResolveName 'www.msftconnecttest.com' ''
             if (@($r.Ips | Where-Object { Test-JuicerPublicIp $_ }).Count -gt 0) {
                 $stop = $true
-                $items += @{ Key = 'Red'; Text = 'Esta red no deja salir al DNS del filtro. Si la activas aquí, en esta red puede que no se abra ninguna web, y no se puede deshacer desde Win Juicer. Prueba en otra red.' }
+                $go = if (Test-JuicerShield) { 'Si pasas a la estricta aquí' } else { 'Si la activas aquí' }
+                $items += @{ Key = 'Red'; Text = "Esta red no deja salir al DNS del filtro. $go, en esta red puede que no se abra ninguna web, y no se puede deshacer desde Win Juicer. Prueba en otra red." }
             } else {
                 $items += @{ Key = 'SinConexion'; Text = 'No hay conexión: no se puede comprobar si esta red deja usar el filtro.' }
             }
@@ -1653,11 +1654,13 @@ function Get-JuicerShieldHelp {
         Lines = @(
             'Tu médico o un psicólogo.'
             'En España, el 024 atiende gratis las 24 horas si tienes pensamientos de suicidio, y el 112 las emergencias.'
+            'En México, la Línea de la Vida, 800 911 2000, atiende gratis las 24 horas con profesionales de salud mental, y el 911 las emergencias.'
             'Dale Una Vuelta (daleunavuelta.org) responde consultas. Es una asociación con su propia postura sobre la pornografía: una opción, no la única.'
             'En otro país, pregunta en su servicio de salud.'
         )
         Links = @(
             @{ Text = 'Línea 024'; Url = 'https://www.sanidad.gob.es/linea024/home.htm' }
+            @{ Text = 'Línea de la Vida'; Url = 'https://www.gob.mx/conasama/articulos/linea-de-la-vida-800-911-2000' }
             @{ Text = 'Dale Una Vuelta'; Url = 'https://www.daleunavuelta.org/' }
         )
     }

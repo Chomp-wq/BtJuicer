@@ -960,6 +960,24 @@ Describe 'Vigilar mientras juego' {
         @((Get-JuicerHomeNetState).Offers | ForEach-Object { $_.Id }) | Should -Contain 'red.wifiescaneo'
     }
 
+    It 'si al pararla el PC sale por otra red, la cuenta pero no la guarda' {
+        $m = New-NetHome @(New-FakeLink -Wireless) $null $null
+        $m.Backend.State.Watch = New-NetWatchData -Pauses 300, 700, 1000
+        [void](Start-JuicerNetWatch)
+        # The cable, plugged in half way: the pauses of the wifi are not its own.
+        $m.Backend.State.WatchGuid = '{00000000-0000-0000-0000-0000000000AA}'
+        $w = Stop-JuicerNetWatch
+        $w.Moments.Count | Should -Be 3
+        $w.Saved | Should -BeFalse
+        # The same adapter, on a network with another router.
+        $m.Backend.State.Watch = New-NetWatchData -Pauses 300 -At '2026-03-14T22:00:00'
+        [void](Start-JuicerNetWatch)
+        $m.Backend.State.GatewayMacs['192.168.0.254'] = '02:00:00:00:00:99'
+        $m.Backend.State.Route.Gateway = '192.168.0.254'
+        (Stop-JuicerNetWatch).Saved | Should -BeFalse
+        Test-Path -LiteralPath $NetFile | Should -BeFalse
+    }
+
     It 'guarda las cinco últimas, y ninguna de menos de un minuto' {
         $m = New-NetHome @(New-FakeLink -Wireless) $null $null
         $m.Backend.State.Watch = New-NetWatchData -Ticks 100
