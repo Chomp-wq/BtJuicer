@@ -274,7 +274,9 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $many = @(Get-JuicerCatalog | Where-Object { [int]$_.Level -in 1, 2 } | Select-Object -First 45)
             $preview = Format-JuicerPreviewLines $many -Max $many.Count
             & $ask '23-aviso-lista-larga' "Se aplicarán $($many.Count) cambios:`n`n$($preview.Lines -join "`n")`n`n$($preview.Note)`n`n¿Seguir?" 'Question' 'Aplicar' 'Cancelar'
-            $plan = @{ Shield = $true; Entries = @(Read-JuicerJournalSafe); Tasks = @(@{ Id = 'Upkeep'; What = 'la tarea que optimiza los juegos nuevos al iniciar sesión' }); Copy = 'C:\Program Files\WinJuicer'; Downloads = 'C:\Program Files\WinJuicer-descarga'; Data = 'C:\ProgramData\WinJuicer'; Own = '' }
+            # Assigned first: the journal is handed over whole, and @() around the call would count it as one.
+            $entries = Read-JuicerJournalSafe
+            $plan = @{ Shield = $true; Entries = @($entries); Tasks = @(@{ Id = 'Upkeep'; What = 'la tarea que optimiza los juegos nuevos al iniciar sesión' }); Copy = ''; Downloads = 'C:\Program Files\WinJuicer-descarga'; Data = 'C:\ProgramData\WinJuicer'; Own = '' }
             & $ask '24-aviso-quitar' (Format-JuicerUninstallConfirm $plan) 'Warning' 'Quitar Win Juicer' 'Cancelar'
             $script:Gui.Window.Close()
             'ok'
