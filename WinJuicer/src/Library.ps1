@@ -79,16 +79,59 @@ function Test-JuicerNotAGame { param([string]$Name) [bool]($Name -match $script:
 
 function ConvertTo-JuicerLooseName { param([string]$Text) ($Text.ToLowerInvariant() -replace '[^a-z0-9]', '') }
 
+# Games whose files do not say by themselves which .exe is the game: its name is nothing like the
+# game's, or there is one per version. Name pattern to where it is, in order, with wildcards; of
+# several «Versions\Base<number>», the highest is the one in use. From memory, not checked on an
+# install of each: that is why an entry only counts when the file is there.
+$script:KnownGameExes = @(
+    @{ P = '^World of Warcraft Classic'; Files = '_classic_\WowClassic.exe', '_classic_era_\WowClassic.exe' }
+    @{ P = '^World of Warcraft'; Files = '_retail_\Wow.exe', '_classic_\WowClassic.exe', '_classic_era_\WowClassic.exe' }
+    @{ P = '^Call of Duty'; Files = 'cod.exe', '*\cod.exe' }
+    @{ P = '^StarCraft II'; Files = 'Versions\Base*\SC2_x64.exe', 'Versions\Base*\SC2.exe' }
+    @{ P = '^Heroes of the Storm'; Files = 'Versions\Base*\HeroesOfTheStorm_x64.exe', 'Versions\Base*\HeroesOfTheStorm.exe' }
+    # Its other one, EscapeFromTarkov_BE.exe, only starts the anti-cheat.
+    @{ P = '^Escape from Tarkov'; Files = 'EscapeFromTarkov.exe', '*\EscapeFromTarkov.exe' }
+)
+
+function Select-JuicerKnownExe {
+    param([object[]]$Files, [string]$Name)
+    foreach ($k in $script:KnownGameExes) {
+        if ($Name -notmatch $k.P) { continue }
+        foreach ($p in $k.Files) {
+            $hit = @($Files | Where-Object { $_ -and [string]$_.Path -like $p } |
+                    Sort-Object { $m = [regex]::Match([string]$_.Path, '\\Base(\d{1,15})\\'); if ($m.Success) { [int64]$m.Groups[1].Value } else { 0 } } -Descending)
+            if ($hit.Count -gt 0) { return [string]$hit[0].Path }
+        }
+        return ''
+    }
+    ''
+}
+
 # Files are @{ Path (relative to the game folder); Size }. The best guess at
 # the game's own executable, or null.
 function Select-JuicerGameExe {
     param([object[]]$Files, [string]$Name)
+    $sure = Select-JuicerKnownExe $Files $Name
+    if ($sure) { return $sure }
     $loose = ConvertTo-JuicerLooseName $Name
     $best = $null; $bestScore = [double]::MinValue
     $biggest = $null; $biggestSize = -1.0
     # Unreal's own *-Win64-Shipping.exe, when the tree has one, is the game: a
     # launcher next to it (MarvelRivals_Launcher.exe) is never the answer.
-    $hasShipping = [bool](@($Files | Where-Object { $_.Path -match '-Win64-Shipping\.exe$' -and (Split-Path -Leaf $_.Path) -notmatch '(?i)launcher' }).Count -gt 0)
+    $noLauncher = [bool](@($Files | Where-Object { $_.Path -match '-Win64-Shipping\.exe$' -and (Split-Path -Leaf $_.Path) -notmatch '(?i)launcher' }).Count -gt 0)
+    if (-not $noLauncher) {
+        # Neither is it with any other believable game in the folder: as big as the launcher, or 10 MB
+        # or more. A small tool is not one: some games really are «Something Launcher.exe».
+        $launcherSize = -1.0
+        foreach ($f in $Files) { if ((Split-Path -Leaf $f.Path) -match '(?i)launcher' -and [double]$f.Size -gt $launcherSize) { $launcherSize = [double]$f.Size } }
+        if ($launcherSize -ge 0) {
+            foreach ($f in $Files) {
+                $base = [IO.Path]::GetFileNameWithoutExtension((Split-Path -Leaf $f.Path))
+                if ($base -match $script:NotGameExe -or $base -match '(?i)launcher') { continue }
+                if ([double]$f.Size -ge 10485760 -or [double]$f.Size -ge $launcherSize) { $noLauncher = $true; break }
+            }
+        }
+    }
     foreach ($f in $Files) {
         $file = Split-Path -Leaf $f.Path
         $base = [IO.Path]::GetFileNameWithoutExtension($file)
@@ -101,8 +144,8 @@ function Select-JuicerGameExe {
         $lb = ConvertTo-JuicerLooseName ($base -replace '-Win64-Shipping$', '')
         if ($lb -and $loose -and ($loose.Contains($lb) -or $lb.Contains($loose))) { $score += 35 }
         if ($f.Path -match '(?i)(^|\\)(Binaries\\Win64|bin\\x64|bin64|x64)\\') { $score += 15 }
-        # A launcher never wins over the game itself: with any other candidate it is out.
-        if ($base -match '(?i)launcher') { if ($hasShipping) { continue }; $score -= 25 }
+        # A launcher never wins over the game itself.
+        if ($base -match '(?i)launcher') { if ($noLauncher) { continue }; $score -= 25 }
         $score += [Math]::Min(25, [double]$f.Size / 20MB)
         $score -= 3 * ([regex]::Matches($f.Path, '\\').Count)
         if ($score -gt $bestScore) { $bestScore = $score; $best = $f.Path }
@@ -218,11 +261,18 @@ $script:GamePublishers = @(
     @{ P = '^Electronic Arts'; L = 'EA' }, @{ P = '^Ubisoft'; L = 'Ubisoft' }, @{ P = '^Blizzard'; L = 'Battle.net' }
     @{ P = '^Riot Games'; L = 'Riot' }, @{ P = '^Rockstar Games'; L = 'Rockstar' }, @{ P = 'HoYoverse|miHoYo|COGNOSPHERE'; L = 'HoYoverse' }
     @{ P = '^Activision'; L = 'Battle.net' }, @{ P = '^Bethesda'; L = 'Bethesda' }, @{ P = '^Wargaming'; L = 'Wargaming' }
+    # From memory: what each one writes as publisher was not checked on an install of all of them.
+    @{ P = '^Grinding Gear Games'; L = 'Grinding Gear Games' }, @{ P = '^Gaijin'; L = 'Gaijin' }, @{ P = '^Battlestate Games'; L = 'Battlestate Games' }
+    @{ P = '^Kuro\b'; L = 'Kuro Games' }, @{ P = 'Gryphlin[ek]|Hypergryph'; L = 'Gryphline' }, @{ P = '^Square ?Enix'; L = 'Square Enix' }
+    @{ P = '^Pearl ?Abyss'; L = 'Pearl Abyss' }, @{ P = '^Smilegate'; L = 'Smilegate' }
 )
-$script:LauncherNames = '^(EA app|EA Desktop|Origin|Ubisoft (Connect|Game Launcher)|Uplay|Battle\.net|Riot Client|Rockstar Games (Launcher|Social Club)|HoYoPlay|Genshin Impact Launcher|Bethesda\.net Launcher|Wargaming\.net Game Center)\b'
+$script:LauncherNames = '^(EA app|EA Desktop|Origin|Ubisoft (Connect|Game Launcher)|Uplay|Battle\.net|Riot Client|Rockstar Games (Launcher|Social Club)|HoYoPlay|Genshin Impact Launcher|Bethesda\.net Launcher|Wargaming\.net Game Center' +
+    '|Gaijin(\.net)? (Agent|Launcher)|Battlestate Games Launcher|BsgLauncher|Kuro Games Launcher|Wuthering Waves Launcher|GRYPHLINK|Gryphline Launcher|Square Enix (Launcher|Account)|Pearl Abyss Launcher|Black Desert( Online)? Launcher|STOVE)\b'
 
 function Get-JuicerPublisherGame {
     param([string]$Name, [string]$Publisher, [string]$Location)
+    # The game itself is listed as «War Thunder Launcher 1.0…», with no entry of its own.
+    if ($Name -match '^War Thunder Launcher\b') { $Name = 'War Thunder' }
     if (-not $Name -or -not $Location -or $Name -match $script:LauncherNames -or (Test-JuicerNotAGame $Name)) { return $null }
     foreach ($p in $script:GamePublishers) {
         if ($Publisher -match $p.P) { return (New-JuicerGame $p.L (ConvertTo-JuicerLooseName $Name) $Name $Location.Trim('"')) }
@@ -244,6 +294,80 @@ function Get-JuicerPublisherGames {
     }
 }
 
+# The local data folder of the person at the screen: with Win Juicer running as another account (an
+# administrator's), $env:LOCALAPPDATA is that one's. '' when it cannot be told.
+function Get-JuicerSessionLocalAppData {
+    try {
+        $mm = Get-JuicerUserMismatch
+        if (-not $mm) { return [string]$env:LOCALAPPDATA }
+        $sid = (New-Object Security.Principal.NTAccount ([string]$mm.Session)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $p = Read-JuicerReg "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" 'ProfileImagePath'
+        if ($p) { return (Join-Path ([Environment]::ExpandEnvironmentVariables([string]$p.Value)) 'AppData\Local') }
+    } catch {
+        Write-Verbose "Sin la carpeta del usuario de la sesión: $_"
+    }
+    ''
+}
+
+# The newest of the files Pattern (with wildcards) gives under those folders, or ''.
+function Find-JuicerNewestFile {
+    param([string[]]$Roots, [string[]]$Patterns)
+    $best = $null
+    foreach ($r in @($Roots | Where-Object { $_ })) {
+        foreach ($p in $Patterns) {
+            # The folder is taken literally (it may have a [ in it); only what follows has wildcards.
+            $files = @(Get-ChildItem -Path (Join-Path ([Management.Automation.WildcardPattern]::Escape($r)) $p) -File -ErrorAction SilentlyContinue)
+            foreach ($f in $files) { if ($null -eq $best -or $f.LastWriteTimeUtc -gt $best.LastWriteTimeUtc) { $best = $f } }
+        }
+    }
+    if ($best) { $best.FullName } else { '' }
+}
+
+# Roblox keeps each version in a folder of its own, and an update brings another: Follow says that the
+# one found now is the good one, not the one remembered. Its id never changes.
+function Get-JuicerRobloxGames {
+    param([string[]]$Roots = @((Get-JuicerSessionLocalAppData), ${env:ProgramFiles(x86)}))
+    $exe = Find-JuicerNewestFile $Roots 'Roblox\Versions\version-*\RobloxPlayerBeta.exe'
+    if (-not $exe) { return }
+    $g = New-JuicerGame 'Roblox' 'player' 'Roblox' (Split-Path -Parent $exe) $exe
+    $g.Follow = $true
+    $g
+}
+
+# Minecraft (Java) runs inside the Java its launcher brings: it can be measured, and given the good
+# graphics card by the path of that Java, but nothing that goes by the name of the program (see
+# Test-JuicerSharedExe). The folders, from memory: they only count when the file is there.
+function Get-JuicerMinecraftGames {
+    param([string[]]$Roots)
+    if (-not $Roots) {
+        $local = Get-JuicerSessionLocalAppData
+        $Roots = @(
+            if ($local) {
+                Join-Path $local 'Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local\runtime'
+                Join-Path (Split-Path -Parent $local) 'Roaming\.minecraft\runtime'
+            }
+            if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Minecraft Launcher\runtime' }
+        )
+    }
+    $exe = Find-JuicerNewestFile $Roots '*\windows-x64\*\bin\javaw.exe', '*\bin\javaw.exe'
+    if (-not $exe) { return }
+    $g = New-JuicerGame 'Minecraft' 'java' 'Minecraft (Java)' (Split-Path -Parent (Split-Path -Parent $exe)) $exe
+    $g.Follow = $true
+    $g
+}
+
+function Get-JuicerSharedExeNote {
+    param([string]$Exe)
+    "Sin frame pacer: con $(ConvertTo-JuicerExeName ([string]$Exe)) funcionan todos los programas de Java, y un límite o una prioridad les llegaría a todos. Usa el límite de FPS del propio juego, en sus opciones de vídeo."
+}
+
+# Whether that .exe is not the game's own but one many programs run with: a cap or a
+# priority goes by the name of the program, so it would reach all of them.
+function Test-JuicerSharedExe {
+    param([string]$Exe)
+    [bool]($Exe -and (ConvertTo-JuicerExeName $Exe) -in 'javaw.exe', 'java.exe')
+}
+
 # --- All of them ------------------------------------------------------------------
 
 function Get-JuicerLibraryPath { Join-Path (Get-JuicerHome) 'juegos.json' }
@@ -252,20 +376,32 @@ function Get-JuicerLibraryPath { Join-Path (Get-JuicerHome) 'juegos.json' }
 # hand; Known: ids already seen, to mark the new ones; Hidden: ids the person
 # said are not games (a tool, a benchmark), kept out of the gallery and of the
 # automatic optimizing but still known, so showing them again is not «new»;
-# Tech: what each game's folder says it can do (see Update-JuicerGameTech).
+# Tech: what each game's folder says it can do (see Update-JuicerGameTech);
+# Manual: the ids whose .exe the person chose, which is never worked out again;
+# ExeRecipe: the version of the way to work it out that these come from; Moved: the
+# games whose .exe has changed and what Win Juicer set still has to follow
+# (@{ Id; From; To; Dir; Name }, see Move-JuicerGameSettings).
+# Throws when the file is there and cannot be read now: taking it for an empty one would save it
+# without the hidden games and the ones added by hand. Whoever changes it reads, changes and saves with
+# the lock (Enter-JuicerLock 'juegos').
 function Read-JuicerLibraryState {
-    $s = @{ Exe = @{}; Custom = @(); Known = @(); Hidden = @(); Tech = @{} }
+    $s = @{ Exe = @{}; Custom = @(); Known = @(); Hidden = @(); Tech = @{}; Manual = @(); ExeRecipe = 0; Moved = @() }
     $p = Get-JuicerLibraryPath
     if (Test-Path -LiteralPath $p) {
+        try { $text = Read-JuicerText $p } catch { throw "No se pudo leer juegos.json: puede que lo esté usando otro programa. Espera un momento y vuelve a intentarlo. Error: $_" }
         try {
-            $d = ConvertTo-JuicerHashtable ([IO.File]::ReadAllText($p) | ConvertFrom-Json)
+            $d = ConvertTo-JuicerHashtable ($text | ConvertFrom-Json)
             if ($d.Exe -is [hashtable]) { $s.Exe = $d.Exe }
             if ($d.Tech -is [hashtable]) { $s.Tech = $d.Tech }
             $s.Custom = @($d.Custom | Where-Object { $_ -is [hashtable] })
             $s.Known = @($d.Known | Where-Object { $_ })
             $s.Hidden = @($d.Hidden | Where-Object { $_ })
+            $s.Manual = @($d.Manual | Where-Object { $_ })
+            if ($d.ExeRecipe) { $s.ExeRecipe = [int]$d.ExeRecipe }
+            $s.Moved = @($d.Moved | Where-Object { $_ -is [hashtable] -and $_.From -and $_.To })
         } catch {
-            Write-JuicerLog "juegos.json dañado, se ignora: $_"
+            Write-JuicerLog "juegos.json dañado, se aparta como .dañado y se empieza de cero: $_"
+            Move-JuicerDamagedFile $p $text
         }
     }
     $s
@@ -325,13 +461,26 @@ function Merge-JuicerGameDuplicates {
 }
 $script:StoreLaunchers = @('Steam', 'Epic Games', 'GOG', 'Xbox')
 
+# One more .exe that changed, on the list of what has to follow it. What an earlier change
+# left waiting goes straight to the newest one.
+function Add-JuicerGameMove {
+    param([object[]]$Moves, [Parameter(Mandatory)][string]$Id, [string]$From, [string]$To, [string]$Dir = '', [string]$Name = '')
+    $all = @(@($Moves | Where-Object { $_ }) + @{ Id = $Id; From = $From; To = $To; Dir = $Dir; Name = $Name })
+    foreach ($m in $all) { if ($m.Id -eq $Id) { $m.To = $To; $m.Dir = $Dir } }
+    @($all | Where-Object { $_.From -ne $_.To })
+}
+
+# Goes up when the way to work out a game's .exe gets better: 1, launchers no longer
+# win over the game. What is remembered is worked out again once, only where it was wrong.
+$script:ExeRecipe = 1
+
 # Every game found, with its .exe: the one chosen or remembered, the one the
 # launcher declares, or the best guess from its folder. Collectors can be
 # replaced (the tests); each launcher fails on its own.
 function Get-JuicerGames {
     param([scriptblock[]]$Collectors, [scriptblock]$FindExe = ${function:Find-JuicerGameExe}, [switch]$KeepNew, [switch]$IncludeHidden)
     if (-not $Collectors) {
-        $Collectors = @(${function:Get-JuicerSteamGames}, ${function:Get-JuicerEpicGames}, ${function:Get-JuicerGogGames}, ${function:Get-JuicerXboxGames}, ${function:Get-JuicerPublisherGames})
+        $Collectors = @(${function:Get-JuicerSteamGames}, ${function:Get-JuicerEpicGames}, ${function:Get-JuicerGogGames}, ${function:Get-JuicerXboxGames}, ${function:Get-JuicerPublisherGames}, ${function:Get-JuicerRobloxGames}, ${function:Get-JuicerMinecraftGames})
     }
     $state = Read-JuicerLibraryState
     $found = New-Object System.Collections.ArrayList
@@ -342,6 +491,9 @@ function Get-JuicerGames {
     foreach ($g in $state.Custom) { [void]$found.Add($g) }
     $found = New-Object System.Collections.ArrayList (, @(Merge-JuicerGameDuplicates @($found) $state))
     $seen = @{}
+    $exes = @{}
+    $dirs = @{}
+    $recheck = $state.ExeRecipe -lt $script:ExeRecipe
     $out = @()
     # By name; for the same game in two launchers, the one already known (so
     # its id, and the .exe chosen for it, stay the same) and then always the
@@ -356,6 +508,16 @@ function Get-JuicerGames {
         $chosen = [string]$state.Exe[$g.Id]
         # What was chosen under an id that collapsed into this one carries over.
         if (-not $chosen) { foreach ($m in @($g.Merged | Where-Object { $_ })) { if ($state.Exe[$m]) { $chosen = [string]$state.Exe[$m]; break } } }
+        $byHand = $g.Launcher -eq 'custom' -or $state.Manual -contains $g.Id -or @($g.Merged | Where-Object { $_ -and $state.Manual -contains $_ -and [string]$state.Exe[$_] -eq $chosen }).Count -gt 0
+        if ($chosen -and -not $byHand) {
+            if ($g.Follow) {
+                $chosen = ''
+            } elseif ($recheck -and (Split-Path -Leaf $chosen) -match '(?i)launcher') {
+                # An older version took the launcher for the game. With nothing better, it stays.
+                $better = if ($g.Exe -and (Split-Path -Leaf $g.Exe) -notmatch '(?i)launcher' -and (Test-JuicerGameFile $g.Exe)) { $g.Exe } else { [string](& $FindExe $g.Dir $g.Name) }
+                if ($better -and (Split-Path -Leaf $better) -notmatch '(?i)launcher') { $chosen = $better }
+            }
+        }
         if ($chosen -and (Test-JuicerGameFile $chosen)) { $g.Exe = $chosen }
         elseif (-not $g.Exe -or -not (Test-JuicerGameFile $g.Exe)) { $g.Exe = [string](& $FindExe $g.Dir $g.Name) }
         if (-not $g.Exe) { continue }
@@ -363,7 +525,8 @@ function Get-JuicerGames {
         $key = $g.Exe.ToLowerInvariant()
         if ($seen.ContainsKey($key)) { continue }
         $seen[$g.Id] = 1; $seen[$key] = 1
-        $state.Exe[$g.Id] = $g.Exe
+        $exes[$g.Id] = $g.Exe
+        $dirs[$g.Id] = @{ Dir = [string]$g.Dir; Name = [string]$g.Name }
         $g.ExeName = (Split-Path -Leaf $g.Exe).ToLowerInvariant()
         $wasKnown = $state.Known -contains $g.Id -or @($g.Merged | Where-Object { $state.Known -contains $_ }).Count -gt 0
         $g.New = $state.Known.Count -gt 0 -and -not $wasKnown
@@ -372,17 +535,44 @@ function Get-JuicerGames {
         $g.Hidden = [bool]($state.Hidden -contains $g.Id) -or @($g.Merged | Where-Object { $_ -and $state.Hidden -contains $_ }).Count -gt 0
         $out += $g
     }
-    # A collector that threw found nothing this run; forgetting its ids would
-    # make all its games look new the next time it works.
-    if (-not $KeepNew) {
-        $ids = @($out | ForEach-Object { $_.Id })
-        if ($failed) { $ids = @($ids + @($state.Known) | Select-Object -Unique) }
-        $state.Known = $ids
+    # Looking through the folders takes a while, and meanwhile the person may have hidden a game or
+    # picked another .exe: only what was found is added, to the file as it is now.
+    $lock = $null
+    try {
+        $lock = Enter-JuicerLock 'juegos'
+        $now = Read-JuicerLibraryState
+        foreach ($id in $exes.Keys) {
+            $was = [string]$now.Exe[$id]
+            if ($was -ne [string]$state.Exe[$id]) { continue }
+            if ($was -and $was -ne $exes[$id]) { $now.Moved = @(Add-JuicerGameMove $now.Moved $id $was $exes[$id] $dirs[$id].Dir $dirs[$id].Name) }
+            $now.Exe[$id] = $exes[$id]
+        }
+        # With a launcher that could not be read, its games still have to be looked at again.
+        if (-not $failed) { $now.ExeRecipe = $script:ExeRecipe }
+        # A collector that threw found nothing this run; forgetting its ids would
+        # make all its games look new the next time it works.
+        if (-not $KeepNew) {
+            $ids = @($out | ForEach-Object { $_.Id })
+            if ($failed) { $ids = @($ids + @($now.Known) | Select-Object -Unique) }
+            $now.Known = $ids
+        }
+        Save-JuicerLibraryState $now
+    } catch {
+        # The list is good all the same; only what it remembers is not kept this time.
+        Write-JuicerLog "No se pudo guardar la lista de juegos: $_"
+    } finally {
+        Exit-JuicerLock $lock
     }
-    Save-JuicerLibraryState $state
     # Hidden after the ids are remembered: what is hidden is not new when it comes back.
     if (-not $IncludeHidden) { $out = @($out | Where-Object { -not $_.Hidden }) }
     $out
+}
+
+# The .exe names of the games found on this PC, as remembered (nothing is looked for now), without
+# the ones the person said are not games.
+function Get-JuicerKnownGameExes {
+    $s = Read-JuicerLibraryState
+    @(foreach ($id in $s.Exe.Keys) { if ($s.Exe[$id] -and $s.Hidden -notcontains $id) { ConvertTo-JuicerExeName ([string]$s.Exe[$id]) } }) | Select-Object -Unique
 }
 
 # The ids hidden from the gallery (they stay on disk in juegos.json).
@@ -392,10 +582,17 @@ function Get-JuicerHiddenGameIds { @((Read-JuicerLibraryState).Hidden) }
 # Nothing is deleted and nothing Win Juicer set on the game is touched.
 function Set-JuicerGameHidden {
     param([Parameter(Mandatory)][string]$Id, [bool]$Hidden = $true)
-    $s = Read-JuicerLibraryState
-    $rest = @($s.Hidden | Where-Object { $_ -ne $Id })
-    $s.Hidden = $(if ($Hidden) { @($rest) + $Id } else { $rest })
-    Save-JuicerLibraryState $s
+    $lock = Enter-JuicerLock 'juegos'
+    try {
+        $s = Read-JuicerLibraryState
+        $rest = @($s.Hidden | Where-Object { $_ -ne $Id })
+        $s.Hidden = $(if ($Hidden) { @($rest) + $Id } else { $rest })
+        Save-JuicerLibraryState $s
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 # --- What a game's folder says it can do -------------------------------------------
@@ -450,11 +647,13 @@ function Find-JuicerGameTech {
     }
 }
 
-# What was found for a game the last time (null if never looked). Reads only.
+# What was found for a game the last time (null if never looked, or if it cannot be read now: it
+# only adds a note). Reads only.
 function Get-JuicerGameTech {
     param([string]$ExeName)
     if (-not $ExeName) { return $null }
-    $t = (Read-JuicerLibraryState).Tech[([string]$ExeName).ToLowerInvariant()]
+    $t = $null
+    try { $t = (Read-JuicerLibraryState).Tech[([string]$ExeName).ToLowerInvariant()] } catch { Write-JuicerLog "$_" }
     if ($t -is [hashtable]) { $t } else { $null }
 }
 
@@ -468,6 +667,7 @@ function Update-JuicerGameTech {
     $exe = ([string]$Game.ExeName).ToLowerInvariant()
     if (-not $exe) { return $null }
     $dir = [string]$Game.Dir
+    $lock = $null
     try {
         if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return (Get-JuicerGameTech $exe) }
         $stamp = [string](Get-Item -LiteralPath $dir -ErrorAction Stop).LastWriteTimeUtc.Ticks
@@ -480,12 +680,17 @@ function Update-JuicerGameTech {
         $exeDir = if ([IO.Path]::IsPathRooted([string]$Game.Exe)) { [IO.Path]::GetDirectoryName([string]$Game.Exe) } else { '' }
         $t = Find-JuicerGameTech $dir $exeDir
         $entry = @{ Dir = $dir; Stamp = $stamp; Date = (Get-Date).ToString('s'); Reflex = $t.Reflex; DlssFG = $t.DlssFG; Fsr3FG = $t.Fsr3FG; Files = @($t.Files) }
+        # Read again: looking through the folder takes a while.
+        $lock = Enter-JuicerLock 'juegos'
+        $state = Read-JuicerLibraryState
         $state.Tech[$exe] = $entry
         Save-JuicerLibraryState $state
         $entry
     } catch {
         Write-JuicerLog "No se pudo mirar la carpeta de ${exe}: $_"
         Get-JuicerGameTech $exe
+    } finally {
+        Exit-JuicerLock $lock
     }
 }
 
@@ -505,23 +710,108 @@ function Test-JuicerGameFile { param([string]$Path) [bool]($Path -and (Test-Path
 # The user picked another .exe for a game, or added one by hand.
 function Set-JuicerGameExe {
     param([Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][string]$Exe)
-    $s = Read-JuicerLibraryState
-    $s.Exe[$Id] = $Exe
-    Save-JuicerLibraryState $s
+    $lock = Enter-JuicerLock 'juegos'
+    try {
+        $s = Read-JuicerLibraryState
+        $s.Exe[$Id] = $Exe
+        if ($s.Manual -notcontains $Id) { $s.Manual = @($s.Manual) + $Id }
+        # What was waiting to follow this game goes where the person says.
+        foreach ($m in $s.Moved) { if ($m.Id -eq $Id) { $m.To = $Exe } }
+        $s.Moved = @($s.Moved | Where-Object { $_.From -ne $_.To })
+        Save-JuicerLibraryState $s
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 function Add-JuicerCustomGame {
     param([Parameter(Mandatory)][string]$Exe)
-    $s = Read-JuicerLibraryState
     $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
     $g = New-JuicerGame 'custom' (ConvertTo-JuicerLooseName $Exe) $name (Split-Path -Parent $Exe) $Exe
-    if (@($s.Custom | Where-Object { $_.Id -eq $g.Id }).Count -eq 0) { $s.Custom = @($s.Custom) + $g }
-    $s.Exe[$g.Id] = $Exe
-    Save-JuicerLibraryState $s
+    $lock = Enter-JuicerLock 'juegos'
+    try {
+        $s = Read-JuicerLibraryState
+        if (@($s.Custom | Where-Object { $_.Id -eq $g.Id }).Count -eq 0) { $s.Custom = @($s.Custom) + $g }
+        $s.Exe[$g.Id] = $Exe
+        Save-JuicerLibraryState $s
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     $g
 }
 
 # --- What each game has, and setting it up ---------------------------------------
+
+# When a game's .exe turns out to be another (the launcher had been taken for the game, or an update
+# changed the folder), what Win Juicer had set on the old one: the frame pacer with its options,
+# the graphics card and the priority. It goes to the new one the same way as when the person asks for it,
+# so an open game waits for its close and RivaTuner stays away from an anti-cheat, and only then is it taken
+# from the old one. Returns the results; what fails is tried again the next time.
+function Move-JuicerGameSettings {
+    param([hashtable]$Monitor)
+    $state = Read-JuicerLibraryState
+    if ($state.Moved.Count -eq 0) { return }
+    $done = @()
+    foreach ($m in $state.Moved) {
+        $from = ([string]$m.From).ToLowerInvariant()
+        $old = ConvertTo-JuicerExeName $from
+        $new = ConvertTo-JuicerExeName ([string]$m.To)
+        try {
+            $journal = Read-JuicerJournal
+            $has = @{}
+            foreach ($e in $journal) { $has[([string]$e.Id).ToLowerInvariant()] = 1 }
+            if ($has["juego:gpu:$from"]) {
+                $r = Invoke-JuicerTweak (New-JuicerGpuTweak ([string]$m.To))
+                if ($r.Outcome -eq 'Error') { throw $r.Message }
+                $r
+                Undo-JuicerTweak "juego:gpu:$from"
+            }
+            if ($old -ne $new) {
+                # Another game may run with that very name («launcher.exe»): what goes by name is still its own.
+                $shared = @($state.Exe.Keys | Where-Object { $_ -ne $m.Id -and $state.Exe[$_] -and (ConvertTo-JuicerExeName ([string]$state.Exe[$_])) -eq $old }).Count -gt 0
+                if ($has["juego:prioridad:$old"]) {
+                    if (-not (Test-JuicerSharedExe $new)) {
+                        $r = Invoke-JuicerTweak (New-JuicerPriorityTweak ([string]$m.To))
+                        if ($r.Outcome -eq 'Error') { throw $r.Message }
+                        $r
+                    }
+                    if (-not $shared) { Undo-JuicerTweak "juego:prioridad:$old" }
+                }
+                $waiting = Move-JuicerPacerGame $old $new -Keep:$shared
+                if ($has["fps:$old"] -or $waiting) {
+                    $ac = if ((Get-JuicerFpsBackend) -eq 'rtss') { Test-JuicerRtssBlocked @{ Dir = [string]$m.Dir; ExeName = $new } } else { '' }
+                    if ($ac) {
+                        New-JuicerResult @{ Id = "juego:$new"; Title = [string]$m.Name; Reboot = 'No' } 'NoAplica' "Sin tocar: tiene antitrampas ($ac): RivaTuner se inyecta y podría dar problemas; usa el limitador del propio juego."
+                    } elseif (-not $has["fps:$new"] -and -not (Get-JuicerGameSafe $new)) {
+                        $r = Add-JuicerFpsLimit $new 0 $Monitor
+                        if ($r.Outcome -eq 'Error') { throw $r.Message }
+                        $r
+                    }
+                    if (-not $shared) { Remove-JuicerFpsLimit $old }
+                }
+            }
+            $done += $m
+            Write-JuicerLog "$($m.Name): su .exe es ahora $($m.To) (antes, $($m.From))"
+        } catch {
+            Write-JuicerLog "No se pudo pasar lo de $($m.From) a $($m.To): $_"
+        }
+    }
+    if ($done.Count -eq 0) { return }
+    $lock = Enter-JuicerLock 'juegos'
+    try {
+        $now = Read-JuicerLibraryState
+        $now.Moved = @($now.Moved | Where-Object { $x = $_; @($done | Where-Object { $_.Id -eq $x.Id -and $_.From -eq $x.From -and $_.To -eq $x.To }).Count -eq 0 })
+        Save-JuicerLibraryState $now
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
+}
 
 # Status per game from the journal and the limiter: Fps (null if none), Gpu,
 # Priority.
@@ -608,6 +898,12 @@ function Invoke-JuicerGameSetup {
                     continue
                 }
                 Clear-JuicerGameSafe $g.ExeName
+            }
+            # Minecraft and the like: what goes by the name of the program would reach every Java program.
+            if ($What -in 'Recomendado', 'Fps', 'Prioridad' -and (Test-JuicerSharedExe $g.ExeName)) {
+                if ($What -eq 'Recomendado' -and $GpuCount -ge 2 -and [IO.Path]::IsPathRooted($g.Exe)) { Invoke-JuicerTweak (New-JuicerGpuTweak $g.Exe) }
+                New-JuicerResult @{ Id = "juego:$($g.ExeName)"; Title = $g.Name; Reboot = 'No' } 'NoAplica' (Get-JuicerSharedExeNote $g.ExeName)
+                continue
             }
             # An anti-cheat takes RivaTuner's hook for an injection: with it as the only way to pace the
             # game, leave it alone (the NVIDIA driver's limiter injects nothing, so it goes on as usual).

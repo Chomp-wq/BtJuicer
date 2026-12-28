@@ -49,6 +49,42 @@ function Get-JuicerGameLibraryFolder {
     $g
 }
 
+# «.GamingRoot», at the root of each drive where the Xbox app installs games: «RGBX», how many folders
+# there are, and then each one, relative to the drive, in UTF-16 with a null at the end. Not documented
+# by Microsoft: anything that does not look exactly like that gives nothing.
+function ConvertFrom-JuicerGamingRoot {
+    param([byte[]]$Bytes)
+    if ($null -eq $Bytes -or $Bytes.Count -lt 10 -or $Bytes.Count -gt 8192) { return }
+    if ([Text.Encoding]::ASCII.GetString($Bytes, 0, 4) -cne 'RGBX') { return }
+    $count = [BitConverter]::ToUInt32($Bytes, 4)
+    if ($count -lt 1 -or $count -gt 32) { return }
+    $size = $Bytes.Count - 8
+    $parts = [Text.Encoding]::Unicode.GetString($Bytes, 8, $size - ($size % 2)).Split([char]0)
+    # What follows the last null is a path cut short.
+    for ($i = 0; $i -lt $count -and $i -lt $parts.Count - 1; $i++) {
+        $p = $parts[$i].Trim().Trim('\', '/')
+        if ($p -and $p -notmatch '[:*?"<>|]' -and @($p -split '[\\/]' | Where-Object { $_ -in '', '.', '..' }).Count -eq 0) { $p }
+    }
+}
+
+# Where the Xbox app keeps its games on a drive: its usual folder, and the one the person chose. Root is the drive's.
+function Get-JuicerXboxFolders {
+    param([Parameter(Mandatory)][string]$Root)
+    $out = @(Join-Path $Root 'XboxGames')
+    try {
+        $file = New-Object IO.FileInfo (Join-Path $Root '.GamingRoot')
+        if ($file.Exists -and $file.Length -le 8192) {
+            foreach ($rel in @(ConvertFrom-JuicerGamingRoot ([IO.File]::ReadAllBytes($file.FullName)))) {
+                $p = Join-Path $Root $rel
+                if ($out -notcontains $p -and -not (Test-JuicerBroadFolder $p)) { $out += $p }
+            }
+        }
+    } catch {
+        Write-Verbose "Sin leer .GamingRoot de ${Root}: $_"
+    }
+    $out
+}
+
 function Get-JuicerGameLibraries {
     $libs = New-Object System.Collections.ArrayList
     $add = {
@@ -102,7 +138,7 @@ function Get-JuicerGameLibraries {
 
     if (Test-JuicerWindows) {
         foreach ($d in [IO.DriveInfo]::GetDrives()) {
-            if ($d.DriveType -eq 'Fixed') { & $add 'Xbox / Game Pass' (Join-Path $d.RootDirectory.FullName 'XboxGames') }
+            if ($d.DriveType -eq 'Fixed') { foreach ($folder in @(Get-JuicerXboxFolders $d.RootDirectory.FullName)) { & $add 'Xbox / Game Pass' $folder } }
         }
     }
     $libs.ToArray()

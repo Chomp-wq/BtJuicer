@@ -214,7 +214,11 @@ Describe 'Plan de energía y estabilidad' {
     It 'avisa del procesador limitado y del turbo apagado' {
         $f = @(Get-JuicerPowerCapFindings @{ AC = 80; DC = 100 } @{ AC = 0; DC = 2 } 'a1841308-3541-4fab-bc81-f71556f20b4a')
         $f.Count | Should -Be 3
-        @($f | Where-Object { $_.Severity -eq 'Alto' }).Count | Should -Be 2
+        # Neither is what Win Juicer's plan is for: there is a repair that works on the plan in use.
+        $high = @($f | Where-Object { $_.Severity -eq 'Alto' })
+        $high.Count | Should -Be 2
+        foreach ($h in $high) { $h.Fix | Should -Be 'reparar.turbo'; $h.Detail | Should -BeLike '*a propósito, déjalo*' }
+        @($f | Where-Object { $_.Title -like '*Economizador*' })[0].Fix | Should -Be 'energia.plan'
         @(Get-JuicerPowerCapFindings @{ AC = 100; DC = 100 } @{ AC = 2; DC = 2 } '381b4222-f694-41f0-9685-ff5bb260df2e')[0].Severity | Should -Be 'Ok'
     }
 
@@ -231,7 +235,7 @@ Describe 'Plan de energía y estabilidad' {
         ($f | Where-Object { $_.Title -like '*WHEA 19*' }).Severity | Should -Be 'Alto'
         ($f | Where-Object { $_.Title -like '*pantallazos*' }).Detail | Should -BeLike 'WHEA_UNCORRECTABLE_ERROR ×2*CLOCK_WATCHDOG_TIMEOUT ×1*'
         @($f | Where-Object { $_.Title -like '3 apagados inesperados*' }).Count | Should -Be 1
-        @($f | Where-Object { $_.Title -like '*gráfica se colgó*' }).Count | Should -Be 1
+        @($f | Where-Object { $_.Title -like 'La gráfica se reinició 2 veces en 30 días' })[0].Severity | Should -Be 'Medio'
         @($f | Where-Object { $_.Title -like '*frenó el procesador 4 veces*' }).Count | Should -Be 1
         $ok = @(Get-JuicerStabilityFindings -MemoryOc $true)
         $ok[0].Severity | Should -Be 'Ok'
@@ -498,7 +502,9 @@ Describe 'Pantallas, discos y versión de Windows' {
         (Get-JuicerWindowsSupport 19045 'Professional').Windows10 | Should -BeTrue
         Get-JuicerWindowsSupport 19044 'EnterpriseS' | Should -BeNullOrEmpty
         Get-JuicerWindowsSupport 26100 'ServerStandard' | Should -BeNullOrEmpty
-        Get-JuicerWindowsSupport 28000 'Professional' | Should -BeNullOrEmpty
+        (Get-JuicerWindowsSupport 28000 'Professional').Version | Should -Be '26H1'
+        (Get-JuicerWindowsSupport 26300 'Professional').Version | Should -Be '26H2'
+        Get-JuicerWindowsSupport 99999 'Professional' | Should -BeNullOrEmpty
     }
 
     It 'avisa del fin de soporte, de una versión fijada y del retraso' {

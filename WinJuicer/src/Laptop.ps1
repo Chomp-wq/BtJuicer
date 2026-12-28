@@ -379,14 +379,16 @@ function Get-JuicerSleepStates {
     $null
 }
 
-# Hibernation: the file exists (HibernateEnabled), and fast startup is on and can work.
+# Hibernation: the file exists (HibernateEnabled), and fast startup is on and can work. Reduced:
+# the file is the small one, that serves fast startup and nothing else.
 function Get-JuicerHibernateState {
-    $o = @{ Hibernate = $false; FastStartup = $false }
+    $o = @{ Hibernate = $false; FastStartup = $false; Reduced = $false }
     try {
         $h = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled'
         $o.Hibernate = [bool]($h -and $null -ne $h.Value -and [int]$h.Value -eq 1)
         $f = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled'
         $o.FastStartup = [bool]($o.Hibernate -and $f -and $null -ne $f.Value -and [int]$f.Value -ne 0)
+        $o.Reduced = [bool]($o.Hibernate -and (Test-JuicerHiberfileFull) -eq $false)
     } catch { Write-Verbose "Sin estado de hibernación: $_" }
     $o
 }
@@ -396,7 +398,8 @@ function Get-JuicerSleepFindings {
     if (-not $States -or (-not $States.S3 -and -not $States.S0)) { return }
     $tail = ''
     if ($Hibernation) {
-        $tail = ' Hibernación: ' + $(if ($Hibernation.Hibernate) { 'disponible' } else { 'desactivada' }) + '. Inicio rápido: ' + $(if ($Hibernation.FastStartup) { 'activado' } else { 'desactivado' }) + '.'
+        $what = if (-not $Hibernation.Hibernate) { 'desactivada' } elseif ($Hibernation.Reduced) { 'sólo para el inicio rápido (archivo reducido)' } else { 'disponible' }
+        $tail = " Hibernación: $what" + '. Inicio rápido: ' + $(if ($Hibernation.FastStartup) { 'activado' } else { 'desactivado' }) + '.'
     }
     if ($States.S0) {
         New-JuicerFinding 'Portátil' 'Info' 'Tu portátil usa Modern Standby (S0) al suspenderse' ('Cuando lo suspendes (o cierras la tapa) sigue «medio despierto»: conectado a la red y recibiendo avisos, y por eso gasta más batería que una suspensión clásica y puede calentarse en la mochila. Es cosa del firmware: Windows no deja cambiarlo. Lo que sí puedes hacer es que, tras unas horas, pase a hibernación y no gaste nada (ajuste «Hibernar tras unas horas de suspensión»).' + $tail) 'energia.hibernar'
@@ -419,6 +422,41 @@ function Get-JuicerHibernateIdle {
 function Test-JuicerHibernateAvailable {
     $h = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled'
     [bool]($h -and $null -ne $h.Value -and [int]$h.Value -eq 1)
+}
+
+# @{ Size; Ram; Free } in bytes, or $null when it cannot be told.
+function Get-JuicerHiberfile {
+    try { return (& (Get-JuicerBackend).Hiberfile) } catch { Write-Verbose "Sin archivo de hibernación: $_" }
+    $null
+}
+
+# The hibernation file as a share of the RAM. HibernateEnabled is 1 with either kind, and only the
+# size tells them apart: about 40 % is the full one, about 20 % the reduced one, which cannot
+# hibernate. $null when it cannot be told.
+function Get-JuicerHiberfileRatio {
+    $f = Get-JuicerHiberfile
+    if (-not $f -or [int64]$f.Ram -le 0 -or [int64]$f.Size -le 0) { return $null }
+    [double]$f.Size / [double]$f.Ram
+}
+
+# $true, $false, or $null when it cannot be told: not the same as «no».
+function Test-JuicerHiberfileFull {
+    $ratio = Get-JuicerHiberfileRatio
+    if ($null -eq $ratio) { return $null }
+    $ratio -ge 0.3
+}
+
+# Growing the file on a disk with little room would leave Windows without space. What cannot be
+# measured does not stop it.
+function Assert-JuicerHiberfileSpace {
+    $f = Get-JuicerHiberfile
+    if (-not $f -or [int64]$f.Ram -le 0) { return }
+    $extra = [double]$f.Ram * 0.4 - [double]$f.Size
+    if ($extra -le 0) { return }
+    $margin = 2GB
+    if ([double]$f.Free -lt $extra + $margin) {
+        throw "No hay sitio en el disco de Windows: el archivo de hibernación completo necesita $(Format-JuicerBytes $extra) más, dejando algo libre, y quedan $(Format-JuicerBytes $f.Free)."
+    }
 }
 
 # --- Driver age ------------------------------------------------------------------------------
@@ -539,7 +577,7 @@ function Get-JuicerLaptopAudit {
     try {
         $ram = [int64](Get-JuicerHardwareProfile).RamBytes
         $startup = -1
-        try { $startup = @(Get-JuicerStartupItems | Where-Object { $_.Enabled }).Count } catch { Write-Verbose "Sin inicio: $_" }
+        try { $startup = @(Get-JuicerStartupItems -Store | Where-Object { $_.Enabled }).Count } catch { Write-Verbose "Sin inicio: $_" }
         $out += @(Get-JuicerLowRamFindings $ram (Get-JuicerMemoryState) $startup)
     } catch { Write-Verbose "Sin memoria: $_" }
     $out

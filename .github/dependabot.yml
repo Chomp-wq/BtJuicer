@@ -1,0 +1,9 @@
+# Las acciones del CI fijadas por su commit (winjuicer.yml, trabajo «publicar») no
+# se actualizan solas: Dependabot propone el cambio, una vez por semana si lo hay.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3

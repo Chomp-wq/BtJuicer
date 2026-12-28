@@ -123,6 +123,7 @@ function Get-JuicerAdviceRule {
         }
         'fondo.telemetria' {
             if ($Hw.Insider) { return New-JuicerVerdict 'NoRecomendado' 'Estás en Windows Insider, que lo necesita.' }
+            if ($win10) { return New-JuicerVerdict 'NoRecomendado' 'En Windows 10 puede impedir inscribirse en las actualizaciones de seguridad extendidas (ESU).' }
         }
         'fondo.indexado' {
             if ($hdd) { return New-JuicerVerdict 'Recomendado' 'Tu Windows está en un disco duro mecánico: el indexador compite con todo lo demás por el disco.' }
@@ -137,7 +138,7 @@ function Get-JuicerAdviceRule {
             return New-JuicerVerdict 'Opcional' 'Si no usas Edge, ganas memoria sin perder nada; si es tu navegador, abrirá un poco más despacio.'
         }
         'disco.ultimoacceso' {
-            if ($hdd) { return New-JuicerVerdict 'Recomendado' 'Con disco duro mecánico, cada escritura de menos cuenta.' }
+            if ($hdd) { return New-JuicerVerdict 'Recomendado' 'Con disco duro mecánico, cada escritura de menos cuenta; en discos grandes Windows puede tenerlo ya desactivado.' }
             return New-JuicerVerdict 'Opcional' 'Con SSD la diferencia es mínima.'
         }
         'disco.nombres83' {
@@ -148,14 +149,14 @@ function Get-JuicerAdviceRule {
             return New-JuicerVerdict 'Opcional' 'Sólo cambia algo en juegos que usan TCP, como los MMO (World of Warcraft, Final Fantasy XIV). Los shooters usan UDP.'
         }
         'privacidad.consumidor' {
-            return New-JuicerVerdict 'Opcional' 'Si el software de tus periféricos lo instalas tú, no pierdes nada.'
+            return New-JuicerVerdict 'Opcional' 'Si no te interesan las apps que Windows propone por su cuenta, no pierdes nada.'
         }
         'privacidad.copilot' {
             return New-JuicerVerdict 'Opcional' 'Si no usas Copilot, nada que perder. La app, si la tienes, se quita en Debloat.'
         }
         'update.reinicio' {
-            if (-not $Hw.Laptop) { return New-JuicerVerdict 'Recomendado' 'En un sobremesa que se queda encendido, evita perder una descarga o una partida por un reinicio nocturno. Reinicia tú de vez en cuando.' }
-            return New-JuicerVerdict 'Opcional' 'Evita reinicios con trabajo abierto; a cambio, acuérdate de reiniciar tú.'
+            if (-not $Hw.Laptop) { return New-JuicerVerdict 'Recomendado' 'En un sobremesa que se queda encendido, reduce los reinicios nocturnos. No los impide del todo: reinicia tú de vez en cuando.' }
+            return New-JuicerVerdict 'Opcional' 'Reduce los reinicios con trabajo abierto, sin impedirlos del todo; a cambio, acuérdate de reiniciar tú.'
         }
         'privacidad.ubicacion' {
             if ($Hw.Laptop) { return New-JuicerVerdict 'Opcional' 'En un portátil, «Buscar mi dispositivo» y la hora automática por ubicación pueden venirte bien.' }

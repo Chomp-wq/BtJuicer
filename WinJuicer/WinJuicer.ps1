@@ -281,6 +281,13 @@ param(
     [switch]$Consola
 )
 
+# First of all, and with nothing but cmdlets: with an application control policy, PowerShell refuses
+# almost everything below with errors that explain nothing.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    Write-Host 'Este PC limita los scripts de PowerShell con una directiva de seguridad (Control de aplicaciones o AppLocker), así que Win Juicer no puede funcionar aquí. No es un fallo de tu copia. Si el PC es de tu empresa o de tu centro de estudios, pregunta a quien lo administra.' -ForegroundColor Yellow
+    exit 1
+}
+
 $ErrorActionPreference = 'Stop'
 
 # One value as the Windows command line (CommandLineToArgvW, what powershell.exe -File parses)
@@ -292,6 +299,97 @@ function ConvertTo-JuicerCommandLineArgument {
     $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
     $escaped = [regex]::Replace($escaped, '(\\+)\z', '$1$1')
     '"' + $escaped + '"'
+}
+
+# The arguments that open this script again, as administrator or in the kind of thread the window needs.
+function Get-JuicerRelaunchArguments {
+    param([Parameter(Mandatory)][string]$Script, [System.Collections.IDictionary]$Bound = @{})
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA'
+    # What an action (-Lista, -Diagnostico) writes would close with its console before anybody could
+    # read it. The window and the text menu (-Consola on its own) have their own way out: with
+    # -NoExit, «0 Salir» would leave an administrator PowerShell open.
+    if (@($Bound.Keys | Where-Object { $_ -notin 'Consola', 'Verbose', 'Debug' }).Count -gt 0) { '-NoExit' }
+    '-File'
+    ConvertTo-JuicerCommandLineArgument $Script
+    foreach ($kv in $Bound.GetEnumerator()) {
+        if ($kv.Value -is [System.Management.Automation.SwitchParameter]) {
+            if ($kv.Value) { "-$($kv.Key)" }
+        } else {
+            "-$($kv.Key)"
+            ConvertTo-JuicerCommandLineArgument (@($kv.Value) -join ',')
+        }
+    }
+}
+
+# The window in a process whose console nobody sees: conhost.exe --headless, which exists since
+# Windows 10 2004 (build 19041; null before that, and from the PowerShell ISE, which has no console to
+# hide). Hiding the console from inside does not work when Windows Terminal is the one showing it. Pure.
+function Get-JuicerHeadlessWindowCommand {
+    param([Parameter(Mandatory)][string]$Script, [Parameter(Mandatory)][string]$PowerShell, [int]$Build, [string]$SystemRoot = $env:SystemRoot)
+    if ($Build -lt 19041 -or $PowerShell -notmatch '[\\/](powershell|pwsh)\.exe$') { return $null }
+    @{
+        Execute = $SystemRoot.TrimEnd('\') + '\System32\conhost.exe'
+        Argument = '--headless ' + (ConvertTo-JuicerCommandLineArgument $PowerShell) + ' -NoProfile -ExecutionPolicy Bypass -STA -File ' + (ConvertTo-JuicerCommandLineArgument $Script)
+    }
+}
+
+# Runs that command and waits for it to say that the window is on screen. $true when it is. If it
+# ends without saying so, or the time runs out, it is stopped and the answer is $false: whoever calls
+# opens the window itself. It must never leave anybody without a window.
+function Open-JuicerHeadlessWindow {
+    param([Parameter(Mandatory)][hashtable]$Command, [int]$TimeoutSec = 40)
+    $token = [guid]::NewGuid().ToString('N')
+    $shown = $false
+    $ready = $null
+    $child = $null
+    try {
+        $ready = New-Object Threading.EventWaitHandle ($false, [Threading.EventResetMode]::ManualReset, "Local\WinJuicer-ventana-$token")
+        # A variable the new process inherits, and not one more parameter: it is nobody else's business.
+        $env:WINJUICER_SINCONSOLA = $token
+        $child = Start-Process -FilePath $Command.Execute -ArgumentList $Command.Argument -PassThru
+        Remove-Item Env:WINJUICER_SINCONSOLA -ErrorAction SilentlyContinue
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $shown -and $watch.Elapsed.TotalSeconds -lt $TimeoutSec) {
+            $shown = $ready.WaitOne(250)
+            if (-not $shown -and $child.HasExited) {
+                # It may have opened and closed between one look and the next.
+                $shown = $ready.WaitOne(0)
+                break
+            }
+        }
+    } catch {
+        Write-Verbose "La ventana sin consola no se pudo abrir: $_"
+    } finally {
+        Remove-Item Env:WINJUICER_SINCONSOLA -ErrorAction SilentlyContinue
+        if ($ready) { $ready.Dispose() }
+    }
+    if (-not $shown -and $child) {
+        # Nothing has been changed yet: it was only opening. /T, because PowerShell hangs from conhost.
+        $ErrorActionPreference = 'SilentlyContinue'
+        & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $child.Id /T /F 2>$null | Out-Null
+        [void]$child.WaitForExit(5000)
+    }
+    $shown
+}
+
+# The copy in Program Files changes its src folder for a new one when a newer Win Juicer opens, and a
+# task may start at that very instant, or after a power cut in the middle of it. It gives it a moment
+# and, if src is still not whole, puts back the previous one, which stays next to it until the end
+# (see Install-JuicerCopy). Without this, the protection's task would run without the protection.
+function Repair-JuicerSourceFolder {
+    param([Parameter(Mandatory)][string]$Root, [int]$WaitSec = 3)
+    $live = Join-Path $Root 'src'
+    $old = Join-Path $Root 'src.viejo'
+    $probe = Join-Path $live 'Shield.ps1'
+    if ((Test-Path -LiteralPath $probe) -or -not ((Test-Path -LiteralPath $old) -or (Test-Path -LiteralPath (Join-Path $Root 'src.nuevo')))) { return }
+    Start-Sleep -Seconds $WaitSec
+    if ((Test-Path -LiteralPath $probe) -or -not (Test-Path -LiteralPath (Join-Path $old 'Shield.ps1'))) { return }
+    try {
+        if (Test-Path -LiteralPath $live) { Remove-Item -LiteralPath $live -Recurse -Force -ErrorAction Stop }
+        [IO.Directory]::Move($old, $live)
+    } catch {
+        Write-Warning "No se pudo recuperar la carpeta src de ${Root}: $_"
+    }
 }
 
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') {
@@ -307,6 +405,14 @@ foreach ($k in 'Informe', 'Exportar', 'Importar') {
     }
 }
 
+# Set only by the process that opened this one to have the window without a console: see
+# Open-JuicerHeadlessWindow. Read and cleared here, or everything opened from the window would inherit it.
+$windowSignal = ''
+if ($env:WINJUICER_SINCONSOLA) {
+    if ($env:WINJUICER_SINCONSOLA -match '^[0-9a-f]{32}$') { $windowSignal = $env:WINJUICER_SINCONSOLA }
+    Remove-Item Env:WINJUICER_SINCONSOLA
+}
+
 # The window is WPF, which only runs on a single-threaded apartment.
 $window = -not $Consola -and @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Consola', 'Verbose', 'Debug' }).Count -eq 0
 $sta = [Threading.Thread]::CurrentThread.GetApartmentState() -eq [Threading.ApartmentState]::STA
@@ -314,17 +420,7 @@ $principal = New-Object Security.Principal.WindowsPrincipal ([Security.Principal
 $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin -or ($window -and -not $sta)) {
     # Relaunch elevated with the same arguments and the same PowerShell.
-    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA')
-    if ($PSBoundParameters.Count -gt 0 -and -not $window) { $arguments += '-NoExit' }
-    $arguments += @('-File', (ConvertTo-JuicerCommandLineArgument $PSCommandPath))
-    foreach ($kv in $PSBoundParameters.GetEnumerator()) {
-        if ($kv.Value -is [System.Management.Automation.SwitchParameter]) {
-            if ($kv.Value) { $arguments += "-$($kv.Key)" }
-        } else {
-            $arguments += "-$($kv.Key)"
-            $arguments += ConvertTo-JuicerCommandLineArgument (@($kv.Value) -join ',')
-        }
-    }
+    $arguments = @(Get-JuicerRelaunchArguments $PSCommandPath $PSBoundParameters)
     try {
         if ($admin) {
             Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $arguments | Out-Null
@@ -339,11 +435,35 @@ if (-not $admin -or ($window -and -not $sta)) {
 }
 
 # Downloaded as a zip, every file carries the mark of the web; clearing it
-# once saves a security prompt next time.
-Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+# once saves a security prompt next time. (With a signal, the process that opened this one has just done it.)
+if (-not $windowSignal) { Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
 
 try { $Host.UI.RawUI.WindowTitle = 'Win Juicer' } catch { Write-Verbose 'Sin título de ventana' }
 
-Import-Module (Join-Path $PSScriptRoot 'WinJuicer.psm1') -Force
-$code = [int]@(Start-Juicer @PSBoundParameters)[-1]
+# The window without a console behind it: an empty console next to it confuses, and closing it ends
+# Win Juicer in the middle of whatever it is doing. WINJUICER_CONSOLA_VISIBLE=1 leaves it as it was.
+if ($window -and -not $windowSignal) {
+    if ($env:WINJUICER_CONSOLA_VISIBLE -ne '1') {
+        $headless = Get-JuicerHeadlessWindowCommand -Script $PSCommandPath -PowerShell (Get-Process -Id $PID).Path -Build ([Environment]::OSVersion.Version.Build)
+        if ($headless) {
+            Write-Host '  Abriendo Win Juicer… Esta ventana se cierra sola.'
+            if (Open-JuicerHeadlessWindow $headless) { exit 0 }
+        }
+    }
+    Write-Host '  No cierres esta ventana: es Win Juicer trabajando. Se cierra sola cuando cierres Win Juicer.' -ForegroundColor Yellow
+}
+
+Repair-JuicerSourceFolder $PSScriptRoot
+# The text menu on its own: its console closes with it, so an error waits to be read.
+$menu = $Consola -and @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Consola', 'Verbose', 'Debug' }).Count -eq 0
+$code = 1
+try {
+    Import-Module (Join-Path $PSScriptRoot 'WinJuicer.psm1') -Force
+    if ($windowSignal) { Set-JuicerWindowSignal $windowSignal }
+    $code = [int]@(Start-Juicer @PSBoundParameters)[-1]
+} catch {
+    if (-not $menu) { throw }
+    Write-Host "  Win Juicer se ha cerrado por un error: $_" -ForegroundColor Red
+}
+if ($menu -and $code -ne 0) { [void](Read-Host '  Pulsa Intro para cerrar') }
 exit $code

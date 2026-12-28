@@ -46,11 +46,12 @@ function Select-JuicerGameIncidents {
 }
 
 # What to do about a game from its failures: After, all since Win Juicer
-# touched it; Early, those in its first two weeks; Before, in the same length
-# of time before (one to 30 days). Proteger: it fails right after being
-# optimized and never did before, which is what a change that does not suit
-# a game looks like. Avisar: anything else that failed: it failed before too,
-# or only after weeks of working fine.
+# touched it; Early, those in its first two weeks; Before, in the 30 days
+# before, always the whole 30: with as many days as it has been optimized, a game
+# that crashes every week would look, the day after, as if it had never
+# failed. Proteger: it fails right after being optimized and never did before,
+# which is what a change that does not suit a game looks like. Avisar: anything
+# else that failed: it failed before too, or only after weeks of working fine.
 function Get-JuicerSafetyVerdict {
     param([int]$After, [int]$Before, [int]$Early = -1)
     if ($Early -lt 0) { $Early = $After }
@@ -70,9 +71,16 @@ function Get-JuicerGameSafe {
 function Clear-JuicerGameSafe {
     param([Parameter(Mandatory)][string]$Exe)
     $exe = ConvertTo-JuicerExeName $Exe
-    $state = Read-JuicerPacer
-    Set-JuicerPacerGameField $state $exe 'Safe' $null
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        Set-JuicerPacerGameField $state $exe 'Safe' $null
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 # Everything Win Juicer set on one game, taken away: the frame pacer (when it
@@ -92,13 +100,54 @@ function Remove-JuicerGameSetup {
     $out
 }
 
+# The date of the oldest record in Windows' Application log (null when it cannot be read): it only
+# keeps so many, and on a busy PC that can be a few days.
+function Get-WinAppLogOldest {
+    $e = @(Get-WinEvent -LogName 'Application' -Oldest -MaxEvents 1 -ErrorAction Stop)
+    if ($e.Count -gt 0) { $e[0].TimeCreated } else { $null }
+}
+
+# When a game was installed, from its .exe (null when it cannot be told): the oldest of the file and
+# its folder, because an update can bring a new file but not a new folder.
+function Get-JuicerGameInstalled {
+    param([string]$Path)
+    if (-not $Path -or $Path -notmatch '\\') { return $null }
+    try {
+        $file = New-Object IO.FileInfo $Path
+        if (-not $file.Exists) { return $null }
+        if ($file.Directory.CreationTime -lt $file.CreationTime) { $file.Directory.CreationTime } else { $file.CreationTime }
+    } catch {
+        Write-Verbose "Sin la fecha de ${Path}: $_"
+        $null
+    }
+}
+
+# Where the optimized games are, by .exe name: from the games given, the graphics card entries of
+# the journal (they go by path) and, for the rest, the remembered list.
+function Get-JuicerOptimizedPaths {
+    param([object[]]$Games = @(), [System.Collections.IList]$Journal)
+    $paths = @{}
+    $list = @(foreach ($g in $Games) { [string]$g.Exe })
+    $list += @(foreach ($e in $Journal) { if ([string]$e.Id -like 'juego:gpu:*') { ([string]$e.Id).Substring(10) } })
+    try { $list += @((Read-JuicerLibraryState).Exe.Values | ForEach-Object { [string]$_ }) } catch { Write-JuicerLog "$_" }
+    foreach ($p in $list) {
+        if (-not $p -or $p -notmatch '\\') { continue }
+        $name = ConvertTo-JuicerExeName $p
+        if (-not $paths.ContainsKey($name)) { $paths[$name] = $p }
+    }
+    $paths
+}
+
 # Looks at every optimized game. Games names the ones known (@{ ExeName;
-# Name }) for the notes. Returns @{ Protected; Warned; Unread }: the games
+# Name; Exe }) for the notes. Returns @{ Protected; Warned; Unread }: the games
 # whose changes were taken away and the ones only pointed out, each
-# @{ Exe; Name; Kind; Count; Before; Time; Module }; Unread when the log
-# could not be read at all.
+# @{ Exe; Name; Kind; Count; Before; Known; NewGame; Worse; Time; Module }; Unread
+# when the log could not be read at all. Before is the failures in the 30 days before
+# optimizing it; Known, whether Windows' record goes back that far (without it, no failures
+# says nothing); NewGame, installed less than a week before; Worse, that it already failed
+# and now does three times as often or more.
 function Update-JuicerGameSafety {
-    param([object[]]$Games = @())
+    param([object[]]$Games = @(), [datetime]$Now = (Get-Date))
     $res = @{ Protected = @(); Warned = @(); Unread = $false }
     $journal = Read-JuicerJournal
     $exes = @(Get-JuicerOptimizedGames $journal)
@@ -111,26 +160,42 @@ function Update-JuicerGameSafety {
     $all = $null
     try { if ($b.AppIncidents) { $all = & $b.AppIncidents ($oldest.AddDays(-30)) } } catch { Write-JuicerLog "No se pudo leer el registro de aplicaciones: $_" }
     if ($null -eq $all) { $res.Unread = $true; return $res }
+    $logFrom = $null
+    try { if ($b.AppLogOldest) { $logFrom = & $b.AppLogOldest } } catch { Write-JuicerLog "No se sabe desde cuándo guarda Windows los fallos: $_" }
+    $paths = Get-JuicerOptimizedPaths $Games $journal
     $names = @{}
     foreach ($g in $Games) { if ($g.ExeName) { $names[([string]$g.ExeName).ToLowerInvariant()] = [string]$g.Name } }
     foreach ($exe in $since.Keys) {
         $from = $since[$exe]
         $after = @(Select-JuicerGameIncidents $all $exe $from)
         if ($after.Count -eq 0) { continue }
-        $window = [Math]::Min(30, [Math]::Max(1, ((Get-Date) - $from).TotalDays))
-        $before = @(Select-JuicerGameIncidents $all $exe $from.AddDays(-$window) $from)
+        $before = @(Select-JuicerGameIncidents $all $exe $from.AddDays(-30) $from)
         $early = @($after | Where-Object { [datetime]$_.Time -lt $from.AddDays(14) })
         $last = $after[-1]
-        $info = @{ Exe = $exe; Name = $(if ($names[$exe]) { $names[$exe] } else { $exe }); Kind = [string]$last.Kind; Count = $after.Count; Before = $before.Count; Time = [string]$last.Time; Module = [string]$last.Module }
+        $installed = Get-JuicerGameInstalled $paths[$exe]
+        $days = [Math]::Max(1, ($Now - $from).TotalDays)
+        $info = @{
+            Exe = $exe; Name = $(if ($names[$exe]) { $names[$exe] } else { $exe }); Kind = [string]$last.Kind; Count = $after.Count; Before = $before.Count; Time = [string]$last.Time; Module = [string]$last.Module
+            Known = [bool]($logFrom -and [datetime]$logFrom -le $from.AddDays(-30))
+            NewGame = [bool]($installed -and $installed -gt $from.AddDays(-7))
+            Worse = [bool]($logFrom -and [datetime]$logFrom -le $from.AddDays(-30) -and $before.Count -gt 0 -and $after.Count -ge 3 -and $after.Count / $days -ge 3 * $before.Count / 30)
+        }
         switch (Get-JuicerSafetyVerdict $after.Count $before.Count $early.Count) {
             'Proteger' {
                 if (Get-JuicerGameSafe $exe) { continue }
                 [void](Remove-JuicerGameSetup $exe)
-                $state = Read-JuicerPacer
-                Set-JuicerPacerGameField $state $exe 'Safe' @{ Date = (Get-Date).ToString('s'); Kind = $info.Kind; Time = $info.Time; Count = $info.Count; Module = $info.Module }
-                Set-JuicerPacerGameField $state $exe 'Minimal' $true
-                Save-JuicerPacer $state
-                Write-JuicerLog "Protegido ${exe}: $($info.Count) incidentes ($($info.Kind)) desde que se optimizó, ninguno antes"
+                $lock = Enter-JuicerLock 'frame-pacer'
+                try {
+                    $state = Read-JuicerPacer
+                    Set-JuicerPacerGameField $state $exe 'Safe' @{ Date = $Now.ToString('s'); Kind = $info.Kind; Time = $info.Time; Count = $info.Count; Module = $info.Module; Before = $info.Before; Known = $info.Known; NewGame = $info.NewGame }
+                    Set-JuicerPacerGameField $state $exe 'Minimal' $true
+                    Save-JuicerPacer $state
+                } catch {
+                    throw
+                } finally {
+                    Exit-JuicerLock $lock
+                }
+                Write-JuicerLog "Protegido ${exe}: $($info.Count) incidentes ($($info.Kind)) desde que se optimizó, ninguno en los 30 días anteriores$(if (-not $info.Known) { ' (el registro de Windows no llega tan atrás)' })"
                 $res.Protected += $info
             }
             'Avisar' { $res.Warned += $info }
@@ -139,14 +204,36 @@ function Update-JuicerGameSafety {
     $res
 }
 
-# The note for a protected game, in plain words.
+# The note for a protected game, in plain words. What came before is only said when it is known: a
+# note saved by an older version did not keep it.
 function Format-JuicerSafeNote {
     param([Parameter(Mandatory)][hashtable]$Safe, [string]$Name)
     $what = if ($Safe.Kind -eq 'Cuelgue') { 'se quedó colgado y Windows lo cerró' } else { 'se cerró con un error' }
     $when = ''
     try { $when = ' (' + ([datetime]$Safe.Time).ToString('g') + ')' } catch { Write-Verbose "Fecha ilegible: $($Safe.Time)" }
     $mod = if ($Safe.Module -and $Safe.Module -notmatch '(?i)^(unknown|desconocido)$') { " El fallo fue en $($Safe.Module)." } else { '' }
-    "$Name $what$when después de optimizarlo, y antes no le pasaba. Win Juicer le ha quitado sus cambios por si eran la causa, y si lo vuelves a optimizar será en modo prudente: sólo el límite de FPS.$mod Si sigue fallando sin ellos, la causa es otra: drivers, un overclock o undervolt inestable, o el propio juego (verifica sus archivos en su tienda)."
+    $past = if ($Safe.NewGame) {
+        ' Es un juego recién instalado, así que no se sabe si es cosa de Win Juicer.'
+    } elseif ($Safe.Known -and $null -ne $Safe.Before -and [int]$Safe.Before -eq 0) {
+        ' En los 30 días anteriores Windows no registró ningún fallo suyo.'
+    } else { '' }
+    "$Name $what$when después de optimizarlo.$past Win Juicer le ha quitado sus cambios por si eran la causa, y si lo vuelves a optimizar será en modo prudente: sólo el límite de FPS.$mod Si sigue fallando sin ellos, la causa es otra: drivers, un overclock o undervolt inestable, o el propio juego (verifica sus archivos en su tienda)."
+}
+
+# The card for a game that fails and keeps its settings (one of Update-JuicerGameSafety's Warned):
+# @{ Title; Detail }.
+function Format-JuicerSafetyWarning {
+    param([Parameter(Mandatory)][hashtable]$Info)
+    $what = if ($Info.Kind -eq 'Cuelgue') { 'se ha quedado colgado' } else { 'se ha cerrado con error' }
+    $try = 'en su página activa el modo prudente o pulsa «Quitar lo de Win Juicer».'
+    $why = if ([int]$Info.Before -le 0) {
+        "Llevaba más de dos semanas optimizado sin fallar, así que no parece cosa de Win Juicer. Para descartarlo, $try"
+    } elseif ($Info.Worse) {
+        "Ya fallaba antes ($(Format-JuicerCount ([int]$Info.Before) 'vez' 'veces') en los 30 días anteriores), pero desde que lo optimizaste falla más a menudo: prueba el modo prudente, en su página."
+    } else {
+        "Ya le pasaba antes ($(Format-JuicerCount ([int]$Info.Before) 'vez' 'veces') en los 30 días anteriores), así que no parece cosa de Win Juicer. Para descartarlo, $try"
+    }
+    @{ Title = "$($Info.Name) $what $(Format-JuicerCount ([int]$Info.Count) 'vez' 'veces') desde que se optimizó"; Detail = $why }
 }
 
 # Once per recipe change, what earlier versions set and the current recipe
@@ -155,10 +242,12 @@ function Format-JuicerSafeNote {
 # above normal). Open games wait for the next time.
 $script:GameRecipe = 2
 
+# And every time, what was set on an .exe that is no longer the game's (Move-JuicerGameSettings).
 function Repair-JuicerGameSetups {
-    $state = Read-JuicerPacer
-    if ([int]$state.Recipe -ge $script:GameRecipe) { return @() }
     $out = @()
+    try { $out += @(Move-JuicerGameSettings) } catch { Write-JuicerLog "No se pudo pasar lo de un juego a su .exe nuevo: $_" }
+    $state = Read-JuicerPacer
+    if ([int]$state.Recipe -ge $script:GameRecipe) { return $out }
     $later = $false
     $b = Get-JuicerBackend
     $journal = Read-JuicerJournal
@@ -190,9 +279,16 @@ function Repair-JuicerGameSetups {
         }
     }
     if (-not $later) {
-        $state = Read-JuicerPacer
-        $state.Recipe = $script:GameRecipe
-        Save-JuicerPacer $state
+        $lock = Enter-JuicerLock 'frame-pacer'
+        try {
+            $state = Read-JuicerPacer
+            $state.Recipe = $script:GameRecipe
+            Save-JuicerPacer $state
+        } catch {
+            throw
+        } finally {
+            Exit-JuicerLock $lock
+        }
     }
     $out
 }

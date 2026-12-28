@@ -52,7 +52,11 @@ function New-FakeMachine {
                 '/hibernate' {
                     if ($a[1] -eq 'on') { $fake.Hibernate = $true }
                     elseif ($a[1] -eq 'off') { $fake.Hibernate = $false }
-                    elseif ($a[1] -eq '/type') { $fake.HibernateType = $a[2] }
+                    elseif ($a[1] -eq '/type') {
+                        $fake.HibernateType = $a[2]
+                        # The file grows or shrinks with it, unless the test says it cannot be read.
+                        if ($fake.State.Hiberfile) { $fake.State.Hiberfile.Size = [int64]($fake.State.Hiberfile.Ram * $(if ($a[2] -eq 'reduced') { 0.2 } else { 0.4 })) }
+                    }
                     $key = $fake.State.Keys['hklm\system\currentcontrolset\control\power']
                     $key.Values['hibernateenabled'] = @{ Name = 'HibernateEnabled'; Kind = 'DWord'; Value = [uint32]([int]$fake.Hibernate) }
                 }

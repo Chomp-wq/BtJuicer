@@ -19,23 +19,125 @@ function ConvertFrom-JuicerPowerSetting {
     @{ AC = $hex[-2]; DC = $hex[-1] }
 }
 
+# Whether Win Juicer's own power plan makes sense here, by the rules of energia.plan and of its advice:
+# Modern Standby only takes Balanced, the X3D with the cache on one CCD need it, and on a laptop it
+# costs battery and heat.
+function Test-JuicerOwnPlanSuits {
+    -not ((Test-JuicerModernStandby) -or (Get-JuicerCpuInfo).DualCcdX3D -or (Test-JuicerLaptop))
+}
+
+# OwnPlan is Test-JuicerOwnPlanSuits: where it is false, only Windows' «Equilibrado» is suggested.
 function Get-JuicerPowerCapFindings {
-    param($MaxState, $Boost, [string]$ActivePlan = '')
+    param($MaxState, $Boost, [string]$ActivePlan = '', [bool]$OwnPlan = $true)
     $area = 'Overclock y BIOS'
     $out = @()
     if ($ActivePlan -eq $script:PowerSaverPlan) {
-        $out += New-JuicerFinding $area 'Medio' 'El plan de energía activo es «Economizador»' 'Limita el procesador para ahorrar energía, también enchufado. Elige «Equilibrado» o el plan de Win Juicer.' 'energia.plan'
+        $what = 'Limita el procesador para ahorrar energía, también enchufado. Elige «Equilibrado» en Panel de control > Opciones de energía'
+        if ($OwnPlan) { $out += New-JuicerFinding $area 'Medio' 'El plan de energía activo es «Economizador»' "$what, o el plan de Win Juicer." 'energia.plan' }
+        else { $out += New-JuicerFinding $area 'Medio' 'El plan de energía activo es «Economizador»' "$what." }
     }
     if ($MaxState -and $MaxState.AC -lt 100) {
-        $out += New-JuicerFinding $area 'Alto' "El plan de energía limita el procesador al $($MaxState.AC) % enchufado" 'Alguien bajó el «Estado máximo del procesador», a veces para bajar temperaturas. El procesador nunca llega a su frecuencia máxima. Súbelo a 100 % en Opciones de energía > Configuración avanzada, o aplica el plan de Win Juicer.' 'energia.plan'
+        $out += New-JuicerFinding $area 'Alto' "El plan de energía limita el procesador al $($MaxState.AC) % enchufado" 'Alguien bajó el «Estado máximo del procesador», a veces para bajar temperaturas: nunca llega a su frecuencia máxima. Si lo bajaste tú a propósito, déjalo. Si no, este ajuste lo devuelve al 100 % en el plan que usas, sólo enchufado.' 'reparar.turbo'
     }
     if ($Boost -and $Boost.AC -eq 0) {
-        $out += New-JuicerFinding $area 'Alto' 'El turbo del procesador está desactivado en el plan de energía' 'El procesador se queda en su frecuencia base: en juegos, fácilmente un 20-40 % menos. Si se hizo para bajar temperatura o ruido, es mejor un límite de potencia en la BIOS o un undervolt, que cuestan mucho menos rendimiento.' 'energia.plan'
+        $out += New-JuicerFinding $area 'Alto' 'El turbo del procesador está desactivado en el plan de energía' 'El procesador se queda en su frecuencia base: en juegos, fácilmente un 20-40 % menos. Si lo apagaste tú a propósito, déjalo, aunque para bajar temperatura o ruido es mejor un límite de potencia en la BIOS o un undervolt, que cuestan mucho menos rendimiento. Si no, este ajuste lo vuelve a encender en el plan que usas, sólo enchufado.' 'reparar.turbo'
     }
     if ($out.Count -eq 0 -and ($MaxState -or $Boost)) {
         $out += New-JuicerFinding $area 'Ok' 'El plan de energía no limita el procesador'
     }
     $out
+}
+
+# --- The processor's limits in the power plan -----------------------------------
+
+# Settings of a power plan, by their GUIDs: https://learn.microsoft.com/en-us/windows/win32/power/power-policy-settings
+$script:CpuPowerGroup = '54533251-82be-4824-96c1-47b60b740d00'
+$script:CpuMaxState = 'bc5038f7-23e0-4960-96da-33abaf5935ec'
+$script:CpuBoostMode = 'be337238-0d82-4146-a960-4f3749d470c7'
+
+# What one of them holds with the charger in, in the active plan; null when this PC hides it.
+function Get-JuicerCpuPowerLimit {
+    param([string]$Alias)
+    $v = ConvertFrom-JuicerPowerSetting (Invoke-JuicerNative 'powercfg.exe' @('/qh', 'SCHEME_CURRENT', 'SUB_PROCESSOR', $Alias)).Output
+    if ($v) { return [int]$v.AC }
+    $null
+}
+
+# Writes one, only the plugged-in side. The answer of powercfg.
+function Set-JuicerCpuPowerLimit {
+    param([string]$Plan, [string]$Setting, [int]$Value)
+    Invoke-JuicerNative 'powercfg.exe' @('/setacvalueindex', $Plan, $script:CpuPowerGroup, $Setting, [string]$Value)
+}
+
+# «Quitar el límite del procesador enchufado» (reparar.turbo), for the catalog. Level 0: a cap can be
+# on purpose (heat, noise), so nobody gets it without asking for it. It works on the plan in use, whichever
+# it is, and that plan is kept in the capture: undoing puts the numbers back there and nowhere else.
+function New-JuicerTurboTweak {
+    @{
+        Id = 'reparar.turbo'; Category = 'Reparación'; Level = 0; Impact = 'Alto'; Reboot = 'No'
+        Title = 'Quitar el límite del procesador enchufado'
+        What = 'En el plan de energía que usas, con el cargador puesto (o en un sobremesa), vuelve a poner el «Estado máximo del procesador» al 100 % y enciende el turbo si estaba apagado. Con batería no cambia nada.'
+        Gain = 'El procesador vuelve a llegar a su frecuencia máxima. Con el turbo apagado, los juegos pierden fácilmente un 20-40 %.'
+        Cost = 'Más calor y ruido enchufado: si alguien lo bajó por temperatura, volverá a subir.'
+        Skip = {
+            # Done already on another plan: doing it here too would leave this one without its way back,
+            # because only the first capture of each setting is kept.
+            try {
+                $journal = Read-JuicerJournal
+                $entry = Get-JuicerJournalEntry $journal 'reparar.turbo'
+                $done = if ($entry) { @($entry.Actions | Where-Object { $_ -and $_.State })[0] } else { $null }
+                if ($done -and $done.State.Plan -and $done.State.Plan -ne (Get-JuicerActivePlan)) { return 'Ya se quitó en otro plan de energía. Para quitarlo en el que usas ahora, deshazlo antes en Deshacer.' }
+            } catch { Write-Verbose "Sin plan o sin diario: $_" }
+            if ($null -eq (Get-JuicerCpuPowerLimit 'PROCTHROTTLEMAX')) { 'Windows no deja leer aquí el «Estado máximo del procesador» de tu plan de energía.' }
+        }
+        Actions = @(
+            @{
+                Type = 'Custom'; Key = 'turbo'; Label = 'Procesador sin límite enchufado: estado máximo al 100 % y turbo encendido'
+                # A half this PC hides (some laptops do with the turbo) is not judged.
+                Test = {
+                    $max = Get-JuicerCpuPowerLimit 'PROCTHROTTLEMAX'
+                    $boost = Get-JuicerCpuPowerLimit 'PERFBOOSTMODE'
+                    ($null -eq $max -or $max -ge 100) -and ($null -eq $boost -or $boost -ne 0)
+                }
+                Capture = { @{ Plan = (Get-JuicerActivePlan); Max = (Get-JuicerCpuPowerLimit 'PROCTHROTTLEMAX'); Boost = (Get-JuicerCpuPowerLimit 'PERFBOOSTMODE') } }
+                Apply = {
+                    param($s)
+                    $capped = $null -ne $s.Max -and [int]$s.Max -lt 100
+                    if ($capped) {
+                        $r = Set-JuicerCpuPowerLimit $s.Plan $script:CpuMaxState 100
+                        if ($r.Code -ne 0) { throw "powercfg no pudo subir el estado máximo del procesador: $($r.Output)" }
+                    }
+                    if ($null -ne $s.Boost -and [int]$s.Boost -eq 0) {
+                        # 2, «Agresivo», is what Windows ships with. Some laptops refuse it: no reason to lose the other half.
+                        $r = Set-JuicerCpuPowerLimit $s.Plan $script:CpuBoostMode 2
+                        if ($r.Code -ne 0) {
+                            if (-not $capped) { throw "powercfg no pudo encender el turbo: $($r.Output)" }
+                            Write-JuicerLog "El turbo no se pudo encender: $($r.Output)"
+                        }
+                    }
+                    # The plan in use only takes the new numbers when it is activated again.
+                    $r = Invoke-JuicerNative 'powercfg.exe' @('/setactive', $s.Plan)
+                    if ($r.Code -ne 0) { throw "powercfg no pudo activar los cambios del plan: $($r.Output)" }
+                }
+                Restore = {
+                    param($s)
+                    if (-not $s.Plan -or -not (Test-JuicerPlanExists $s.Plan)) { Write-JuicerLog 'Límite del procesador sin devolver: ese plan de energía ya no existe'; return }
+                    # Only what Apply changed, and in that plan, even if it is no longer the one in use.
+                    $active = (Get-JuicerActivePlan) -eq $s.Plan
+                    if ($null -ne $s.Max -and [int]$s.Max -lt 100) {
+                        $r = Set-JuicerCpuPowerLimit $s.Plan $script:CpuMaxState ([int]$s.Max)
+                        if ($r.Code -ne 0) { throw "powercfg no pudo devolver el estado máximo del procesador: $($r.Output)" }
+                    }
+                    if ($null -ne $s.Boost -and [int]$s.Boost -eq 0) {
+                        $r = Set-JuicerCpuPowerLimit $s.Plan $script:CpuBoostMode 0
+                        # A laptop that refused to turn it on refuses this too, and it is still off.
+                        if ($r.Code -ne 0 -and -not ($active -and (Get-JuicerCpuPowerLimit 'PERFBOOSTMODE') -eq 0)) { throw "powercfg no pudo devolver el turbo a como estaba: $($r.Output)" }
+                    }
+                    if ($active) { [void](Invoke-JuicerNative 'powercfg.exe' @('/setactive', $s.Plan)) }
+                }
+            }
+        )
+    }
 }
 
 # The stop codes that point at hardware or an overclock, with the usual
@@ -79,8 +181,45 @@ function ConvertFrom-JuicerBugcheckText {
     $null
 }
 
+# LiveKernelEvent codes that are about the graphics card: 117 and 141, it stopped answering and Windows
+# reset it; 1a8 and 1b8, the same in newer versions of Windows. Others (144 is USB) are not.
+$script:GpuLiveKernelCodes = @('117', '141', '1a8', '1b8')
+
+# A Windows Error Reporting event as an incident of the graphics card, @{ Time; Ids }, or null when it
+# is about something else. The code comes shortly after the name of the event; not at a fixed
+# place, which is not documented. Ids are the ones of the report and of its files: Windows writes
+# the same report again when it sends it.
+function ConvertFrom-JuicerLiveKernelEvent {
+    param([object[]]$Values = @(), [datetime]$Time)
+    $v = @($Values | ForEach-Object { ([string]$_).Trim() })
+    $at = [Array]::IndexOf([object[]]$v, 'LiveKernelEvent')
+    if ($at -lt 0) { return $null }
+    $near = @($v | Select-Object -Skip ($at + 1) -First 4 | Where-Object { $script:GpuLiveKernelCodes -contains $_ })
+    if ($near.Count -eq 0) { return $null }
+    @{ Time = $Time; Ids = @($v | Where-Object { $_ -match '^\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}?$' -and $_ -notmatch '^[{}0-]+$' }) }
+}
+
+# When the graphics card was reset, once per incident: Windows, the driver and the error report speak of
+# the same one within seconds. Events: @{ Time; Ids }, with Ids only on the ones that can be repeated.
+function Merge-JuicerGpuIncidents {
+    param([object[]]$Events = @(), [int]$Seconds = 60)
+    $seen = @{}
+    $last = $null
+    foreach ($e in @($Events | Where-Object { $_ } | Sort-Object { [datetime]$_.Time })) {
+        $ids = @($e.Ids | Where-Object { $_ })
+        $again = @($ids | Where-Object { $seen.ContainsKey([string]$_) }).Count -gt 0
+        foreach ($id in $ids) { $seen[[string]$id] = $true }
+        if ($again) { continue }
+        $t = [datetime]$e.Time
+        if ($null -eq $last -or ($t - $last).TotalSeconds -gt $Seconds) { $t }
+        $last = $t
+    }
+}
+
+# Tdr is how many times the graphics card was reset, and LastTdr when the last one was. Incomplete: part
+# of the logs could not be read, so «no errors» cannot be said.
 function Get-JuicerStabilityFindings {
-    param([hashtable]$Whea = @{}, [object[]]$Bugchecks = @(), [int]$Unexpected = 0, [int]$Tdr = 0, [int]$Throttle = 0, [bool]$MemoryOc = $false)
+    param([hashtable]$Whea = @{}, [object[]]$Bugchecks = @(), [int]$Unexpected = 0, [int]$Tdr = 0, $LastTdr = $null, [int]$Throttle = 0, [bool]$MemoryOc = $false, [bool]$Incomplete = $false)
     $area = 'Estabilidad'
     $out = @()
     $w = @{}
@@ -113,12 +252,21 @@ function Get-JuicerStabilityFindings {
         $out += New-JuicerFinding $area 'Medio' "$silent apagados inesperados sin pantallazo en 30 días" 'Cortes de luz o el botón de encendido aparte, suele ser una fuente de alimentación al límite o un overclock de CPU o GPU tan inestable que no llega ni a escribir el volcado.'
     }
     if ($Tdr -gt 0) {
-        $out += New-JuicerFinding $area 'Medio' "El driver de la gráfica se colgó y se recuperó $Tdr veces en 30 días" 'La pantalla se va a negro unos segundos y el juego se cierra. Suele ser un overclock de GPU inestable (Afterburner o el programa del fabricante), temperatura, o el driver: prueba sin overclock y, si sigue, reinstala el driver limpio con DDU.'
+        $when = if ($LastTdr) { ([datetime]$LastTdr).ToString('g') } else { '' }
+        $why = 'La pantalla se va a negro unos segundos y el juego puede cerrarse. Puede ser el driver, un overclock o un undervolt de la gráfica demasiado justo (Afterburner o el programa del fabricante), la fuente o sus cables, o la temperatura.'
+        if ($Tdr -eq 1) {
+            # One in a month can be chance.
+            $out += New-JuicerFinding $area 'Info' "La gráfica se reinició una vez en 30 días$(if ($when) { " ($when)" })" "$why Una vez suelta no dice mucho: mira si se repite."
+        } else {
+            $out += New-JuicerFinding $area 'Medio' "La gráfica se reinició $Tdr veces en 30 días$(if ($when) { " (la última, $when)" })" "$why Prueba sin overclock ni undervolt y, si sigue, reinstala el driver limpio con DDU."
+        }
     }
     if ($Throttle -gt 0) {
         $out += New-JuicerFinding $area 'Medio' "El firmware frenó el procesador $Throttle veces en 7 días" 'Windows registra cada vez que la BIOS limita la velocidad del procesador: por temperatura o por límites de potencia. Revisa la refrigeración (polvo, pasta térmica, curva de ventiladores); en portátiles, el modo de rendimiento del programa del fabricante.'
     }
-    if ($out.Count -eq 0) {
+    if ($out.Count -eq 0 -and $Incomplete) {
+        $out += New-JuicerFinding $area 'Info' 'No se pudo leer todo el registro de errores' 'En la parte que sí se pudo leer no hay errores de hardware, pantallazos ni cuelgues de la gráfica en 30 días, pero falta el resto.'
+    } elseif ($out.Count -eq 0) {
         $detail = if ($MemoryOc) { 'Tu XMP/EXPO y cualquier overclock que tengas parecen estables.' } else { '' }
         $out += New-JuicerFinding $area 'Ok' 'Sin errores de hardware, pantallazos ni cuelgues de la gráfica en 30 días' $detail
     }
@@ -327,9 +475,9 @@ function Get-JuicerTuningAudit {
     $cpu = $hw.Cpu
     $bios = $null; $board = ''; $tpm = ''
     try {
-        $b = Get-CimInstance Win32_BIOS -ErrorAction Stop
+        $b = Get-JuicerCimOnce 'Win32_BIOS'
         $bios = @{ Date = $b.ReleaseDate; Version = [string]$b.SMBIOSBIOSVersion }
-        $bb = Get-CimInstance Win32_BaseBoard -ErrorAction Stop
+        $bb = Get-JuicerCimOnce 'Win32_BaseBoard'
         $board = ('{0} {1}' -f $bb.Manufacturer, $bb.Product).Trim()
     } catch {
         Write-Verbose "Sin datos de BIOS: $_"
@@ -341,7 +489,7 @@ function Get-JuicerTuningAudit {
     try { $plan = Get-JuicerActivePlan } catch { Write-Verbose "Sin plan activo: $_" }
     $max = ConvertFrom-JuicerPowerSetting (Invoke-JuicerNative 'powercfg.exe' @('/qh', 'SCHEME_CURRENT', 'SUB_PROCESSOR', 'PROCTHROTTLEMAX')).Output
     $boost = ConvertFrom-JuicerPowerSetting (Invoke-JuicerNative 'powercfg.exe' @('/qh', 'SCHEME_CURRENT', 'SUB_PROCESSOR', 'PERFBOOSTMODE')).Output
-    $out += Get-JuicerPowerCapFindings $max $boost $plan
+    $out += Get-JuicerPowerCapFindings $max $boost $plan (Test-JuicerOwnPlanSuits)
 
     if ($cpu.DualCcdX3D) {
         $driver = @(Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue | Where-Object { "$($_.Name) $($_.DisplayName)" -match 'V-?Cache' }).Count -gt 0 -or
@@ -403,6 +551,28 @@ function Get-JuicerEventCount {
     $e.Count
 }
 
+# When the graphics card was reset since a date, from the three places that tell:
+# - System, «Display» 4101: Windows says the driver stopped answering and has recovered.
+# - System, «nvlddmkm» 153: NVIDIA's driver says it reset the card, sometimes with no 4101.
+# - Application, «Windows Error Reporting» 1001: the report of a LiveKernelEvent.
+# @{ Times; Complete }. Complete is false when one could not be read; a PC without NVIDIA's driver has
+# nothing to read there, which is not the same.
+function Get-JuicerGpuIncidents {
+    param([datetime]$Since)
+    $found = @()
+    $complete = $true
+    foreach ($source in 'Display', 'nvlddmkm') {
+        $ev = Get-JuicerEvents @{ LogName = 'System'; ProviderName = $source; Id = $(if ($source -eq 'Display') { 4101 } else { 153 }); StartTime = $Since }
+        if ($null -eq $ev) { $complete = $false; continue }
+        foreach ($e in $ev) { $found += @{ Time = [datetime]$e.TimeCreated; Ids = @() } }
+    }
+    # Every program that crashes leaves one of these too: more of them, so as not to miss the oldest.
+    $ev = Get-JuicerEvents @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $Since } -Max 2000
+    if ($null -eq $ev) { $complete = $false }
+    else { foreach ($e in $ev) { $found += ConvertFrom-JuicerLiveKernelEvent @($e.Properties | ForEach-Object { $_.Value }) ([datetime]$e.TimeCreated) } }
+    @{ Times = @(Merge-JuicerGpuIncidents @($found | Where-Object { $_ })); Complete = $complete }
+}
+
 function Get-JuicerStabilityAudit {
     $since = (Get-Date).AddDays(-30)
     $whea = @{}
@@ -417,15 +587,129 @@ function Get-JuicerStabilityAudit {
     $codes = @(foreach ($e in @($stops | Where-Object { $_ })) {
             ConvertFrom-JuicerBugcheckText ((@($e.Properties | ForEach-Object { $_.Value }) -join ' ') + ' ' + $e.Message)
         })
-    $unexpected = Get-JuicerEventCount @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since }
-    $tdr = Get-JuicerEventCount @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $since }
-    $throttle = Get-JuicerEventCount @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = (Get-Date).AddDays(-7) }
+    $power = Get-JuicerEvents @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since }
+    $slow = Get-JuicerEvents @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = (Get-Date).AddDays(-7) }
+    $gpu = Get-JuicerGpuIncidents $since
+    # One log that could not be read is enough: «sin errores» would be a guess.
+    $incomplete = $null -eq $stops -or $null -eq $power -or $null -eq $slow -or -not $gpu.Complete
     $memOc = @((Get-JuicerHardwareProfile).Modules | Where-Object { $_.Speed -and $_.ConfiguredClockSpeed -gt $_.Speed + 100 }).Count -gt 0
-    Get-JuicerStabilityFindings -Whea $whea -Bugchecks $codes -Unexpected $unexpected -Tdr $tdr -Throttle $throttle -MemoryOc $memOc
+    $unexpected = @($power | Where-Object { $_ }).Count
+    $throttle = @($slow | Where-Object { $_ }).Count
+    $resets = @($gpu.Times)
+    $last = if ($resets.Count -gt 0) { $resets[-1] } else { $null }
+    Get-JuicerStabilityFindings -Whea $whea -Bugchecks $codes -Unexpected $unexpected -Tdr $resets.Count -LastTdr $last -Throttle $throttle -MemoryOc $memOc -Incomplete $incomplete
 }
 
 function Get-JuicerNetworkAudit {
     Get-JuicerNetworkFindings @((Get-JuicerHardwareProfile).Adapters)
+}
+
+# --- Connection test --------------------------------------------------------------
+#
+# Only when asked for: it is the one part of the diagnosis that talks to the internet. It asks the router
+# and a server of Cloudflare for an answer, some thirty times each, and looks at how long they take, how
+# much that changes and how many get lost: that tells a problem at home from one further on. The
+# questions carry nothing about the user or the PC.
+
+$script:ConnectionTarget = '1.1.1.1'
+
+# What it is going to do, to be shown before it starts.
+function Get-JuicerConnectionNotice {
+    "La prueba dura unos 15 segundos (algo más si la conexión falla) y sólo contacta con dos direcciones: tu router y $script:ConnectionTarget, un servidor público de Cloudflare. No envía ningún dato tuyo. Hazla sin descargas ni vídeos en marcha."
+}
+
+# A series of answers (ms, $null for a lost one) in figures: @{ Sent; Received; Lost; LossPct; Median; Jitter; Max }.
+# Jitter is the average change between one answer and the next, which is what a game feels as stutter.
+function Get-JuicerPingStats {
+    param([object[]]$Times)
+    $all = @(if ($null -ne $Times) { $Times })
+    $ok = @($all | Where-Object { $null -ne $_ } | ForEach-Object { [double]$_ })
+    $steps = @(for ($i = 1; $i -lt $all.Count; $i++) {
+            if ($null -ne $all[$i] -and $null -ne $all[$i - 1]) { [Math]::Abs([double]$all[$i] - [double]$all[$i - 1]) }
+        })
+    @{
+        Sent = $all.Count; Received = $ok.Count; Lost = $all.Count - $ok.Count
+        LossPct = $(if ($all.Count -gt 0) { [int][Math]::Round(100 * ($all.Count - $ok.Count) / $all.Count) } else { 0 })
+        Median = $(if ($ok.Count -gt 0) { Get-JuicerMedian $ok }); Max = $(if ($ok.Count -gt 0) { [int]($ok | Measure-Object -Maximum).Maximum })
+        Jitter = $(if ($steps.Count -gt 0) { [Math]::Round(($steps | Measure-Object -Average).Average, 1) } elseif ($ok.Count -gt 0) { 0.0 })
+    }
+}
+
+# «14 ms, varía 2,3 ms, sin pérdidas»
+function Format-JuicerPingStats {
+    param([hashtable]$Stats)
+    $lost = if ($Stats.Lost -eq 0) { 'sin pérdidas' } else { "$($Stats.Lost) de $($Stats.Sent) perdidos" }
+    '{0} ms, varía {1} ms, {2}' -f $Stats.Median, $Stats.Jitter, $lost
+}
+
+# Router and Internet are Get-JuicerPingStats, or null when that part was not measured. Route is the way
+# out (the backend's DnsRoute). Wireless: whether that adapter is a wifi, or null when it is not known.
+# One lost answer in thirty can be chance, so it takes two; the router should answer in one or two ms
+# by cable and in a few by wifi.
+function Get-JuicerConnectionFindings {
+    param($Router, $Internet, $Route, $Wireless)
+    $area = 'Conexión'
+    $out = @()
+    $vpn = $Route -and $Route.Virtual
+    $far = $Internet -and $Internet.Received -gt 0
+    $near = $Router -and $Router.Received -gt 0
+    if ($vpn) {
+        $out += New-JuicerFinding $area 'Info' "Tu conexión sale por «$($Route.Name)», una VPN o un adaptador virtual" 'Lo que se ha medido incluye ese rodeo. Para saber cómo va tu línea, desconecta la VPN y repite la prueba.'
+    }
+    if ($near) { $out += New-JuicerFinding $area 'Info' "Hasta tu router: $(Format-JuicerPingStats $Router)" }
+    if ($far) { $out += New-JuicerFinding $area 'Info' "Hasta internet ($script:ConnectionTarget): $(Format-JuicerPingStats $Internet)" 'No es el servidor de tu juego, que puede estar más lejos: el tiempo que te marque el juego será otro.' }
+    if (-not $near -and -not $vpn -and $far) {
+        $blind = 'Sólo quiere decir que no se puede separar lo que pasa dentro de casa de lo que pasa fuera.'
+        if ($Router) { $out += New-JuicerFinding $area 'Info' 'Tu router no responde a esta prueba' "Muchos la ignoran a propósito: no es un fallo ni una pérdida. $blind" }
+        else { $out += New-JuicerFinding $area 'Info' 'No se ha podido medir hasta tu router' "Windows no ha dado su dirección. $blind" }
+    }
+    if (-not $far) {
+        if ($near) {
+            $out += New-JuicerFinding $area 'Medio' "Internet ($script:ConnectionTarget) no ha respondido, y tu router sí" 'Si tampoco se abren las páginas web, el corte está de tu router hacia fuera: reinícialo y, si sigue, llama a tu operador. Si las páginas se abren, algo bloquea esta prueba (el operador, la VPN o un cortafuegos) y no hay nada que arreglar.'
+        } else {
+            $out += New-JuicerFinding $area 'Medio' 'No ha respondido nadie a la prueba' 'O no hay conexión, o algo la bloquea (un cortafuegos o una VPN). Si las páginas web se abren, es lo segundo: no se ha podido medir nada.'
+        }
+        return $out
+    }
+    $homeBad = $near -and ($Router.Lost -ge 2 -or $Router.Jitter -ge 5 -or $Router.Median -ge 15)
+    $farBad = $Internet.Lost -ge 2 -or $Internet.Jitter -ge 10
+    if ($homeBad) {
+        $how = if ($null -eq $Wireless) { 'Si vas por wifi, prueba con un cable; si ya vas por cable, prueba otro cable y otro puerto del router.' } elseif ($Wireless) { 'Estás por wifi: prueba con un cable. Si no puedes, acércate al router y usa la red de 5 o 6 GHz en vez de la de 2,4.' } else { 'Estás por cable: prueba otro cable y otro puerto del router, y mira que nadie esté descargando o viendo vídeo en casa.' }
+        $out += New-JuicerFinding $area 'Medio' 'El problema empieza dentro de casa, entre el PC y el router' $how
+    } elseif ($farBad) {
+        $where = if ($near) { 'Hasta tu router va bien: está de ahí hacia fuera.' } else { 'No se sabe si es dentro o fuera de casa.' }
+        $out += New-JuicerFinding $area 'Medio' 'La conexión a internet es irregular' "$where Repite la prueba sin descargas, vídeos ni copias en la nube en ningún aparato de casa. Si sigue igual a distintas horas, es cosa de la línea o del operador: enséñale estas cifras."
+    } else {
+        $out += New-JuicerFinding $area 'Ok' 'Tu conexión va estable' 'Si aun así notas retraso en un juego, mira la región del servidor que tienes elegida, o si el fallo es del propio servidor.'
+    }
+    $out
+}
+
+# Runs the test: @{ Route; Router; Internet; Findings }. OnStatus is told what it is doing. Each part stops at
+# nine seconds (Invoke-WinPingSeries), so the whole takes some twenty at most.
+function Invoke-JuicerConnectionTest {
+    param([scriptblock]$OnStatus, [int]$Count = 30)
+    $b = Get-JuicerBackend
+    $route = $null
+    try { $route = & $b.DnsRoute } catch { Write-JuicerLog "Prueba de conexión: sin la ruta de salida: $_" }
+    $wireless = $null
+    try {
+        $cards = & $b.NetAdapters
+        $card = @($cards | Where-Object { $_ -and $route -and $_.Name -eq $route.Name })
+        if ($card.Count -gt 0) { $wireless = [bool]$card[0].Wireless }
+    } catch { Write-Verbose "Sin adaptadores: $_" }
+    # Through a VPN the way out is the tunnel, not the router; and the router of an IPv6-only line has no
+    # address this can ask.
+    $router = $null
+    if ($route -and -not $route.Virtual -and [string]$route.Gateway -match '^\d+(?:\.\d+){3}$' -and $route.Gateway -ne '0.0.0.0') {
+        if ($OnStatus) { & $OnStatus "Midiendo hasta tu router ($($route.Gateway))…" }
+        $times = & $b.PingSeries $route.Gateway $Count
+        $router = Get-JuicerPingStats $times
+    }
+    if ($OnStatus) { & $OnStatus "Midiendo hasta internet ($script:ConnectionTarget)…" }
+    $times = & $b.PingSeries $script:ConnectionTarget $Count
+    $internet = Get-JuicerPingStats $times
+    @{ Route = $route; Router = $router; Internet = $internet; Findings = @(Get-JuicerConnectionFindings $router $internet $route $wireless) }
 }
 
 function Get-JuicerSoftwareAudit {

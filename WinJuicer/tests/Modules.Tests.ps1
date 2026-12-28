@@ -232,7 +232,7 @@ Describe 'Protección contra contenido adulto' {
         (Get-JuicerShieldInfo).Level | Should -Be 1
         (Get-JuicerDnsServers $M.Backend.State.Adapters[0].Guid).V4 | Should -Be $Adult
         @($fixed | Where-Object { $_ -like 'Cortafuegos:*' }).Count | Should -Be 6
-        $fixed | Should -Contain 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera y las webs que bloqueas'
+        $fixed | Should -Contain 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
     }
 
     It 'deshacer un DNS de antes no quita el filtrado' {
@@ -285,7 +285,7 @@ Describe 'Protección contra contenido adulto' {
         # Taking the mark off brings it back to a comment; and the block, if deleted, comes back.
         $M.Backend.State.Hosts = $h.Replace('# Win Juicer (proteccion) la desactivo: 104.18.0.1', '104.18.0.1') -replace '(?m)^(0\.0\.0\.0|::) api\.sec-tunnel\.com\r?\n', ''
         $fixed = @(Repair-JuicerShield)
-        $fixed | Should -Contain 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera y las webs que bloqueas'
+        $fixed | Should -Contain 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
         $M.Backend.State.Hosts | Should -Be $h
         @(Repair-JuicerShield) | Should -BeNullOrEmpty
     }
@@ -749,12 +749,20 @@ Describe 'Antes y después' {
         $after = @{ Date = '2026-10-02T10:00:00'; Label = 'Medida'; BootMs = 30000; BootDate = '2026-10-02T09:58:00'; Startup = 8; Processes = 251; Services = 125; RamUsed = 5GB; DiskFree = 110GB; UptimeMin = 240 }
         $f = @(Compare-JuicerMetrics $before $after)
         $f[0].Title | Should -BeLike 'Comparado con la medida del*'
-        @($f | Where-Object { $_.Title -like 'Arranque completo: 42,0 s → 30,0 s (−12,0 s)' -or $_.Title -like 'Arranque completo: 42.0 s → 30.0 s (−12.0 s)' })[0].Severity | Should -Be 'Ok'
+        # One boot on each side: the figures, and no verdict (Diagnostico.Tests.ps1 has the rest).
+        @($f | Where-Object { $_.Title -like 'Arranque completo: 42,0 s → 30,0 s (−12,0 s)' -or $_.Title -like 'Arranque completo: 42.0 s → 30.0 s (−12.0 s)' })[0].Severity | Should -Be 'Info'
         @($f | Where-Object { $_.Title -like 'Programas, tareas*' })[0].Severity | Should -Be 'Ok'
+        @($f | Where-Object { $_.Title -like 'Espacio libre*' })[0].Severity | Should -Be 'Ok'
+        # Just switched on in one and hours later in the other: these three cannot be judged.
+        $grey = @($f | Where-Object { $_.Detail -like '*recién encendido*' })
+        $grey.Count | Should -Be 3
+        @($grey | Where-Object { $_.Severity -ne 'Info' }).Count | Should -Be 0
+        $after.UptimeMin = 8
+        $f = @(Compare-JuicerMetrics $before $after)
         @($f | Where-Object { $_.Title -like 'Procesos*' })[0].Severity | Should -Be 'Info'
         @($f | Where-Object { $_.Title -like 'Servicios*' })[0].Severity | Should -Be 'Bajo'
-        @($f | Where-Object { $_.Title -like 'Espacio libre*' })[0].Severity | Should -Be 'Ok'
-        @($f | Where-Object { $_.Title -like '*recién encendido*' }).Count | Should -Be 1
+        @($f | Where-Object { $_.Title -like 'Memoria*' })[0].Severity | Should -Be 'Ok'
+        @($f | Where-Object { $_.Detail -like '*recién encendido*' }).Count | Should -Be 0
         # Same boot on both sides: nothing to compare yet, whatever type the date came back as.
         $after.BootDate = '2026-10-01T09:58:00'
         @(Compare-JuicerMetrics $before $after | Where-Object { $_.Title -like '*mismo arranque*' }).Count | Should -Be 1
@@ -856,11 +864,14 @@ Describe 'FPS y frametimes' {
         Remove-Item -LiteralPath (Get-JuicerFrameHistoryPath) -ErrorAction SilentlyContinue
         $old = Measure-JuicerFrames @(New-FrameRows -Times ([double[]](@(10.0) * 1000)))
         $old.Date = '2026-10-01T20:00:00'
+        # Made the same way as the new one: otherwise it is not a comparison (Partidas.Tests.ps1).
+        $old.Cap = 0; $old.Signature = '165|VRR|AUS'; $old.Power = 'AC'
         Save-JuicerFrameResult $old
         Save-JuicerFrameResult @{ Application = 'otro.exe'; AvgFps = 50; Low1 = 40; Date = '2026-10-02T20:00:00' }
         $prev = Get-JuicerPreviousFrameResult 'game.exe'
         $prev.AvgFps | Should -Be 100
         $new = Measure-JuicerFrames @(New-FrameRows -Times $Steady)
+        $new.Cap = 0; $new.Signature = '165|VRR|AUS'; $new.Power = 'AC'
         $cmp = @(Get-JuicerFrameFindings $new $prev 165 | Where-Object { $_.Title -like 'Respecto al*' })
         $cmp[0].Severity | Should -Be 'Ok'
         $cmp[0].Title | Should -BeLike '*100 → 143 FPS (+43 %)*'
@@ -2136,7 +2147,7 @@ Describe 'Protección y Brave' {
         ($(Get-JuicerShieldCheck) | Where-Object { $_.Title -like 'Brave Search*' }).Ok | Should -BeNullOrEmpty
         # It answers: its addresses instead of the block.
         $M.Backend.State.Resolve['forcesafe.search.brave.com|'] = @('203.0.113.10')
-        @(Repair-JuicerShield) | Should -Contain 'Archivo hosts: Brave Search con su búsqueda segura obligatoria, la VPN de Opera y las webs que bloqueas'
+        @(Repair-JuicerShield) | Should -Contain 'Archivo hosts: Brave Search con su búsqueda segura obligatoria, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
         $M.Backend.State.Hosts | Should -Match '(?m)^203\.0\.113\.10 search\.brave\.com\r?$'
         $M.Backend.State.Hosts | Should -Not -Match '0\.0\.0\.0 search\.brave\.com'
         ($(Get-JuicerShieldCheck) | Where-Object { $_.Title -like 'Brave Search*' }).Ok | Should -BeTrue
@@ -2263,10 +2274,13 @@ Describe 'Protección y Brave' {
             Should -Invoke -ModuleName WinJuicer Start-ScheduledTask -Times 1 -Exactly -ParameterFilter { $TaskName -eq 'Win Juicer - Protección contra contenido adulto' }
         }
 
-        It 'si la copia no se pudo poner al día, no la corre: sería la vieja' {
+        # The one there is an older version, but whole: it protects. Without all its files, it does nothing.
+        It 'si la copia no se pudo poner al día, corre la que hay sólo si está entera (<Whole>)' -ForEach @(@{ Whole = $true; Runs = 1 }, @{ Whole = $false; Runs = 0 }) {
             Mock -ModuleName WinJuicer Install-JuicerCopy { throw 'Acceso denegado' }
+            $script:Whole = $Whole
+            Mock -ModuleName WinJuicer Test-JuicerCopyComplete { $script:Whole }
             Update-JuicerCopy
-            Should -Invoke -ModuleName WinJuicer Start-ScheduledTask -Times 0 -Exactly
+            Should -Invoke -ModuleName WinJuicer Start-ScheduledTask -Times $Runs -Exactly
         }
 
         It 'sin la protección, sólo la copia del mantenimiento de los juegos' {

@@ -6,6 +6,8 @@ name: Win Juicer
 # sobre la máquina del runner, lo deshace y comprueba que todo vuelve a su sitio.
 on:
   push:
+    # Sólo ramas: publicar mueve la etiqueta «winjuicer», y eso no es un cambio que probar.
+    branches: ['**']
     paths:
       - 'WinJuicer/**'
       - '.github/workflows/winjuicer.yml'
@@ -21,15 +23,20 @@ permissions:
 jobs:
   analisis:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
-          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
-            Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          # Con versión fija: una nueva trae avisos nuevos, y pondría en rojo un cambio que no tiene
+          # la culpa. Es la que trae el runner; al subirla aquí, se arreglan sus avisos a la vez.
+          $v = '1.25.0'
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer | Where-Object { $_.Version -eq [version]$v })) {
+            Install-Module PSScriptAnalyzer -RequiredVersion $v -Force -Scope CurrentUser
           }
+          Import-Module PSScriptAnalyzer -RequiredVersion $v
           $r = 'src', 'build', 'WinJuicer.ps1', 'WinJuicer.psm1' | ForEach-Object {
             Invoke-ScriptAnalyzer -Path (Join-Path WinJuicer $_) -Recurse -Settings WinJuicer/PSScriptAnalyzerSettings.psd1
           }
@@ -38,6 +45,7 @@ jobs:
 
   pruebas:
     runs-on: windows-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -63,9 +71,12 @@ jobs:
   # funcionando. Activa la protección para siempre, así que sólo aquí, en una
   # máquina desechable. «cero»: se activa con esta versión. «publicada»: con
   # la que tiene la gente, y luego se abre esta con Brave abierto, como al
-  # actualizar Win Juicer.
+  # actualizar Win Juicer. Sin esto en verde no se publica. Si el fallo es del
+  # runner (sin internet, un instalador que no baja), el paso termina con el
+  # código 3 y lo dice: basta con volver a lanzar el trabajo.
   brave:
     runs-on: windows-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -77,7 +88,16 @@ jobs:
 
       - name: Instalar Brave
         shell: pwsh
-        run: choco install brave -y --no-progress
+        # Sin versión fija a propósito: se trata de probar con el Brave que tiene la gente hoy.
+        run: |
+          for ($i = 1; ; $i++) {
+            choco install brave -y --no-progress
+            if ($LASTEXITCODE -in 0, 1641, 3010) { exit 0 }
+            if ($i -ge 3) { break }
+            Start-Sleep -Seconds 30
+          }
+          Write-Host '::error::Problema del runner, no de Win Juicer: Brave no se pudo instalar. Vuelve a lanzar el trabajo.'
+          exit 3
 
       - name: La protección, en Brave
         shell: pwsh
@@ -87,6 +107,7 @@ jobs:
   # runner, para revisar cómo se ve sin tener Windows a mano. No bloquea nada.
   capturas:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -114,32 +135,66 @@ jobs:
             '=== FIN ==='
           }
 
-  # Lo que descarga «irm …/winjuicer.ps1 | iex»: sólo desde main y con todo lo
-  # anterior en verde. Tiene su propia release para no mezclarse con el APK.
+  # Lo que descarga «irm …/winjuicer.ps1 | iex»: sólo desde main, y con el
+  # análisis, las pruebas y la protección en Brave en verde (las capturas no
+  # bloquean). Tiene su propia release para no mezclarse con el APK, siempre la
+  # misma: cada versión sube su zip y su arrancador con su número, y se guardan las
+  # 10 últimas, para poder volver a una anterior. El orden, y por qué, en
+  # WinJuicer/build/Publish-Release.ps1, que se prueba con las demás pruebas.
   publicar:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [analisis, pruebas]
+    needs: [analisis, pruebas, brave]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # De una en una, y sin cortar la que está a medias.
+    concurrency:
+      group: winjuicer-publicar
+      cancel-in-progress: false
     permissions:
       contents: write
+    outputs:
+      publicada: ${{ steps.publicar.outputs.publicada }}
+      version: ${{ steps.construir.outputs.version }}
+    steps:
+      # Por su commit y no por su etiqueta, que se puede mover: este trabajo puede escribir en la release.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # La versión: año.mes.día (UTC) y el número de esta ejecución. Siempre crece.
+      - name: Construir
+        id: construir
+        shell: pwsh
+        run: |
+          $version = [DateTime]::UtcNow.ToString('yyyy.M.d', [Globalization.CultureInfo]::InvariantCulture) + '.' + $env:GITHUB_RUN_NUMBER
+          ./WinJuicer/build/Build-Release.ps1 -Out dist -Version $version | Format-List
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publicar release
+        id: publicar
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WJ_VERSION: ${{ steps.construir.outputs.version }}
+        run: |
+          $r = ./WinJuicer/build/Publish-Release.ps1 -Dist dist -Version $env:WJ_VERSION -Repository $env:GITHUB_REPOSITORY -Commit $env:GITHUB_SHA
+          $r | Format-List
+          "publicada=$(if ($r.Published) { 'si' } else { 'no' })" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          # Un aviso (gh con otro código) no es un fallo: los fallos ya habrían parado aquí.
+          exit 0
+
+  # Lo recién publicado, descargado como lo haría cualquiera: el arrancador es el
+  # de esta versión y su zip es el que espera. No ejecuta nada.
+  verificar:
+    needs: publicar
+    if: needs.publicar.outputs.publicada == 'si'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Construir
+      - name: Descargar lo publicado
         shell: pwsh
-        run: ./WinJuicer/build/Build-Release.ps1 -Out dist -Version $env:GITHUB_SHA.Substring(0, 7)
-
-      - name: Publicar release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          TAG=winjuicer
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --prerelease \
-              --title "Win Juicer — última versión" \
-              --notes "Para abrirlo en una línea, en PowerShell: irm https://github.com/${GITHUB_REPOSITORY}/releases/download/winjuicer/winjuicer.ps1 | iex"
-          fi
-          # El zip primero: el arrancador nuevo sólo aparece cuando su zip ya está.
-          gh release upload "$TAG" dist/WinJuicer.zip --clobber
-          gh release upload "$TAG" dist/winjuicer.ps1 --clobber
+          WJ_VERSION: ${{ needs.publicar.outputs.version }}
+        run: ./WinJuicer/build/Test-Release.ps1 -Version $env:WJ_VERSION

@@ -1,8 +1,13 @@
 ﻿# Programs that start with Windows. Disabling goes through StartupApproved, the
 # same switch Task Manager flips: nothing is deleted, the entry stays where the
 # program put it, and Task Manager shows the same state Win Juicer does.
+#
+# Store apps (Teams, WhatsApp, Copilot…) start another way and are only listed: see
+# Get-JuicerStoreStartupItems.
 
 $script:StartupApprovedBase = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+$script:AppModelKey = 'HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel'
+$script:StoreStartupHow = 'Se activa y se desactiva en Configuración > Aplicaciones > Inicio'
 
 function Get-JuicerStartupSources {
     @(
@@ -43,8 +48,57 @@ function Get-JuicerShortcutTarget {
     }
 }
 
+# The packages this user has: family name -> the name Windows shows for it, '' when it is a
+# reference to a resource. From the registry: asking for each package takes seconds.
+function Get-JuicerPackageFamilies {
+    $families = @{}
+    $root = "$script:AppModelKey\Repository\Packages"
+    foreach ($full in (Get-JuicerRegChildren $root)) {
+        # Name_Version_Architecture_ResourceId_PublisherId; the family is the first and the last.
+        $parts = ([string]$full).Split('_')
+        if ($parts.Count -ne 5) { continue }
+        $shown = Get-JuicerRegString (Read-JuicerReg "$root\$full" 'DisplayName')
+        if ($shown -match '^\s*(@\{|ms-resource:)') { $shown = '' }
+        $families["$($parts[0])_$($parts[4])"] = $shown.Trim()
+    }
+    $families
+}
+
+# Store apps that ask to start with Windows. They are in none of the lists above: each has its
+# own switch, SystemAppData\<package>\<task>, value State: 0 to 4 as in StartupTaskState
+# (https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptaskstate): 2 and 4
+# are on, 3 and 4 decided by a policy. That place and its values are what people have seen, not
+# something Microsoft documents, so Win Juicer reads them and never writes them (ReadOnly).
+function Get-JuicerStoreStartupItems {
+    $items = New-Object System.Collections.ArrayList
+    $families = Get-JuicerPackageFamilies
+    $root = "$script:AppModelKey\SystemAppData"
+    foreach ($family in (Get-JuicerRegChildren $root)) {
+        # An app that was removed may leave its switch behind.
+        if (-not $families.ContainsKey($family)) { continue }
+        $tasks = @(foreach ($task in (Get-JuicerRegChildren "$root\$family")) {
+                $state = Read-JuicerReg "$root\$family\$task" 'State'
+                if ($state -and $state.Kind -eq 'DWord' -and [int64]$state.Value -in 0..4) { @{ Name = $task; State = [int]$state.Value } }
+            })
+        $package = $family -replace '_[^_]*$', ''
+        $app = Find-JuicerDebloatApp $package
+        $name = if ($app) { $app.Title -replace ' \([^)]*\)$', '' } elseif ($families[$family]) { $families[$family] } else { $package }
+        foreach ($t in $tasks) {
+            [void]$items.Add(@{
+                    Id = "tienda:$family\$($t.Name)"; Name = $(if ($tasks.Count -gt 1) { "$name ($($t.Name))" } else { $name })
+                    Source = 'App de la Tienda'; Kind = 'Tienda'; Command = $package
+                    Enabled = ($t.State -in 2, 4); ReadOnly = $true
+                    How = $(if ($t.State -in 3, 4) { 'Lo decide una directiva de este equipo' } else { $script:StoreStartupHow })
+                })
+        }
+    }
+    $items.ToArray()
+}
+
+# -Store: also the Store apps. Off unless asked for, so that the number of programs in «Antes y
+# después» still compares with the measurements people already have.
 function Get-JuicerStartupItems {
-    param([switch]$NoTasks)
+    param([switch]$NoTasks, [switch]$Store)
     $items = New-Object System.Collections.ArrayList
 
     foreach ($src in (Get-JuicerStartupSources)) {
@@ -58,6 +112,8 @@ function Get-JuicerStartupItems {
                 })
         }
     }
+
+    if ($Store) { foreach ($i in @(Get-JuicerStoreStartupItems)) { [void]$items.Add($i) } }
 
     if (Test-JuicerWindows) {
         $folders = @(
@@ -120,6 +176,7 @@ function New-JuicerServiceItem {
 
 function New-JuicerStartupTweak {
     param([Parameter(Mandatory)][hashtable]$Item, [Parameter(Mandatory)][bool]$Enable)
+    if ($Item.Kind -eq 'Tienda') { throw "Win Juicer no cambia el inicio de las apps de la Tienda. $($Item.How)." }
     $verb = if ($Enable) { 'inicio-on' } else { 'inicio-off' }
     $title = if ($Enable) { "Inicio: activar $($Item.Name)" } else { "Inicio: desactivar $($Item.Name)" }
     if ($Item.Kind -eq 'Tarea') {
@@ -151,6 +208,9 @@ function New-JuicerStartupTweak {
 # different from the original.
 function Set-JuicerStartupItem {
     param([Parameter(Mandatory)][hashtable]$Item, [Parameter(Mandatory)][bool]$Enable)
+    if ($Item.Kind -eq 'Tienda') {
+        return (New-JuicerResult @{ Id = $Item.Id; Title = "Inicio: $($Item.Name)"; Reboot = 'No' } 'NoAplica' "Win Juicer no cambia el inicio de las apps de la Tienda. $($Item.How).")
+    }
     $opposite = if ($Enable) { "inicio-off:$($Item.Id)" } else { "inicio-on:$($Item.Id)" }
     if (Get-JuicerJournalEntry (Read-JuicerJournal) $opposite) { return (Undo-JuicerTweak $opposite) }
     Invoke-JuicerTweak (New-JuicerStartupTweak $Item $Enable)
@@ -170,7 +230,7 @@ $script:StartupKnown = @(
     @{ P = 'SynTPEnh|ETDCtrl|ELAN ?Smart|Synaptics|PrecisionTouchpad'; V = 'Necesario'; W = 'Los gestos del touchpad.' }
     @{ P = 'steam\.exe|\bSteam\b'; V = 'Prescindible'; W = 'Steam se abre solo al lanzar un juego o desde su acceso directo. Arrancarlo con Windows sólo adelanta su carga y sus descargas.' }
     @{ P = 'EpicGamesLauncher'; V = 'Prescindible'; W = 'Se abre solo cuando lanzas un juego de Epic.' }
-    @{ P = 'EADesktop|\bEA ?app\b|Origin\.exe'; V = 'Prescindible'; W = 'Se abre solo cuando lanzas un juego de EA.' }
+    @{ P = 'EADesktop|EALauncher|\bEADM\b|\bEA ?app\b|Origin\.exe'; V = 'Prescindible'; W = 'Se abre solo cuando lanzas un juego de EA.' }
     @{ P = 'UbisoftConnect|Ubisoft Connect|upc\.exe'; V = 'Prescindible'; W = 'Se abre solo cuando lanzas un juego de Ubisoft.' }
     @{ P = 'Battle\.net'; V = 'Prescindible'; W = 'Lo abres tú cuando vas a jugar.' }
     @{ P = 'GalaxyClient|GOG Galaxy'; V = 'Prescindible'; W = 'Lo abres tú cuando vas a jugar.' }
@@ -181,12 +241,16 @@ $script:StartupKnown = @(
     @{ P = 'iTunesHelper'; V = 'Prescindible'; W = 'Sólo abre iTunes al conectar un iPhone.' }
     @{ P = 'jusched|Java Update'; V = 'Prescindible'; W = 'Comprobador de actualizaciones de Java que se queda residente.' }
     @{ P = 'CCleaner'; V = 'Prescindible'; W = 'Su «limpieza inteligente» y sus avisos no hacen falta; Windows ya se limpia solo.' }
-    @{ P = 'MicrosoftEdgeAutoLaunch|GoogleChromeAutoLaunch|Opera ?(GX)? ?(Browser Assistant|Stable)|BraveSoftware.*--no-startup-window'; V = 'Prescindible'; W = 'Deja el navegador precargado al iniciar sesión, lo uses o no.' }
+    @{ P = 'MicrosoftEdgeAutoLaunch|GoogleChromeAutoLaunch|Opera ?(GX)? ?(Browser Assistant|Stable)|brave\.exe.*--no-startup-window'; V = 'Prescindible'; W = 'Deja el navegador precargado al iniciar sesión, lo uses o no.' }
     @{ P = 'igfxTray|HotKeysCmds|igfxpers|Persistence Module'; V = 'Prescindible'; W = 'Icono y atajos de la gráfica Intel; el driver funciona igual sin él.' }
     @{ P = 'Cortana'; V = 'Prescindible'; W = 'Cortana está retirada.' }
+    @{ P = 'Microsoft\.Copilot'; V = 'Prescindible'; W = 'Copilot funciona igual si lo abres cuando quieras usarlo.' }
+    @{ P = 'Microsoft\.GamingApp'; V = 'Prescindible'; W = 'La app Xbox: ábrela cuando vayas a jugar.' }
     @{ P = 'Adobe ?ARM|AdobeAAMUpdater|AdobeGCInvoker|Adobe ?Updater|CCXProcess|Adobe Creative Cloud'; V = 'Prescindible'; W = 'Procesos de Adobe que se cargan siempre; Adobe comprueba sus actualizaciones al abrir sus programas.' }
     @{ P = 'Discord'; V = 'Opcional'; W = 'Si quieres estar disponible en cuanto enciendes, déjalo; si no, ábrelo al jugar.' }
     @{ P = '\bTeams\b|ms-teams|MSTeams'; V = 'Opcional'; W = 'Necesario si te llaman por Teams; si no, sobra.' }
+    @{ P = 'WhatsApp'; V = 'Opcional'; W = 'Si quieres sus avisos en el PC desde que lo enciendes, déjalo; si no, sobra.' }
+    @{ P = 'Microsoft\.YourPhone'; V = 'Opcional'; W = 'Enlace Móvil: si ves en el PC los avisos y mensajes del móvil, déjalo; si no, sobra.' }
     @{ P = 'OneDrive'; V = 'Opcional'; W = 'Si haces copias en OneDrive, déjalo; si no sincronizas nada, sobra.' }
     @{ P = 'Dropbox|GoogleDriveFS|Google Drive'; V = 'Opcional'; W = 'Si sincronizas carpetas con él, déjalo.' }
     @{ P = 'G ?HUB|LGHUB|Razer|Synapse|iCUE|Armoury|NZXT|SteelSeries|SignalRgb|OpenRGB'; V = 'Opcional'; W = 'Si los perfiles, macros y RGB están guardados en el propio periférico, no hace falta que arranque; si no, sin él los pierdes hasta abrirlo.' }
@@ -343,13 +407,15 @@ function Get-JuicerStartupDelay {
 function Get-JuicerStartupReview {
     $delays = @{}
     try { $delays = Get-JuicerBootDelays } catch { Write-JuicerLog "Sin tiempos de arranque de Windows: $_" }
-    foreach ($i in @(Get-JuicerStartupItems)) {
+    foreach ($i in @(Get-JuicerStartupItems -Store)) {
         $d = Get-JuicerStartupDelay $i $delays
         if ($d -gt 0) { $i.BootDelay = [double]$d }
         if ($i.Kind -eq 'Servicio') { $i; continue }
         $v = Get-JuicerStartupVerdict $i.Name $i.Command
         $i.Verdict = if ($v) { $v.Verdict } else { $null }
         $i.Why = if ($v) { $v.Why } else { $null }
+        # Said in every screen without them having to know: these are not switched from here.
+        if ($i.Kind -eq 'Tienda') { $i.Why = "$($i.Why) $($i.How).".Trim() }
         $i
     }
 }

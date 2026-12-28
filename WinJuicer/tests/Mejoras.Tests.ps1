@@ -245,7 +245,10 @@ Describe 'Limpieza: vista previa' {
         foreach ($f in 'temp\a.tmp', 'temp\sub\b.tmp', 'wu\dl.bin') {
             $p = Join-Path $CleanRoot $f
             [IO.File]::WriteAllBytes($p, (New-Object byte[] 1000))
-            (Get-Item -LiteralPath $p).LastWriteTime = $old
+            # Both dates: a file that came to the PC today is recent, whatever date it had inside its ZIP.
+            $item = Get-Item -LiteralPath $p
+            $item.CreationTime = $old
+            $item.LastWriteTime = $old
         }
         # One recent file: it is not touched, so it is not counted.
         [IO.File]::WriteAllBytes((Join-Path $CleanRoot 'temp\nuevo.tmp'), (New-Object byte[] 500))

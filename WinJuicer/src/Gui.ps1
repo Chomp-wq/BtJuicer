@@ -3732,7 +3732,11 @@ function Show-JuicerGui {
         return $script:Gui
     }
     Set-JuicerGuiPlacement $win
-    $win.Add_ContentRendered({ Start-JuicerGuiTask 'Leyendo el equipo…' 'Init' @{} { param($r) Complete-JuicerGuiInit $r } })
+    $win.Add_ContentRendered({
+            # On screen for real: the console that opened it can close now (see WinJuicer.ps1).
+            Send-JuicerWindowSignal $script:Gui.Window
+            Start-JuicerGuiTask 'Leyendo el equipo…' 'Init' @{} { param($r) Complete-JuicerGuiInit $r }
+        })
     # Closing kills the background runspace: never in the middle of a change.
     $win.Add_Closing({
             $t = $script:Gui.Task

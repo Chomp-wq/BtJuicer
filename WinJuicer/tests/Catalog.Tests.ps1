@@ -56,6 +56,20 @@ BeforeAll {
         foreach ($s in 'BITS', 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc', 'FontCache') { $m.Backend.State.Services[$s] = @{ Start = 'Disabled'; Running = $false } }
         Write-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Services\DoSvc' 'Start' 'DWord' 4
         Write-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'TdrLevel' 'DWord' 0
+        $m.Backend.State.Services['UsoSvc'] = @{ Start = 'Disabled'; Running = $false }
+        $wu = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+        Write-JuicerReg "$wu\AU" 'NoAutoUpdate' 'DWord' 1
+        Write-JuicerReg "$wu\AU" 'AUOptions' 'DWord' 1
+        Write-JuicerReg "$wu\AU" 'UseWUServer' 'DWord' 1
+        Write-JuicerReg $wu 'DisableWindowsUpdateAccess' 'DWord' 1
+        Write-JuicerReg $wu 'WUServer' 'String' 'http://localhost:8530'
+        Write-JuicerReg $wu 'WUStatusServer' 'String' 'http://localhost:8530'
+        Write-JuicerReg 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\WindowsUpdate' 'DisableWindowsUpdateAccess' 'DWord' 1
+        Write-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' 'DisabledComponents' 'DWord' 255
+        Write-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' 'MaintenanceDisabled' 'DWord' 1
+        $m.Fake.Bcd['useplatformtick'] = 'Yes'
+        $m.Fake.Bcd['disabledynamictick'] = 'Yes'
+        $m.Fake.Bcd['tscsyncpolicy'] = 'Enhanced'
         Write-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe' '' 'String' 'C:\Edge\msedge.exe'
         Write-JuicerReg 'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'AppsUseLightTheme' 'DWord' 1
         $m
@@ -208,10 +222,11 @@ Describe 'Todo el catálogo a la vez' {
 
 Describe 'Reparaciones de lo que otros optimizadores apagan' {
     BeforeAll {
-        $script:NewRepairs = @('reparar.precarga', 'reparar.compresion', 'reparar.descargas', 'reparar.xbox', 'reparar.fuentes', 'reparar.optimizar', 'reparar.tdr')
+        $script:NewRepairs = @('reparar.precarga', 'reparar.compresion', 'reparar.descargas', 'reparar.xbox', 'reparar.fuentes', 'reparar.optimizar', 'reparar.tdr', 'reparar.reloj', 'reparar.ipv6', 'reparar.update')
         $script:Prefetch = 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
         $script:Gfx = 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
         $script:DoSvc = 'HKLM\SYSTEM\CurrentControlSet\Services\DoSvc'
+        $script:Tcpip6 = 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters'
         $script:Defrag = '\Microsoft\Windows\Defrag\|ScheduledDefrag'
         $script:Xbox = @('XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc')
     }
@@ -225,6 +240,8 @@ Describe 'Reparaciones de lo que otros optimizadores apagan' {
         $m.Backend.State.Tasks[$Defrag] = @{ Enabled = $true }
         foreach ($s in @('BITS') + $Xbox) { $m.Backend.State.Services[$s] = @{ Start = 'Manual'; Running = $false } }
         $m.Backend.State.Services['FontCache'] = @{ Start = 'Automatic'; Running = $true }
+        $m.Backend.State.Services['wuauserv'] = @{ Start = 'Manual'; Running = $false }
+        $m.Backend.State.Services['UsoSvc'] = @{ Start = 'AutomaticDelayed'; Running = $true }
         Write-JuicerReg $DoSvc 'Start' 'DWord' 2
         Write-JuicerReg $Gfx 'TdrDelay' 'DWord' 8
         $before = Get-MachineSnapshot $m
@@ -246,6 +263,9 @@ Describe 'Reparaciones de lo que otros optimizadores apagan' {
         foreach ($s in @('BITS', 'FontCache') + $Xbox) { $m.Backend.State.Services[$s] = @{ Start = 'Disabled'; Running = $false } }
         Write-JuicerReg $DoSvc 'Start' 'DWord' 4
         Write-JuicerReg $Gfx 'TdrLevel' 'DWord' 0
+        $m.Fake.Bcd['disabledynamictick'] = 'yes'
+        Write-JuicerReg $Tcpip6 'DisabledComponents' 'DWord' 255
+        $m.Backend.State.Services['UsoSvc'] = @{ Start = 'Disabled'; Running = $false }
         $before = Get-MachineSnapshot $m
         $audit = @(Get-JuicerCatalogAudit | Where-Object { $_.Area -eq 'Reparación' })
         foreach ($id in $NewRepairs) { @($audit | Where-Object { $_.Fix -eq $id }).Count | Should -Be 1 -Because $id }
@@ -257,6 +277,9 @@ Describe 'Reparaciones de lo que otros optimizadores apagan' {
         $m.Backend.State.Services['FontCache'].Start | Should -Be 'Automatic'
         (Read-JuicerReg $DoSvc 'Start').Value | Should -Be 3
         Read-JuicerReg $Gfx 'TdrLevel' | Should -BeNullOrEmpty
+        $m.Fake.Bcd.Count | Should -Be 0
+        Read-JuicerReg $Tcpip6 'DisabledComponents' | Should -BeNullOrEmpty
+        $m.Backend.State.Services['UsoSvc'].Start | Should -Be 'AutomaticDelayed'
         @(Get-JuicerCatalogAudit | Where-Object { $_.Area -eq 'Reparación' -and $_.Fix -in $NewRepairs }).Count | Should -Be 0
         @(Undo-JuicerAll | Where-Object { $_.Outcome -ne 'Deshecho' }).Count | Should -Be 0
         Get-MachineSnapshot $m | Should -Be $before

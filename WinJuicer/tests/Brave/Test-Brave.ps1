@@ -3,6 +3,12 @@
 # searching from Brave must still work, through Brave Search's forced
 # SafeSearch, and Brave must have taken every rule. Turns the protection on
 # for good: never run it on a PC you keep.
+#
+# Nothing is published while this is not green, so what is not Win Juicer's
+# fault is told apart: no internet or an installer that does not come down is
+# tried again and then ends with code 3; what the protection does wrong, with
+# 1. Only the network is tried again: a site that opened once when it had to
+# be blocked is a failure, whatever the next try says.
 
 param(
     [switch]$IKnowThisIsPermanent,
@@ -23,6 +29,11 @@ $brave = @(
     "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe"
 ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if (-not $brave) { throw 'Brave no está instalado.' }
+
+function Stop-ForRunner([string]$Why) {
+    Write-Host "::error::Problema del runner, no de Win Juicer: $Why Vuelve a lanzar el trabajo."
+    exit 3
+}
 Write-Host "Brave: $brave ($((Get-Item $brave).VersionInfo.ProductVersion))"
 
 $work = Join-Path $env:RUNNER_TEMP 'brave-check'
@@ -31,8 +42,12 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'check.mjs') -Destination $work 
 Push-Location $work
 try {
     '{ "type": "module" }' | Set-Content -LiteralPath 'package.json' -Encoding ascii
-    & npm install --no-save --no-audit --no-fund playwright-core@1.48.2 | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'npm no pudo instalar playwright-core.' }
+    for ($i = 1; ; $i++) {
+        & npm install --no-save --no-audit --no-fund playwright-core@1.48.2 | Out-Host
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($i -ge 3) { Stop-ForRunner 'npm no pudo instalar playwright-core.' }
+        Start-Sleep -Seconds 20
+    }
 
     function Invoke-Check([string]$Phase) {
         $json = & node check.mjs $brave $Phase
@@ -63,21 +78,40 @@ try {
     Show-BraveDns 'antes'
 
     Write-Host 'Antes de activar la protección:'
-    $before = Invoke-Check 'antes'
-    if (-not $before.control.loaded) { throw 'Sin internet en el runner: la prueba no diría nada.' }
-    $baseline = @('xvideos', 'pornhub' | Where-Object { Test-Adult $before.$_ })
-    if ($baseline.Count -eq 0) { throw 'Ninguna web para adultos carga antes de activar la protección: la prueba no podría ver la diferencia.' }
+    for ($i = 1; ; $i++) {
+        $before = Invoke-Check 'antes'
+        $baseline = @('xvideos', 'pornhub' | Where-Object { Test-Adult $before.$_ })
+        if ($before.control.loaded -and $baseline.Count -gt 0) { break }
+        if ($i -ge 3) {
+            if (-not $before.control.loaded) { Stop-ForRunner 'sin internet, la prueba no diría nada.' }
+            Stop-ForRunner 'ninguna web para adultos carga antes de activar la protección, y la prueba no podría ver la diferencia.'
+        }
+        Start-Sleep -Seconds 30
+    }
 
     $fail = @()
     $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
     if ($Desde -eq 'Publicada') {
         # The version people have: the release «irm …/winjuicer.ps1 | iex» downloads.
         $old = Join-Path $env:RUNNER_TEMP 'publicada'
-        Invoke-WebRequest -Uri "https://github.com/$env:GITHUB_REPOSITORY/releases/download/winjuicer/WinJuicer.zip" -OutFile "$old.zip" -UseBasicParsing
+        for ($i = 1; ; $i++) {
+            try {
+                Invoke-WebRequest -Uri "https://github.com/$env:GITHUB_REPOSITORY/releases/download/winjuicer/WinJuicer.zip" -OutFile "$old.zip" -UseBasicParsing
+                break
+            } catch {
+                if ($i -ge 3) { Stop-ForRunner "la versión publicada no se pudo descargar ($_)." }
+                Start-Sleep -Seconds 20
+            }
+        }
         Expand-Archive -LiteralPath "$old.zip" -DestinationPath $old -Force
         Write-Host "Activando la protección con la versión publicada, $(Get-Content -LiteralPath (Join-Path $old 'version.txt')) (equilibrada):"
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $old 'WinJuicer.ps1') -ProteccionAdultos Activar -NivelProteccion Equilibrado -Si | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "La versión publicada no pudo activar la protección ($LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) {
+            # That is the published version failing, not this one, and stopping here would keep it
+            # published for ever. This version turning it on is what «Cero» checks, and it does stop.
+            Write-Host "::warning::La versión publicada no pudo activar la protección ($LASTEXITCODE): no hay nada que actualizar desde ella. Lo que hace esta versión lo comprueba «cero»."
+            exit 0
+        }
         Get-Content -LiteralPath $hosts | Select-String 'search\.brave\.com' | ForEach-Object { Write-Host "  hosts: $_" }
         # Its task between two rounds, as it almost always is on a PC.
         $task = 'Win Juicer - Protección contra contenido adulto'
@@ -108,9 +142,15 @@ try {
     }
 
     Write-Host 'Después:'
-    $after = Invoke-Check 'despues'
+    $opened = @()
+    for ($i = 1; ; $i++) {
+        $after = Invoke-Check 'despues'
+        $opened += @($baseline | Where-Object { Test-Adult $after.$_ })
+        if (($after.control.loaded -and $after.braveSearch.loaded) -or $i -ge 3) { break }
+        Start-Sleep -Seconds 30
+    }
     if (-not $after.control.loaded) { $fail += 'example.com ya no carga: la protección corta internet.' }
-    foreach ($k in $baseline) { if (Test-Adult $after.$k) { $fail += "$k sigue cargando en Brave." } }
+    foreach ($k in @($opened | Select-Object -Unique)) { $fail += "$k sigue cargando en Brave." }
     # Searching from Brave must work: Brave Search, through its forced SafeSearch.
     Write-Host '--- DNS de Brave Search después ---'
     Show-BraveDns 'despues'

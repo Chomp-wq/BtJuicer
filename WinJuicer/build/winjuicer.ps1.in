@@ -1,8 +1,8 @@
 # Win Juicer in one line, like WinUtil:
 #   irm https://github.com/Chomp-wq/BtJuicer/releases/download/winjuicer/winjuicer.ps1 | iex
 #
-# Downloads WinJuicer.zip from the same release and checks it is the one
-# published with this file (SHA256). What runs as administrator is never
+# Downloads its own zip (WinJuicer-<version>.zip) from the same release and
+# checks it is the one published with this file (SHA256). What runs as administrator is never
 # taken from a folder that a normal user can write: the zip is first
 # downloaded to %TEMP% (writable by the user), and the ELEVATED process
 # copies it into a folder only administrators can write (under Program
@@ -53,6 +53,12 @@ function Get-WinJuicerElevatedCommand {
 
 function Start-WinJuicerOneLine {
     param([string]$Source, [string]$Sha256, [string]$Version, [switch]$NoLaunch, [string]$InstallRoot)
+    # Before anything else, and with nothing but cmdlets: with an application control policy,
+    # PowerShell refuses every .NET call below with an error that explains nothing.
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+        Write-Host 'Este PC limita los scripts de PowerShell con una directiva de seguridad (Control de aplicaciones o AppLocker), asi que Win Juicer no puede funcionar aqui. No es un fallo de la descarga ni de tu conexion. Si el PC es de tu empresa o de tu centro de estudios, pregunta a quien lo administra.' -ForegroundColor Yellow
+        return
+    }
     if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw 'Win Juicer solo funciona en Windows.' }
     if ($Version -notmatch '^[\w\.\-]+$' -or $Sha256 -notmatch '^[0-9A-Fa-f]{64}$') { throw 'El arrancador no es valido.' }
     $temp = [IO.Path]::GetTempPath()
@@ -115,4 +121,4 @@ function Start-WinJuicerOneLine {
     }
 }
 
-Start-WinJuicerOneLine -Source 'https://github.com/Chomp-wq/BtJuicer/releases/download/winjuicer/WinJuicer.zip' -Sha256 '__SHA256__' -Version '__VERSION__'
+Start-WinJuicerOneLine -Source 'https://github.com/Chomp-wq/BtJuicer/releases/download/winjuicer/__ZIP__' -Sha256 '__SHA256__' -Version '__VERSION__'

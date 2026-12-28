@@ -92,6 +92,16 @@ $script:ShieldBypassHosts = @(
     'opera-proxy.net', 'de0.opera-proxy.net', 'eu0.opera-proxy.net', 'am0.opera-proxy.net', 'as0.opera-proxy.net'
 )
 
+# The names browsers and programs use to reach DNS over HTTPS that filters
+# nothing: a second lock for when an address of theirs is not among the ones the
+# firewall blocks. A hosts file matches whole names, so nobody's websites are
+# touched, nor the filters' own (family.cloudflare-dns.com, CleanBrowsing's),
+# which must never be added here.
+$script:ShieldDohHosts = @(
+    'cloudflare-dns.com', 'chrome.cloudflare-dns.com', 'mozilla.cloudflare-dns.com', 'one.one.one.one'
+    'dns.google', 'dns.quad9.net', 'dns.nextdns.io', 'doh.opendns.com', 'dns.adguard-dns.com', 'unfiltered.adguard-dns.com'
+)
+
 # Brave Search, Brave's own default engine, serves result pictures from its
 # own servers, where a DNS filter cannot see them; and Brave refuses any
 # policy that changes its engine, so blocking it leaves Brave unable to search
@@ -635,7 +645,7 @@ function Repair-JuicerShieldHosts {
         $list = @($prev.Value)
     }
     $map = @(Get-JuicerBraveSafeMap)
-    $want = @($script:ShieldBypassHosts) + @(Get-JuicerShieldBlocked)
+    $want = @($script:ShieldBypassHosts) + @($script:ShieldDohHosts) + @(Get-JuicerShieldBlocked)
     if ($map.Count -eq 0) { $want += $script:ShieldBraveSearchHost }
     $r = Update-JuicerShieldHosts $text $list $want $map
     if ($r.Text -ceq [string]$text) { return }
@@ -645,8 +655,8 @@ function Repair-JuicerShieldHosts {
     # line endings of the rest).
     $block = (Update-JuicerShieldHosts '' @() $want $map).Text.TrimEnd()
     if (-not (([string]$text) -replace "`r?`n", "`r`n").Contains($block)) {
-        if ($map.Count -gt 0) { 'Archivo hosts: Brave Search con su búsqueda segura obligatoria, la VPN de Opera y las webs que bloqueas' }
-        else { 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera y las webs que bloqueas' }
+        if ($map.Count -gt 0) { 'Archivo hosts: Brave Search con su búsqueda segura obligatoria, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas' }
+        else { 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas' }
     }
 }
 
@@ -813,16 +823,22 @@ function Get-JuicerShieldCheck {
     if (-not $route) {
         & $add $null 'Sin conexión a internet ahora mismo' 'Conéctate y vuelve a comprobarlo.'
     } else {
-        $servers = @($route.Servers | Where-Object { $_ })
-        $other = @($servers | Where-Object { $ip = $_; @($filters | Where-Object { Test-JuicerIpListEqual @($ip) @($_) }).Count -eq 0 })
-        if ($servers.Count -gt 0 -and $other.Count -eq 0) {
-            & $add $true "Tu conexión ($($route.Name)) usa el DNS filtrado"
-        } elseif ($route.Virtual) {
-            $dns = if ($other.Count -gt 0) { $other -join ', ' } else { 'su propio DNS' }
-            $desc = if ($route.Description) { " ($($route.Description))" } else { '' }
-            & $add $false "Tu conexión sale por «$($route.Name)», un adaptador virtual sin el DNS filtrado" "Es una VPN o un adaptador de Hyper-V$desc, y usa $dns. Mientras salgas por ahí, nada se filtra. Desconecta la VPN, o, si es Hyper-V, quita el conmutador virtual externo."
-        } else {
-            & $add $false "Tu conexión ($($route.Name)) no usa el DNS filtrado" ('Usa ' + ($other -join ', ') + '. La tarea de la protección lo corrige sola; si vuelve a pasar, otro programa está cambiando el DNS.')
+        # IPv6 can leave by another adapter: a VPN that only takes IPv4, or the other way round.
+        $ways = @(@{ Route = $route; By = 'Tu conexión' })
+        if ($route.Ipv6) { $ways += @{ Route = $route.Ipv6; By = 'Tu conexión por IPv6' } }
+        foreach ($way in $ways) {
+            $via = $way.Route
+            $servers = @($via.Servers | Where-Object { $_ })
+            $other = @($servers | Where-Object { $ip = $_; @($filters | Where-Object { Test-JuicerIpListEqual @($ip) @($_) }).Count -eq 0 })
+            if ($servers.Count -gt 0 -and $other.Count -eq 0) {
+                & $add $true "$($way.By) ($($via.Name)) usa el DNS filtrado"
+            } elseif ($via.Virtual) {
+                $dns = if ($other.Count -gt 0) { $other -join ', ' } else { 'su propio DNS' }
+                $desc = if ($via.Description) { " ($($via.Description))" } else { '' }
+                & $add $false "$($way.By) sale por «$($via.Name)», un adaptador virtual sin el DNS filtrado" "Es una VPN o un adaptador de Hyper-V$desc, y usa $dns. Mientras salgas por ahí, nada se filtra. Desconecta la VPN, o, si es Hyper-V, quita el conmutador virtual externo."
+            } else {
+                & $add $false "$($way.By) ($($via.Name)) no usa el DNS filtrado" ('Usa ' + $(if ($other.Count -gt 0) { $other -join ', ' } else { 'uno que no se pudo leer' }) + '. La tarea de la protección lo corrige sola; si vuelve a pasar, otro programa está cambiando el DNS.')
+            }
         }
     }
 
@@ -868,7 +884,24 @@ function Get-JuicerShieldCheck {
             & $add $true 'Ningún navegador abierto desde antes de la protección'
         }
     }
+
+    # Said, not judged: the rules inside each browser are written for the ones Win Juicer knows.
+    $bare = @(Get-JuicerShieldOtherBrowsers)
+    if ($bare.Count -gt 0) {
+        $list = $bare -join ' y '
+        & $add $null "$list, sin las reglas de navegador de Win Juicer" ('Win Juicer no pone reglas propias dentro. El filtro del DNS y el cortafuegos sí ' + $(if ($bare.Count -gt 1) { 'les afectan' } else { 'le afectan' }) + '. No actives en su configuración el «DNS seguro».')
+    }
     $out.ToArray()
+}
+
+# Installed browsers that get no rules of their own: Opera, Opera GX and Vivaldi.
+function Get-JuicerShieldOtherBrowsers {
+    $found = @(foreach ($n in @(Get-JuicerInstalledPrograms)) {
+            if ($n -match '^Opera GX\b') { 'Opera GX' }
+            elseif ($n -match '^Opera( Stable| beta| developer)?( \d|$)') { 'Opera' }
+            elseif ($n -match '^Vivaldi\b') { 'Vivaldi' }
+        })
+    $found | Sort-Object -Unique
 }
 
 

@@ -282,6 +282,8 @@ Describe 'Ajustes con powercfg y bcdedit' {
     }
 
     It 'inicio rápido: hibernación reducida y vuelta al estado original' {
+        # On a laptop it is the full one, so that it can also hibernate (Programas.Tests.ps1).
+        Mock -ModuleName WinJuicer Test-JuicerLaptop { $false }
         $before = Get-MachineSnapshot $m
         $t = Find-JuicerTweak 'energia.inicio'
         (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
@@ -295,7 +297,7 @@ Describe 'Ajustes con powercfg y bcdedit' {
     It 'quita useplatformclock y lo devuelve al deshacer' {
         $m.Fake.Bcd['useplatformclock'] = 'Sí'
         $t = Find-JuicerTweak 'reparar.reloj'
-        (Get-JuicerTweakState $t).State | Should -Be 'Pendiente'
+        (Get-JuicerTweakState $t).State | Should -Be 'Parcial' -Because 'es uno de los cuatro valores que quita'
         (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
         $m.Fake.Bcd.ContainsKey('useplatformclock') | Should -BeFalse
         [void](Undo-JuicerTweak 'reparar.reloj')
