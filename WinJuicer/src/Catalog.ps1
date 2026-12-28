@@ -1432,7 +1432,7 @@ function New-JuicerCatalog {
         Off = @(@{ Type = 'Feature'; Name = 'DirectPlay'; Enabled = $false })
     }
     @{
-        Id = 'comp.wsl'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'
+        Id = 'comp.wsl'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'; Ask = $true
         Title = 'Subsistema de Windows para Linux (WSL)'
         What = 'Activa WSL y la plataforma de máquina virtual que necesita WSL 2.'
         Gain = 'Linux dentro de Windows, para programar o usar herramientas de Linux.'
@@ -1448,7 +1448,7 @@ function New-JuicerCatalog {
         )
     }
     @{
-        Id = 'comp.sandbox'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'
+        Id = 'comp.sandbox'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'; Ask = $true
         Title = 'Espacio aislado de Windows (Sandbox)'
         What = 'Un Windows desechable en una ventana, para probar programas sospechosos sin riesgo.'
         Gain = 'Abres ese instalador dudoso sin que toque tu sistema.'
@@ -1458,7 +1458,7 @@ function New-JuicerCatalog {
         Off = @(@{ Type = 'Feature'; Name = 'Containers-DisposableClientVM'; Enabled = $false })
     }
     @{
-        Id = 'comp.hyperv'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'
+        Id = 'comp.hyperv'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'; Ask = $true
         Title = 'Hyper-V'
         What = 'Las máquinas virtuales de Microsoft.'
         Gain = 'Máquinas virtuales completas sin programas de terceros.'
@@ -1498,7 +1498,7 @@ function Get-JuicerMyths {
         @{ Title = 'Limpiadores de registro'; Why = 'Un registro con claves de más no es más lento: Windows no lo lee entero. Borrar claves «sobrantes» sí puede romper programas.' }
         @{ Title = 'Quitar todas las apps de la Tienda de golpe'; Why = 'Se lleva la Calculadora, Fotos, la propia Tienda y la pila de Xbox que usan Game Pass y Game Bar; algunas no se pueden reinstalar sin la Tienda. Debloat quita app por app, dice qué es cada una, marca las que tu equipo necesita y las reinstala al deshacer.' }
         @{ Title = 'Desactivar servicios en masa'; Why = 'Los servicios en manual no consumen nada hasta que algo los necesita. Desactivarlos en bloque rompe la impresora, el Bluetooth, el punto de acceso móvil o la Tienda sin ganar nada medible. Win Juicer sólo toca unos pocos, cada uno con su porqué, y la cola de impresión sólo si no tienes impresora.' }
-        @{ Title = 'Apagar la hibernación «para ganar espacio»'; Why = 'Se lleva por delante el inicio rápido. Si la hibernación no se usa, Win Juicer la deja en el modo reducido, que ocupa la mitad.' }
+        @{ Title = 'Apagar la hibernación «para ganar espacio»'; Why = 'Se lleva por delante el inicio rápido, y en un portátil, volver a donde estabas sin gastar batería. Si en un sobremesa estaba apagada, «Inicio rápido» la enciende con el archivo reducido, que ocupa la mitad.' }
         @{ Title = 'Cambiar de DNS «para bajar el ping»'; Why = 'El DNS sólo interviene al buscar la dirección del servidor, una vez al conectar. No toca ni un paquete de la partida. Win Juicer permite elegir DNS, pero para filtrar malware, anuncios o webs para adultos, o porque el de tu operador falle; no por el ping, ni por privacidad: las consultas viajan sin cifrar y tu operador puede seguir viéndolas.' }
         @{ Title = 'Desactivar el ahorro de energía de la tarjeta de red o la moderación de interrupciones'; Why = 'Gana microsegundos que no ve nadie y sube el uso de CPU. La latencia que notas está en internet, no en tu adaptador.' }
         @{ Title = 'Desinstalar Microsoft Edge a la fuerza'; Why = 'Windows Update lo vuelve a instalar, y hay partes de Windows y programas que lo abren igualmente. Lo que cuesta de Edge son sus procesos de fondo, y eso se apaga en Segundo plano. En el Espacio Económico Europeo se puede desinstalar desde Configuración.' }

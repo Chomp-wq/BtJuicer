@@ -245,6 +245,7 @@ Describe 'Parámetros: WinJuicer.ps1, Start-Juicer y el README no se separan' {
         $rows = @([regex]::Matches($table, '(?m)^\| \*\*([^*]+)\*\* \|') | ForEach-Object { $_.Groups[1].Value })
         @($tabs | Where-Object { $_ -notin $rows }) | Should -BeNullOrEmpty
         @($rows | Where-Object { $_ -notin $tabs }) | Should -BeNullOrEmpty
+        $rows | Should -Be $tabs -Because 'quien lo lee las busca de izquierda a derecha'
     }
 
     It 'cada opción del menú de texto sale en el README, con su número' {

@@ -1,6 +1,7 @@
 ﻿# Screenshots of the window, for reviewing how it looks without a screen:
 # builds it with the runner's real hardware and diagnosis, a sample gallery
-# and a game's page, and renders each tab to a PNG in Out. CI uploads them.
+# and a game's page, and renders each tab to a PNG in Out, in the order the
+# window has them, and its dialogs at the end. CI uploads them (24 at most).
 param([string]$Out = 'capturas')
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,19 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $script:Gui.Ready = $true
             Show-JuicerGuiTweaks
             Show-JuicerGuiApps
+            # A few changes to undo, in the journal of its own home: written, not made.
+            $journal = New-Object System.Collections.ArrayList
+            foreach ($entry in @(
+                    @('juegos.modo', '', 6), @('juegos.hags', '', 6), @('ui.carpetas', '', 6), @('pref.extensiones', '', 5)
+                    @('app:Clipchamp.Clipchamp', 'Quitar Clipchamp', 5), @('fps:cs2.exe', 'Frame pacer: cs2.exe a 171 FPS', 2), @('red.dns', 'DNS: Cloudflare', 1)
+                )) {
+                $tweak = Find-JuicerTweak $entry[0]
+                [void]$journal.Add(@{
+                        Id = $entry[0]; Title = $(if ($tweak) { $tweak.Title } else { $entry[1] }); Category = $(if ($tweak) { $tweak.Category } else { 'Otros' }); Reboot = $(if ($tweak) { $tweak.Reboot } else { 'No' })
+                        AppliedAt = (Get-Date).AddDays(-$entry[2]).ToString('s'); Actions = @()
+                    })
+            }
+            Save-JuicerJournal $journal
             Show-JuicerGuiUndo
             $script:Gui.Findings = @(Get-JuicerAudit)
             Show-JuicerGuiAudit $script:Gui.Findings
@@ -39,8 +53,21 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $startup = @(Get-JuicerStartupReview)
             $startup += @{ Id = 'hkcu-run:Steam'; Name = 'Steam'; Source = 'Registro (usuario)'; Kind = 'Registro'; Command = '"C:\Program Files (x86)\Steam\steam.exe" -silent'; Enabled = $true; Verdict = 'Prescindible'; Why = 'Funciona igual abriéndolo cuando lo necesites.'; BootDelay = 14.2 }
             $startup += @{ Id = 'servicio:AdobeARMservice'; Name = 'Adobe Acrobat Update Service'; Source = 'Servicio'; Kind = 'Servicio'; Command = 'AdobeARMservice'; Enabled = $true; Verdict = 'Prescindible'; Why = 'Sólo busca actualizaciones.'; BootDelay = 4.6 }
+            # And one from the Store, whose switch only Windows can move.
+            $startup += @{ Id = 'tienda:Spotify'; Name = 'Spotify'; Source = 'App de la Tienda'; Kind = 'Tienda'; Command = 'SpotifyAB.SpotifyMusic'; Enabled = $true; ReadOnly = $true; How = $script:StoreStartupHow; Verdict = 'Prescindible'; Why = 'Funciona igual abriéndolo cuando lo necesites.' }
             Show-JuicerGuiStartup $startup
-            Show-JuicerGuiLimiter (Get-JuicerGuiLimiter)
+            # The panel of the frame pacer with a gaming screen, which the runner does not have.
+            $limiter = Get-JuicerGuiLimiter
+            $limiter.Backend = 'nvidia'
+            $limiter.Engines = @('nvidia', 'rtss')
+            $limiter.Monitor = 'Pantalla de ejemplo: 180 Hz, G-SYNC Compatible 48–180 Hz con LFC'
+            $limiter.Mode = 'Automatico'
+            $limiter.Cap = Get-JuicerFpsCap 180 'VRR'
+            $limiter.Limits = @(@{ Name = 'cs2.exe'; Fps = 171 })
+            $limiter.Calibrated = @('cs2.exe')
+            $limiter.Conflicts = @()
+            $limiter.SuggestRtss = $false
+            Show-JuicerGuiLimiter $limiter
 
             # A sample gallery: drawn covers, an icon and a game with nothing.
             $art = Join-Path ([IO.Path]::GetTempPath()) ('wj-portadas-' + [guid]::NewGuid().ToString('N'))
@@ -89,7 +116,8 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             Show-JuicerGuiGallery $games
             Show-JuicerGuiSafety @{ Protected = @(@{ Exe = 'cyberpunk2077.exe'; Name = 'Cyberpunk 2077'; Kind = 'Cierre'; Time = (Get-Date).AddHours(-3).ToString('s'); Module = 'nvwgf2umx.dll' }); Warned = @() }
             # What Windows undid and how ready the PC is, with plausible data (the runner has neither):
-            # drawn only, nothing is read or applied. And the update notice with its two buttons.
+            # drawn only, nothing is read or applied. And the update notice with its two buttons, with
+            # versions as they are published.
             $script:Gui.Snapshot.Drift = @(
                 @{ Id = 'juegos.modo'; Title = 'Modo juego'; State = 'Parcial'; Level = 1 }
                 @{ Id = 'juegos.hags'; Title = 'Programación de GPU acelerada por hardware'; State = 'Pendiente'; Level = 1 }
@@ -97,35 +125,110 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             )
             $script:Gui.ReadyLines = @(Get-JuicerReadyStatus @{ GameMode = $true; HagsConfigured = $true; HagsRestart = $true; Windowed = $true; GameDvr = $true; Rebar = $true; PlanKind = 'Rendimiento'; CpuMax = 100; OnBattery = $false; MonitorHz = 60; MonitorMaxHz = 165; Vbs = $true; Hvci = $true })
             $c0 = $script:Gui.C
-            $c0.UpdateNote.Text = 'Hay otra versión publicada (a1b2c3d); tienes la 9f8e7d6.'
+            $c0.UpdateNote.Text = (Format-JuicerUpdateNotice -Local '2026.12.9.131' -Latest '2026.12.28.140').Text
             $c0.UpdatePanel.Visibility = 'Visible'
+            $c0.VersionNote.Text = "·  $(Format-JuicerVersion '2026.12.9.131')"
             Show-JuicerGuiHome
 
-            $shot = {
-                param([string]$Name, [double]$W = 1220, [double]$H = 800)
-                $root = $script:Gui.Window.Content
-                $root.Background = $script:Gui.Window.Background
-                $root.Measure((New-Object System.Windows.Size $W, $H))
-                $root.Arrange((New-Object System.Windows.Rect 0, 0, $W, $H))
-                $root.UpdateLayout()
+            # Whatever Root holds, at that size, to its file.
+            $draw = {
+                param([string]$Name, $Root, $Background, [double]$W, [double]$H)
+                $Root.Background = $Background
+                $Root.Measure((New-Object System.Windows.Size $W, $H))
+                $Root.Arrange((New-Object System.Windows.Rect 0, 0, $W, $H))
+                $Root.UpdateLayout()
                 $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]$W), ([int]$H), 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
-                $bmp.Render($root)
+                $bmp.Render($Root)
                 $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
                 $enc.Frames.Add(('System.Windows.Media.Imaging.BitmapFrame' -as [type])::Create($bmp))
                 $fs = [IO.File]::Create((Join-Path $Out "$Name.png"))
                 try { $enc.Save($fs) } finally { $fs.Dispose() }
             }
+            $shot = {
+                param([string]$Name, [double]$W = 1220, [double]$H = 800)
+                & $draw $Name $script:Gui.Window.Content $script:Gui.Window.Background $W $H
+            }
+            # A question, as tall as what it says: its content, without the title bar that Windows draws.
+            $ask = {
+                param([string]$Name, [string]$Text, [string]$Kind, [string]$Yes, [string]$No)
+                $dialog = New-JuicerGuiDialog (Get-JuicerDialogParts $Text) $Kind 'YesNo' $Yes $No 'Entendido' -MaxHeight 640
+                $root = $dialog.C.DialogRoot
+                $root.Measure((New-Object System.Windows.Size 544, 5000))
+                & $draw $Name $root $dialog.Window.Background 544 ([Math]::Ceiling($root.DesiredSize.Height))
+                $dialog.Window.Close()
+            }
             $c = $script:Gui.C
             Set-JuicerGuiAdvanced $false
             $c.Tabs.SelectedItem = $c.TabHome
+            # The first time a version is opened: what it brings, and nothing that Windows has undone.
+            $drift = $script:Gui.Snapshot.Drift
+            $script:Gui.Snapshot.Drift = @()
+            $script:Gui.News = Get-JuicerGuiNews @(Get-JuicerNews) '' $false
+            Show-JuicerGuiNews
+            Show-JuicerGuiHome
             & $shot '01-empezar-sencillo'
+            $script:Gui.News = $null
+            Show-JuicerGuiNews
+            $script:Gui.Snapshot.Drift = $drift
+            Show-JuicerGuiHome
             & $shot '02-empezar-pantalla-pequena' 960 620
+            $c.UpdatePanel.Visibility = 'Collapsed'
+            # «Optimizar ahora» halfway, and what it says when it ends (drawn only: nothing is applied).
+            $drift = $script:Gui.Snapshot.Drift
+            $script:Gui.Snapshot.Drift = @()
+            Show-JuicerGuiHome
+            $script:Gui.Task = @{ Work = 'Run'; Arguments = @{ Ids = @('juegos.modo') }; Handle = @{ IsCompleted = $false }; Status = 'Optimizando Windows…'; Key = 'optimizar' }
+            $script:Gui.Sync.Step = 5
+            $script:Gui.Sync.Steps = 14
+            $script:Gui.Sync.Status = '(5/14) Programación de GPU acelerada por hardware'
+            Set-JuicerGuiStatus $script:Gui.Sync.Status
+            Set-JuicerGuiBusy $true
+            Show-JuicerGuiProgress
+            & $shot '03-empezar-trabajando'
+            $script:Gui.Task = $null
+            Set-JuicerGuiBusy $false
+            Show-JuicerGuiProgress
+            Set-JuicerGuiStatus 'Listo.'
+            $results = @(Get-JuicerCatalog | Where-Object { [int]$_.Level -eq 1 } | Select-Object -First 13 | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = 'Aplicado'; Message = ''; Reboot = $_.Reboot; Changes = @() } })
+            $results += @{ Id = 'juegos.hags'; Title = 'Programación de GPU acelerada por hardware'; Outcome = 'Aplicado'; Message = ''; Reboot = 'Reinicio'; Changes = @() }
+            $results += @{ Id = 'privacidad.telemetria'; Title = 'Telemetría al mínimo y sin sus tareas programadas'; Outcome = 'Error'; Message = 'Windows no dejó cambiar una de sus tareas programadas: acceso denegado.'; Reboot = 'No'; Changes = @() }
+            Update-JuicerGuiReboot $script:Gui.RebootIds $results
+            Show-JuicerGuiReboot
+            $script:Gui.LastRun = Get-JuicerGuiRunSummary $results @{ Ok = $true; Message = 'Punto de restauración creado.' } $false
+            Show-JuicerGuiHomeResult
+            & $shot '04-empezar-resultado'
+            $script:Gui.LastRun = $null
+            $script:Gui.RebootIds = @{}
+            Show-JuicerGuiHomeResult
+            Show-JuicerGuiReboot
+            $script:Gui.Snapshot.Drift = $drift
+            Show-JuicerGuiHome
+            # A made-up connection test, and what has changed since a made-up review: nothing is measured.
+            $near = Get-JuicerPingStats @(2, 3, 2, 14, 2, 27, 3, $null, 2, 19, 3, 2, $null, 8, 2)
+            $far = Get-JuicerPingStats @(14, 15, 14, 29, 14, 41, 16, $null, 14, 33, 15, 14, $null, 22, 14)
+            $script:Gui.Connection = @{ Findings = @(Get-JuicerConnectionFindings $near $far @{ Name = 'Wi-Fi'; Virtual = $false; Gateway = '192.168.1.1' } $true); At = (Get-Date) }
+            $left = @($script:Gui.Findings | Where-Object { $_.Severity -in 'Alto', 'Medio' }).Count
+            $script:Gui.AuditTrend = Format-JuicerAuditTrend @{ Date = (Get-Date).AddDays(-12).ToString('s'); Alto = 2; Medio = ($left + 1); Ids = @() } @{ Alto = 0; Medio = $left; Ids = @() }
+            Show-JuicerGuiAudit $script:Gui.Findings
+            $c.Tabs.SelectedItem = $c.TabEquipo
+            & $shot '05-equipo'
             $c.Tabs.SelectedItem = $c.TabJuegos
-            & $shot '03-juegos-galeria'
+            & $shot '06-juegos-galeria'
             $c.PacerOptions.Visibility = 'Visible'
-            & $shot '04-juegos-pantalla-y-frame-pacer'
+            & $shot '07-juegos-pantalla-y-frame-pacer'
+            & $shot '08-juegos-pantalla-pequena' 960 620
             $c.PacerOptions.Visibility = 'Collapsed'
+            # Two months of made-up measurements: one without a cap, which cannot be compared, and a new driver halfway.
+            $measured = {
+                param([int]$Days, [double]$Fps, [double]$Low, [string]$Driver, [int]$Cap)
+                @{ Application = 'cs2.exe'; Date = (Get-Date).AddDays(-$Days).ToString('s'); AvgFps = $Fps; Low1 = $Low; Cap = $Cap; Signature = 'ejemplo'; Power = 'AC'; GpuDriver = $Driver }
+            }
+            $history = @(
+                (& $measured 62 214 118 '32.0.15.6094' 0), (& $measured 55 168.9 128 '32.0.15.6094' 171), (& $measured 47 169.6 131 '32.0.15.6094' 171), (& $measured 33 168.4 126 '32.0.15.6094' 171)
+                (& $measured 21 170 146 '32.0.15.7216' 171), (& $measured 14 170.4 149 '32.0.15.7216' 171), (& $measured 6 169.9 147 '32.0.15.7216' 171), (& $measured 0 170.2 151 '32.0.15.7216' 171)
+            )
             $page = @{
+                Trend = (Get-JuicerFrameTrend $history)
                 Game = $games[0]; Engine = 'nvidia'; Priority = 'Latencia'; Manual = 0; Auto = @{ Fps = 171; Why = 'Pantalla de 180 Hz con frecuencia variable.'; Calibrated = $true }
                 Competitive = $true; TwoGpus = $false; Running = $true
                 CalAge = (Get-JuicerCalibrationAge (Get-Date).AddDays(-41).ToString('s') 171)
@@ -137,30 +240,42 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $c.GalleryPage.Visibility = 'Collapsed'
             $c.GamePage.Visibility = 'Visible'
             Show-JuicerGuiGamePage $page
-            & $shot '05-juego-pagina'
+            & $shot '09-juego-pagina'
+            # The same page further down, where how it has gone is.
+            $c.GameTrendText.BringIntoView()
+            & $shot '10-juego-evolucion'
             Close-JuicerGuiGame
-            $c.Tabs.SelectedItem = $c.TabEquipo
-            & $shot '06-equipo'
             $c.Tabs.SelectedItem = $c.TabDeshacer
-            & $shot '07-deshacer'
+            & $shot '11-deshacer'
             Set-JuicerGuiAdvanced $true
             $c.Tabs.SelectedItem = $c.TabHome
             # The content protection, as it looks once on (drawn only: the runner keeps its DNS).
             Show-JuicerGuiShield @{ Active = $true; Since = (Get-Date).ToString('s'); Level = 1; LevelTitle = 'Equilibrada'; Provider = 'CleanBrowsing'; ProviderTitle = 'CleanBrowsing, filtro de adultos'; Phone = 'adult-filter-dns.cleanbrowsing.org'; Firewall = ''; Blocked = @{ Presets = @('Reddit'); Sites = @('ejemplo.com'); Count = 27 } }
-            & $shot '08-empezar-avanzado'
+            & $shot '12-empezar-avanzado'
             $c.Tabs.SelectedItem = $c.TabAjustes
             Show-JuicerGuiTweakDetail 'ui.carpetas' -Focus
-            & $shot '09-ajustes-detalles'
+            & $shot '13-ajustes-detalles'
             $c.SideTabs.SelectedItem = $c.TabSidePrefs
-            & $shot '10-ajustes-preferencias'
+            # With a change that is not seen until the Explorer starts again.
+            Update-JuicerGuiExplorer $script:Gui.ExplorerPending @(@{ Id = 'pref.extensiones'; Outcome = 'Aplicado'; Reboot = 'Explorador' })
+            Show-JuicerGuiExplorer
+            & $shot '14-ajustes-preferencias'
+            $script:Gui.ExplorerPending = @{}
+            Show-JuicerGuiExplorer
             $c.SideTabs.SelectedItem = $c.TabSideProfiles
-            & $shot '11-ajustes-perfiles'
+            & $shot '15-ajustes-perfiles'
             $c.SideTabs.SelectedItem = $c.TabSideDetail
-            & $shot '12-ajustes-pantalla-pequena' 960 620
-            foreach ($t in @(@('TabDebloat', '13-debloat'), @('TabInstalar', '14-instalar'), @('TabInicio', '15-arranque'), @('TabAjusteFino', '16-ajuste-fino'), @('TabMantenimiento', '17-mantenimiento'), @('TabMitos', '18-no-hacemos'))) {
+            & $shot '16-ajustes-pantalla-pequena' 960 620
+            foreach ($t in @(@('TabInicio', '17-arranque'), @('TabDebloat', '18-debloat'), @('TabInstalar', '19-instalar'), @('TabMantenimiento', '20-mantenimiento'), @('TabAjusteFino', '21-ajuste-fino'), @('TabMitos', '22-no-hacemos'))) {
                 $c.Tabs.SelectedItem = $c[$t[0]]
                 & $shot $t[1]
             }
+            # A question with more lines than fit, and the one before Win Juicer goes.
+            $many = @(Get-JuicerCatalog | Where-Object { [int]$_.Level -in 1, 2 } | Select-Object -First 45)
+            $preview = Format-JuicerPreviewLines $many -Max $many.Count
+            & $ask '23-aviso-lista-larga' "Se aplicarán $($many.Count) cambios:`n`n$($preview.Lines -join "`n")`n`n$($preview.Note)`n`n¿Seguir?" 'Question' 'Aplicar' 'Cancelar'
+            $plan = @{ Shield = $true; Entries = @(Read-JuicerJournalSafe); Tasks = @(@{ Id = 'Upkeep'; What = 'la tarea que optimiza los juegos nuevos al iniciar sesión' }); Copy = 'C:\Program Files\WinJuicer'; Downloads = 'C:\Program Files\WinJuicer-descarga'; Data = 'C:\ProgramData\WinJuicer'; Own = '' }
+            & $ask '24-aviso-quitar' (Format-JuicerUninstallConfirm $plan) 'Warning' 'Quitar Win Juicer' 'Cancelar'
             $script:Gui.Window.Close()
             'ok'
         } $Out

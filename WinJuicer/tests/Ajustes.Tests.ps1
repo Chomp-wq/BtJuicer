@@ -109,6 +109,12 @@ Describe 'Textos que no prometen de más' {
         $myth[0].Why | Should -BeLike '*chasquidos*'
     }
 
+    It 'apagar la hibernación: el archivo reducido es lo de un sobremesa, no lo de todos' {
+        $why = @(Get-JuicerMyths | Where-Object { $_.Title -like 'Apagar la hibernación*' })[0].Why
+        $why | Should -BeLike '*en un sobremesa*archivo reducido*'
+        $why | Should -Not -BeLike '*la deja en el modo reducido*'
+    }
+
     It 'las apps de fabricantes: dice lo que no evita' {
         $t = Find-JuicerTweak 'privacidad.consumidor'
         $t.Title | Should -Be 'Sin apps sugeridas ni fichas de dispositivos'

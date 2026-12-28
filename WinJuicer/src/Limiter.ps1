@@ -419,7 +419,8 @@ function Set-JuicerRtssLimit {
 # top of the monitor's variable refresh range: some run a refresh rate
 # the VRR does not reach (165 Hz with a 48-144 Hz range), and above that range
 # VRR switches off, so the cap goes under the range's top, not under the Hz.
-# Returns Fps, Why, VSync (whether to force it in the driver) and Warn.
+# Returns Fps, Why, VSync (whether to force it in the driver), Warn and Short: the why in one line,
+# of what this function worked out and nothing else.
 function Get-JuicerFpsCap {
     param([int]$Hz, [string]$Use = 'Fijo', [hashtable]$Measured, [int]$VrrMin = 0, [int[]]$Rates = @(), [double]$ExactHz = 0, [int]$VrrMax = 0)
     if ($Hz -le 0) { return $null }
@@ -433,6 +434,12 @@ function Get-JuicerFpsCap {
     }
     $exact = 0
     $lowered = $true
+    # The same in one line, for where the whole explanation does not fit.
+    $short = "A frecuencia fija, más FPS que los $Hz Hz de tu pantalla no se ven enteros."
+    if ($Use -eq 'VRR') { $short = "Un poco por debajo de los $vrrTop Hz, tu pantalla sigue al juego sin cortes ni esperas." }
+    if ($Use -eq 'EstroboSync') { $short = "Un poco por debajo de los $vrrTop Hz, el destello sigue a cada fotograma sin salirse del rango de tu pantalla." }
+    if ($Use -eq 'Estrobo') { $short = "Con estroboscopio, un fotograma nuevo en cada destello: los mismos que los $Hz Hz de tu pantalla." }
+    if ($vrrNote) { $short += " Aunque va a $Hz Hz, su VRR sólo llega a $VrrMax." }
     switch ($Use) {
         'VRR' {
             $fps = Get-JuicerVrrPacerCap $vrrTop
@@ -473,10 +480,11 @@ function Get-JuicerFpsCap {
         $floor = [Math]::Max(30, $(if ($Use -in 'VRR', 'EstroboSync' -and $VrrMin -gt 0) { $VrrMin + 3 } else { 0 }))
         if ($held -lt $fps -and $held -ge $floor) {
             $fps = $held
+            $short = "Este juego sostiene unos $held FPS casi todo el tiempo: constante se nota más fluido que una media más alta con tirones."
             $why = "Este juego sostiene unos $held FPS el 90 % del tiempo y sus frametimes oscilan: un objetivo de {0:N2} ms por fotograma deja un ritmo constante, que se nota más fluido que una media más alta con tirones, y con la gráfica por debajo del 100 % no se forma cola de fotogramas, así que la latencia baja en vez de subir." -f (1000 / $held)
         }
     }
-    @{ Fps = $fps; Exact = $exact; Why = $why; VSync = $vsync; Warn = $warn; Use = $Use }
+    @{ Fps = $fps; Exact = $exact; Why = $why; Short = $short; VSync = $vsync; Warn = $warn; Use = $Use }
 }
 
 # --- INI files (RTSS profiles) ---------------------------------------------

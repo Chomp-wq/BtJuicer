@@ -220,7 +220,8 @@
     otra acción que cambie algo, se niega antes de hacer nada (código de salida 2).
 
 .PARAMETER Si
-    No pregunta. Los ajustes Extremo siguen necesitando -AceptoRiesgos.
+    No pregunta, tampoco antes de activar WSL, Sandbox o Hyper-V. Los ajustes
+    Extremo siguen necesitando -AceptoRiesgos.
 
 .PARAMETER AceptoRiesgos
     Aplica los ajustes Extremo sin confirmarlos uno a uno.

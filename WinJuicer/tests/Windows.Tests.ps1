@@ -361,6 +361,8 @@ Import-Module '$psm' -Force
     # Advanced mode: one tweak's details, searching, a level, a whole category.
     Show-JuicerGuiTweakDetail 'ui.carpetas'
     `$detail = `$script:Gui.C.TweakDetail.Children.Count
+    # All of them, and not only what is left to apply, which depends on the machine.
+    `$script:Gui.C.TweakShow.SelectedIndex = 1
     `$script:Gui.C.TweakSearch.Text = 'carpetas'
     `$searched = @(`$script:Gui.Checks.Values | Where-Object { `$_.Visibility -eq 'Visible' }).Count
     `$script:Gui.C.TweakSearch.Text = ''

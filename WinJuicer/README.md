@@ -162,7 +162,7 @@ Primero te enseña qué se va y qué se queda, y pregunta. Si aceptas:
 2. **Quita lo suyo**: sus tareas de inicio de sesión, su copia en
    `Archivos de programa`, lo que descargó la orden de una línea y sus datos
    (ajustes de tus juegos, medidas, portadas, el diario y el registro). Las carpetas se
-   borran al cerrarse.
+   borran al cerrarse. Con **Conservar el diario y el registro** marcado, esos dos se quedan.
 
 Se queda:
 - Lo que instalaste con winget, lo que ya se limpió y los puntos de restauración.
@@ -172,7 +172,8 @@ Se queda:
 
 ## Volver a una versión anterior
 
-Si una versión nueva te da problemas, puedes abrir otra: se guardan las 10 últimas. En la
+Si una versión nueva te da problemas, puedes abrir otra: se guardan las 10 últimas,
+empezando por la del 28 de diciembre de 2026 (las de antes no se guardaban). En la
 [página de descargas](https://github.com/Chomp-wq/BtJuicer/releases/tag/winjuicer)
 busca la que quieras (el número empieza por el año, el mes y el día) y pega la
 orden con ese número en lugar de `<versión>`:
@@ -186,7 +187,8 @@ optimización automática de juegos o la protección contra contenido adulto, la
 que las mantiene no baja de versión, aunque abras una más antigua.
 
 Qué trae de nuevo cada versión está en [NOVEDADES.md](NOVEDADES.md) y dentro del
-programa, la primera vez que abres una versión y en el menú de texto (opción 18).
+programa: en una tarjeta la primera vez que abres una versión (si ya usabas Win Juicer) y
+en el menú de texto (opción 18).
 
 ---
 
@@ -275,7 +277,8 @@ ahora **pregunta antes**, enseña la orden y, si dices que sí, abre una PowerSh
 nueva que ejecuta exactamente esa orden publicada, la que comprueba el SHA256 (ver
 arriba), y cierra Win Juicer; no actualiza nunca en silencio, y sólo acepta una orden
 con la forma de la publicada. En el menú de texto es la opción **A**, con la misma
-pregunta. La primera vez que abres una versión, una tarjeta te cuenta sus novedades.
+pregunta. La primera vez que abres una versión, una tarjeta en **Empezar** te cuenta sus
+novedades; si acabas de conocer Win Juicer no sale, porque para ti todo es nuevo.
 
 ### La ventana sencilla
 
@@ -295,10 +298,15 @@ La ventana empieza **sencilla**, para que cualquiera pueda usarla: la pestaña
   tu ajuste fino, lo dice y pregunta si las quita también. Las apps quitadas se
   reinstalan desde Microsoft Store (con internet).
 
+Mientras optimiza, la tarjeta enseña cuánto falta. Al acabar, otra dice qué se ha hecho y
+qué ha fallado, y si algo no se completa hasta reiniciar o volver a entrar, abajo sale
+**Reiniciar…** o **Cerrar sesión…**, que pregunta antes.
+
 Con eso, más **Equipo**, **Juegos** y **Deshacer**, no hace falta nada más.
 
-Debajo, **Protección contra contenido adulto**: opcional y para siempre (ver
-más abajo).
+Al lado de las tarjetas (debajo, si la ventana es estrecha) están «[Listo para
+jugar](#listo-para-jugar)» y **Protección contra contenido adulto**, opcional y para
+siempre (ver más abajo).
 
 ### El modo avanzado
 
@@ -310,19 +318,21 @@ optimizaciones. Se recuerda para la próxima vez.
 - **Buscar** por nombre, por lo que hace o por su identificador; filtrar por
   **nivel** y por **estado** (sin aplicar, aplicados, recomendados para tu
   equipo, sólo los seleccionados). Los filtros cambian lo que ves, no lo que has
-  elegido: «Aplicar» aplica todo lo seleccionado, se vea o no.
+  elegido: «Aplicar» aplica todo lo seleccionado, se vea o no. Al abrirse enseña lo
+  que queda **sin aplicar**, con lo recomendado primero.
 - **todos / ninguno** en cada categoría, y la cuenta de seleccionados en el
   botón de aplicar. Aplicar, simular y deshacer van debajo de la lista,
   siempre a la vista.
-- **Detalles**, a la derecha, del ajuste que tengas bajo el ratón: qué hace,
-  qué ganas, qué cuesta, su estado, si conviene a tu equipo y por qué, y **qué
+- **Detalles**, a la derecha, del ajuste que tengas bajo el ratón; si pulsas uno, se
+  quedan en ése. Qué hace, qué ganas, qué cuesta, su estado, si conviene a tu equipo y por qué, y **qué
   cambia exactamente**: cada valor del registro, servicio o tarea, tal como lo
   escribirá. Y su identificador, para `-Aplicar` y `-Deshacer`.
 - **Simular** dice qué cambiaría todo lo seleccionado, sin cambiar nada.
 - En **Perfiles**, a la derecha: **Guardar selección…** guarda lo que has
   marcado como perfil propio; **Cargar selección…** lo vuelve a marcar (aquí o
   en otro PC) sin aplicar nada, para revisarlo antes. **Importar…** te enseña
-  lo que va a aplicar y lo aplica si dices que sí. Pregunta una a una lo mismo
+  lo que va a aplicar (de las preferencias, las que cambiarían algo) y lo aplica si dices
+  que sí. Pregunta una a una lo mismo
   que al aplicar o quitar a mano: cada ajuste Extremo y cada app «con cuidado»
   se confirman por separado, y las apps que tu equipo usa (Xbox con Game Pass,
   la Game Bar en un Ryzen X3D de dos CCD…) se saltan y lo dice.
@@ -336,9 +346,9 @@ Las cuatro primeras están siempre; el resto aparece con el **modo avanzado**.
 | **Empezar** | Los cuatro botones de arriba, con el estado de cada cosa; «Listo para jugar», las novedades cuando estrenas versión y, sólo si Windows ha deshecho algo tuyo, «Qué ha cambiado». |
 | **Equipo** | El hardware detectado y el diagnóstico completo, BIOS y overclock incluidos. «Aplicar lo recomendado para este equipo», «Guardar informe» (un .txt en el escritorio, para guardarlo o pedir ayuda en un foro; sin tu nombre de usuario ni el del PC), «Medir antes y después» y «Probar mi conexión». |
 | **Juegos** | La galería de tus juegos, con sus portadas, que encuentra solo. «Optimizar todos» en un clic, o pulsa un juego para su página: frame pacer (fluidez o latencia, ritmo automático o el tuyo, calibrar), gráfica potente, prioridad por encima de lo normal, modo prudente, medir FPS y frametimes, cómo ha ido el juego con el tiempo, y qué poner dentro del juego. En «Mi pantalla y el frame pacer…», cómo usas el monitor y si es OLED, el motor y, con todas las opciones, medir cualquier juego y las exclusiones de Defender. |
-| **Deshacer** | Todo lo que ha cambiado Win Juicer, para devolverlo a como estaba, y «Quitar Win Juicer de este PC». |
+| **Deshacer** | Todo lo que ha cambiado Win Juicer, para devolverlo a como estaba: agrupado por cuándo se hizo, lo último arriba, con «todos» en cada grupo y una pregunta antes de deshacer. Una app que la Tienda ya no tiene se puede quitar de la lista. Abajo del todo, «Quitar Win Juicer de este PC». |
 | **Ajustes** | Todos los ajustes en una lista, para elegirlos uno a uno (arriba). Selección rápida: *Para este equipo* · *Seguro* · *Rendimiento* · *Extremo*. A la derecha, los detalles del ajuste; las preferencias (tema oscuro, extensiones…), el plan de máximo rendimiento y el DNS; y los perfiles: guardar y cargar tu selección, y *Exportar lo aplicado…* e *Importar…* para llevar tu configuración a otro PC. |
-| **Arranque** | Lo que arranca solo con Windows, con el mismo interruptor del Administrador de tareas, y qué es cada cosa: prescindible, opcional o necesaria. Botón para desactivar de golpe los prescindibles. Junto a cada uno, los segundos que Windows midió que retrasó el arranque (abajo). |
+| **Arranque** | Lo que arranca solo con Windows, con el mismo interruptor del Administrador de tareas, y qué es cada cosa: prescindible, opcional o necesaria. Botón para desactivar de golpe los prescindibles. Junto a cada uno, los segundos que Windows midió que retrasó el arranque (abajo). Las apps de la Tienda se cambian en Configuración, y un botón te lleva allí. |
 | **Debloat** | Las apps que vienen con Windows y siguen instaladas, una a una, con lo que es cada una. |
 | **Instalar** | Programas habituales con winget: lanzadores de juegos, navegadores, herramientas de hardware. |
 | **Mantenimiento** | Limpieza, TRIM, DISM y SFC, restablecer la red y Windows Update, un punto de restauración, componentes de Windows y el registro de lo que ha hecho Win Juicer. |
@@ -616,9 +626,9 @@ Windows guarda las pruebas, y Win Juicer las lee:
 
 **Guardar informe** lo deja en el escritorio como
 `WinJuicer-diagnostico-<fecha>.txt`, con la versión de Win Juicer y sin tu nombre de
-usuario ni el del PC. Win Juicer recuerda además qué salió en las últimas revisiones
-(las 20 últimas, en `revisiones.json`) para decirte, al terminar, cuántas cosas quedan
-por arreglar respecto a la vez anterior.
+usuario ni el del PC; aun así, revísalo antes de publicarlo. Win Juicer recuerda además
+qué salió en las últimas revisiones que has pedido (las 20 últimas, en `revisiones.json`)
+para decirte, al terminar, cuántas cosas quedan por arreglar respecto a la vez anterior.
 
 ## Los tres perfiles
 
@@ -843,7 +853,7 @@ Xbox…), con un buscador. Cada juego lleva su portada:
   una semana; si no hay conexión, o Epic todavía no tiene su catálogo o no lista
   el juego, no se apunta nada y se reintenta. Sin internet, la galería no espera por
   cada portada: las busca cuando vuelve la conexión.
-- Si no hay portada, el icono del propio `.exe` sobre un color.
+- Si no hay portada, el icono del propio `.exe` sobre un color, o la inicial del juego.
 
 Todo queda en `ProgramData\WinJuicer\portadas`. Los juegos ya optimizados
 llevan su ritmo en la esquina, y los nuevos, «NUEVO».
@@ -859,9 +869,9 @@ si tienes dos. Se aplica solo cada vez que abras el juego.
   competitivos, y lo dice en los que lo son: CS2, VALORANT, Fortnite, Apex…).
   **Ritmo**: *automático* (el recomendado o el calibrado para tu PC) o *elegido
   por ti*, que se respeta aunque cambies de monitor o de modo. **Calibrar**,
-  con los pasos explicados antes de empezar y la duración a elegir (60, 90 o
-  120 segundos): propone un ritmo (de tal a cual y por qué) y hasta que aceptas
-  no cambia nada; después, **Verificar (45 s)**. Sin NVIDIA ni RivaTuner, un botón
+  con los pasos explicados antes de empezar: propone un ritmo (de tal a cual y por
+  qué) y hasta que aceptas no cambia nada, salvo en un juego sin frame pacer: a ése se
+  lo pone antes de medir, y la pregunta lo dice. Después, **Verificar (45 s)**. Sin NVIDIA ni RivaTuner, un botón
   para instalar RivaTuner. **Modo prudente**: sólo el límite de FPS, sin tocar
   la sincronización vertical ni la cola de fotogramas, para un juego que se
   porta mal con lo demás.
@@ -878,15 +888,19 @@ si tienes dos. Se aplica solo cada vez que abras el juego.
   NVIDIA ya lo fija, el modo prudente, lo que espera a que cierres el juego y
   cómo se deshace. En la ventana, en el mensaje y en la página; en la consola,
   tras `-LimitarFps` y en la información del juego.
-- **Primera visita**: una explicación corta y descartable (qué es VRR, qué hace
-  el frame pacer, por qué 171 y no 180 a 180 Hz); se recuerda en `interfaz.json`.
+- **Primera visita**: una explicación corta y descartable (qué es VRR y qué hace
+  el frame pacer); se recuerda en `interfaz.json`.
 - **Más rendimiento**: la gráfica potente (con dos gráficas) y prioridad por
   encima de lo normal (no «alta»: con prioridad alta, un juego que ocupa un
   núcleo entero deja sin turno al sonido, al ratón y a sus propios hilos, y el
   equipo se puede congelar).
-- **Medir**: tu última medida con su gráfica de frametimes, y un botón para
-  medir este juego en concreto. Con varias medidas, otra gráfica enseña cómo ha ido el
-  juego con el tiempo y dónde cambió el driver de la gráfica. Sólo dice que los FPS han
+- **Medir y calibrar**: tu última medida con su gráfica de frametimes, y los botones
+  para medir este juego en concreto y calibrarlo, con la misma duración a elegir (60, 90
+  o 120 segundos).
+- **Cómo ha ido este juego**: con dos medidas o más, una gráfica de los FPS de media y
+  del 1 % bajo, con una marca donde cambió el driver de la gráfica y, huecas, las medidas
+  que no se pueden comparar (otro ritmo, otra pantalla, con batería…). Debajo, lo mismo
+  por escrito. Sólo dice que los FPS han
   cambiado desde un driver con tres medidas comparables o más a cada lado y si no se
   pisan; y dice «desde», no «por»: también puede haber cambiado el propio juego.
 - **Calibración**: cuántos días hace y a cuántos FPS («calibrado hace 12 días a
@@ -1075,9 +1089,9 @@ con Win Juicer cerrado:
   Sync) o Frecuencia fija. «Recalcular los ritmos» los vuelve a poner con el
   modo nuevo. Si tu monitor es OLED y su nombre no lo delata (se reconocen
   muchas familias: PG32UCDM, AW3225QF, 27GR95QE, G80SD, MAG 271QPX…), dilo en
-  el control que hay junto a «Cómo usas tu monitor», con `-PantallaOled Si|No|Auto` o en
-  el menú del frame pacer de la consola («Tu monitor es OLED»): se guarda en
-  `monitores.json` y manda sobre el nombre.
+  «Tu monitor es OLED», debajo de «Cómo usas tu monitor», con `-PantallaOled Si|No|Auto` o en
+  el menú del frame pacer de la consola: se guarda en `monitores.json` y manda sobre
+  el nombre. Cambia los consejos sobre el monitor, no el ritmo.
 - **Cuánto**, como objetivo de frametime:
   - con frecuencia variable (con o sin estroboscopio), **Hz − Hz²/3600**, la
     cifra que usa NVIDIA Reflex (138 a 144 Hz, 157 a 165 Hz, 171 a 180 Hz, 224
@@ -1448,7 +1462,10 @@ pida la clave de recuperación.
 ### Preferencias y componentes (a la carta)
 
 Interruptores en los dos sentidos: marcados, encendidos; desmarcados, lo
-contrario, aunque ya estuviera así antes de Win Juicer.
+contrario, aunque ya estuviera así antes de Win Juicer. Actúan al momento. Lo que no se
+ve hasta reiniciar el Explorador se reinicia de una vez, con un botón que sale abajo.
+WSL, Sandbox y Hyper-V dicen lo que cuestan y preguntan antes de activarse, también en el
+menú de texto, con `-Aplicar` y al importar una configuración (con `-Si`, no).
 
 - **Preferencias:** tema oscuro, mostrar extensiones de archivo, mostrar
   archivos ocultos, Bloq Num al iniciar, «Finalizar tarea» en la barra de tareas,
@@ -1617,7 +1634,9 @@ d3dx9_43.dll» o «falta MSVCR100.dll». No da rendimiento y nunca se sugiere so
 
 Una tarjeta en **Empezar** (y `-Estado`, o la opción 16 de la consola) que dice
 de un vistazo, con ✓ o ⚠ y el motivo, si lo que importa para un juego está bien.
-No cambia nada:
+No cambia nada por su cuenta. En la ventana, lo que un ajuste arregla lleva un botón
+que lo aplica (pregunta antes, y se deshace como todo), y la frecuencia del monitor, uno
+que abre Configuración:
 
 - **Modo juego** (en Windows 11 está activado mientras nadie lo apague).
 - **Programación de GPU acelerada por hardware (HAGS)**: configurada y activa.
@@ -1932,9 +1951,11 @@ la otra. Todo está en `%ProgramData%\WinJuicer`:
 | `revisiones.json` | Qué salió en los últimos diagnósticos. |
 | `ajuste-fino.json` | Lo que apuntaste en Ajuste fino. |
 | `mantener.json` | Qué juegos ha visto ya la optimización automática. |
-| `interfaz.json` | Cómo dejaste la ventana. |
+| `interfaz.json` | Cómo dejaste la ventana y qué novedades has visto. |
 | `portadas` y `respaldo-nvidia` | Las portadas de tus juegos y la copia de los perfiles de NVIDIA. |
 | `red-antes-<fecha>.txt` | Cómo estaba la red antes de restablecerla. |
+| `herramientas` | PresentMon, el programa de Intel con el que se miden los FPS. |
+| `componentes-pendientes.json` | Qué componentes de Windows esperan a que reinicies. |
 
 ## Un detalle si tu cuenta no es de administrador
 

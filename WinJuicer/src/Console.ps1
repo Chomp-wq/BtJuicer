@@ -167,6 +167,18 @@ function Confirm-JuicerRisk {
     $a -ceq 'SI' -or $a -ceq 'SÍ'
 }
 
+# Something with Ask in the catalog costs more than its name says (WSL and Hyper-V turn the hypervisor
+# on, which games pay for): before turning it on, that is said. With nobody there (-Si), having named
+# it was the yes.
+function Confirm-JuicerCost {
+    param([hashtable]$Tweak)
+    if (-not $script:Interactive) { return $true }
+    Write-Host ''
+    Write-Host "  $($Tweak.Title)" -ForegroundColor White
+    Write-JuicerWrapped $Tweak.Cost 4 'Yellow'
+    Confirm-JuicerAction '¿Lo activo?'
+}
+
 function Wait-JuicerKey {
     if (-not $script:Screen) { return }
     Write-Host ''
@@ -386,6 +398,10 @@ function Invoke-JuicerTweakSet {
                 $results += New-JuicerResult $t 'NoAplica' 'Saltado: los ajustes Extremo se confirman uno a uno (o con -AceptoRiesgos).'
                 continue
             }
+        }
+        if ($t.Ask -and -not $Simulate -and -not (Confirm-JuicerCost $t)) {
+            $results += New-JuicerResult $t 'NoAplica' 'Saltado: has elegido no activarlo.'
+            continue
         }
         $toApply += $t
     }
@@ -615,6 +631,10 @@ function Invoke-JuicerChangeSet {
     $results = @()
     if ($todo.Count -gt 0) { $results += @(Invoke-JuicerTweakSet $todo -Simulate:$Simulate -AcceptRisk:$AcceptRisk -NoRestorePoint:$NoRestorePoint) }
     foreach ($g in $toggles) {
+        if ($g.On -and $g.Tweak.Ask -and -not $Simulate -and -not (Confirm-JuicerCost $g.Tweak)) {
+            $results += New-JuicerResult $g.Tweak 'NoAplica' 'Saltado: has elegido no activarlo.'
+            continue
+        }
         if ($Simulate) { $results += Invoke-JuicerTweak $g.Target -Simulate } else { $results += @(Set-JuicerToggle $g.Tweak $g.On) }
     }
     @{ Go = $true; Results = $results }
@@ -745,6 +765,7 @@ function Show-JuicerTweakScreen {
         $c2 = Read-JuicerChoice (($opts + 'Intro volver') -join ' · ')
         if ($c2 -match '^[aA]$' -and $s.State -in 'Pendiente', 'Parcial') {
             if ($t.Level -ge 3 -and -not (Confirm-JuicerRisk $t)) { continue }
+            if ($t.Ask -and -not (Confirm-JuicerCost $t)) { continue }
             $r = if ($t.Off) { @(Set-JuicerToggle $t $true) } else { @(Invoke-JuicerTweak $t) }
             Show-JuicerResults $r
             Wait-JuicerKey
@@ -1270,7 +1291,9 @@ function Show-JuicerFrameMeasure {
     Write-Host ''
     $s = Read-JuicerChoice 'Segundos de medida (Intro = 60)'
     $secs = 60
-    if ($s -match '^\d+$' -and [int]$s -ge 10 -and [int]$s -le 600) { $secs = [int]$s }
+    # Four digits at most: a longer one is no number of seconds, and [int] would end the menu with an error.
+    if ($s -match '^\d{1,4}$' -and [int]$s -ge 10 -and [int]$s -le 600) { $secs = [int]$s }
+    elseif ($s) { Write-JuicerWrapped "Tiene que ser un número de 10 a 600: se medirán $secs segundos." 2 'Yellow' }
     try {
         $f = @(Invoke-JuicerFrameCapture -Seconds $secs -Delay 10 -OnStatus ${function:Write-JuicerStatusLine})
         Write-Host ''

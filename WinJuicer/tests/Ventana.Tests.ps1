@@ -44,9 +44,13 @@ BeforeAll {
         $timer | Add-Member ScriptMethod Start { $null }
         $timer | Add-Member ScriptMethod Stop { $null }
         $gui = @{
-            C = @{ Status = @{ Text = 'Listo.'; ToolTip = $null }; Busy = @{ Visibility = 'Collapsed' }; CancelTask = @{ Visibility = 'Collapsed' }; CompPanel = @{ IsEnabled = $true }; StartupPanel = @{ IsEnabled = $true } }
+            C = @{
+                Status = @{ Text = 'Listo.'; ToolTip = $null }; Busy = @{ Visibility = 'Collapsed'; IsIndeterminate = $true; Maximum = 100; Value = 0 }; CancelTask = @{ Visibility = 'Collapsed' }
+                CompPanel = @{ IsEnabled = $true }; StartupPanel = @{ IsEnabled = $true }
+                HomeRun = @{ Visibility = 'Collapsed' }; HomeRunText = @{ Text = '' }; HomeRunBar = @{ IsIndeterminate = $true; Maximum = 100; Value = 0 }; HomeOptimizeNote = @{ Visibility = 'Visible' }
+            }
             Queue = (New-Object System.Collections.ArrayList); Task = $null; Timer = $timer; Off = @{}; Busy = $false
-            Sync = [hashtable]::Synchronized(@{ Status = ''; Mutating = $false; Closing = $false; Cancel = $false; Wrote = $false; Loaded = $null; Ended = $null; CopyDone = $false; ShieldDone = $false })
+            Sync = [hashtable]::Synchronized(@{ Status = ''; Mutating = $false; Closing = $false; Cancel = $false; Wrote = $false; Loaded = $null; Ended = $null; Step = 0; Steps = 0; CopyDone = $false; ShieldDone = $false })
             Closing = $false; UpdateOnClose = $null; Opened = $false; Spare = $null; NoSpare = $true; Used = (New-Object System.Collections.ArrayList); Pending = @()
             Games = @(); Covers = @{}; CoverTried = @{}; CoversOfflineUntil = $null; Tiles = @{}
         }
@@ -85,6 +89,19 @@ BeforeAll {
                 param([string]$Name)
                 $handler = $script:Gui.Handlers[$Name]
                 & $handler
+            }
+            # Its layout at that size, and where something ended up in it.
+            function Set-GuiSize {
+                param([double]$W, [double]$H)
+                $root = $script:Gui.Window.Content
+                $root.Measure((New-Object System.Windows.Size $W, $H))
+                $root.Arrange((New-Object System.Windows.Rect 0, 0, $W, $H))
+                $root.UpdateLayout()
+            }
+            function Get-GuiBox {
+                param($Element, $Root = $script:Gui.Window.Content)
+                $at = $Element.TransformToAncestor($Root).Transform((New-Object System.Windows.Point 0, 0))
+                @{ Left = $at.X; Top = $at.Y; Right = $at.X + $Element.ActualWidth; Bottom = $at.Y + $Element.ActualHeight }
             }
             $null = Show-JuicerGui -NoShow
             $c = $script:Gui.C
@@ -284,6 +301,9 @@ Describe 'Ventana: qué cambia algo y qué se puede cancelar' {
         @{ Case = 'midiendo'; Work = 'GameCalibrate'; Arguments = @{ Game = @{} }; Changes = $false }
         @{ Case = 'verificando'; Work = 'GameVerify'; Arguments = @{ Game = @{} }; Changes = $true }
         @{ Case = 'activando'; Work = 'Shield'; Arguments = @{ Level = 2 }; Changes = $true }
+        @{ Case = 'quitando Win Juicer'; Work = 'Uninstall'; Arguments = @{ Keep = $true }; Changes = $true }
+        @{ Case = 'mirando qué se quitaría'; Work = 'UninstallPlan'; Arguments = @{}; Changes = $false }
+        @{ Case = 'probando la conexión'; Work = 'Connection'; Arguments = @{}; Changes = $false }
         @{ Case = 'optimizando'; Work = 'GameSetup'; Arguments = @{ What = 'Recomendado' }; Changes = $true }
         @{ Case = 'sólo buscando'; Work = 'GameSetup'; Arguments = @{ What = 'Refresh' }; Changes = $false }
         @{ Case = 'por si acaso'; Work = 'NoEstaEnLaLista'; Arguments = @{}; Changes = $true }
@@ -298,7 +318,7 @@ Describe 'Ventana: qué cambia algo y qué se puede cancelar' {
             $x.Writes[$w] | Should -Be $false -Because $w
             $x.Work[$w].ToString() | Should -Not -Match 'Shield' -Because $w
         }
-        foreach ($w in 'Run', 'Restore', 'Shield', 'ShieldCheck', 'Extras', 'CopyUpdate', 'GameSetup', 'TasksOff', 'Limiter') { $x.Cancel | Should -Not -Contain $w }
+        foreach ($w in 'Run', 'Restore', 'Shield', 'ShieldCheck', 'Extras', 'CopyUpdate', 'GameSetup', 'TasksOff', 'Limiter', 'Uninstall') { $x.Cancel | Should -Not -Contain $w }
         @($x.Measure | Where-Object { $x.Cancel -notcontains $_ }) | Should -BeNullOrEmpty
     }
 
@@ -523,6 +543,17 @@ Describe 'Ventana: lo que se lee otra vez y lo que se conserva' {
         $merged.States['pref.extensiones'].State | Should -Be 'Aplicado'
         $merged.Changes['pref.extensiones'] | Should -Be @('lo que cambia') -Because 'los detalles no se han vuelto a calcular'
         $merged.ContainsKey('Partial') | Should -BeFalse
+    }
+
+    It 'al aplicar va diciendo por cuál va y cuántos son' {
+        $script:Seen = @()
+        Mock -ModuleName WinJuicer Get-JuicerGuiSnapshot { @{ States = @{}; Dns = @(); Changes = @{}; Drift = @() } }
+        Mock -ModuleName WinJuicer Invoke-JuicerTweak {
+            $script:Seen += "$($script:Sync.Step) de $($script:Sync.Steps)"
+            @{ Id = $Tweak.Id; Title = $Tweak.Title; Outcome = 'Aplicado'; Message = ''; Reboot = 'No'; Changes = @() }
+        }
+        $null = & $Wj { param($Sync, $A) & $script:GuiWork.Run } $Sync @{ Ids = @('ui.carpetas', 'juegos.modo') }
+        $Seen | Should -Be @('1 de 2', '2 de 2')
     }
 
     It 'los ajustes del plan de energía se leen juntos' {
@@ -842,6 +873,611 @@ Describe 'Cancelar cierra también el programa que se esperaba' -Skip:(-not $OnW
     }
 }
 
+Describe 'Ventana: los avisos propios' {
+    It 'cada parte en su sitio: <Name>' -ForEach @(
+        @{ Name = 'una lista'; Text = "Se aplicarán 2 cambios:`n`n· Uno`n· Dos`n`n¿Seguir?"; List = @(); Title = 'Se aplicarán 2 cambios'; Body = "· Uno`n· Dos"; Ask = '' }
+        @{ Name = 'la lista, aparte'; Text = 'Se instalarán 2 programas:'; List = @('Discord', 'Steam'); Title = 'Se instalarán 2 programas'; Body = "· Discord`n· Steam"; Ask = '' }
+        @{ Name = 'empieza preguntando'; Text = "¿Cerrar sesión ahora? Guarda antes lo que tengas abierto.`n`nAl volver se completan:"; List = @('Uno'); Title = '¿Cerrar sesión ahora?'; Body = "Guarda antes lo que tengas abierto.`n`nAl volver se completan:`n`n· Uno"; Ask = '' }
+        @{ Name = 'algo Extremo'; Text = "EXTREMO: Sin mitigaciones`n`nGanas: algo`n`nPierdes: seguridad`n`n¿Aplicarlo?"; List = @(); Title = 'EXTREMO: Sin mitigaciones'; Body = "Ganas: algo`n`nPierdes: seguridad"; Ask = '¿Aplicarlo?' }
+        @{ Name = 'un párrafo largo'; Text = ('Detiene Windows Update y lo vuelve a arrancar. ' * 3) + '¿Seguir?'; List = @(); Title = ''; Body = ('Detiene Windows Update y lo vuelve a arrancar. ' * 3).Trim(); Ask = '' }
+        @{ Name = 'sólo la pregunta'; Text = '¿Quitar a Portal 2 lo que le puso Win Juicer?'; List = @(); Title = '¿Quitar a Portal 2 lo que le puso Win Juicer?'; Body = ''; Ask = '' }
+        @{ Name = 'un aviso corto'; Text = 'No hay ninguna carpeta seleccionada.'; List = @(); Title = 'No hay ninguna carpeta seleccionada.'; Body = ''; Ask = '' }
+        @{ Name = 'saltos de línea de Windows'; Text = "Título`r`n`r`nTexto."; List = @(); Title = 'Título'; Body = 'Texto.'; Ask = '' }
+    ) {
+        $parts = Get-JuicerDialogParts $Text $List
+        $parts.Title | Should -Be $Title
+        $parts.Body | Should -Be $Body
+        $parts.Ask | Should -Be $Ask
+        foreach ($item in $List) { $parts.Text | Should -BeLike "*· $item*" -Because 'quien no ve el aviso lo lee entero' }
+    }
+
+    It 'si hay que usar el de Windows, una lista larga se corta antes de salirse de la pantalla' {
+        $long = (1..60 | ForEach-Object { "· Ajuste $_" }) -join "`n"
+        $lines = @((Limit-JuicerDialogText $long) -split "`n")
+        $lines.Count | Should -Be 28
+        $lines[-1] | Should -Be '… y 33 líneas más'
+        Limit-JuicerDialogText "Uno`nDos" | Should -Be "Uno`nDos"
+    }
+
+    It 'cada pregunta dice en su botón lo que hace, y ninguna habla de pulsar «Sí»' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Root 'src/Gui.ps1'), [ref]$null, [ref]$null)
+        $calls = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Confirm-JuicerGui' }, $true))
+        $calls.Count | Should -BeGreaterThan 25
+        $mute = @($calls | Where-Object {
+                $named = @($_.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'YesText' })
+                $named.Count -eq 0
+            } | ForEach-Object { "línea $($_.Extent.StartLineNumber)" })
+        $mute | Should -BeNullOrEmpty
+        [regex]::Matches($ast.Extent.Text, '[Pp]ulsa «?(Sí|No)\b|\bSí = ').Count | Should -Be 0
+    }
+}
+
+Describe 'Ventana: lo que queda para cuando se reinicie' {
+    BeforeAll {
+        function New-Result {
+            param([string]$Id, [string]$Outcome = 'Aplicado', [string]$Reboot = 'Reinicio', [string]$Message = '')
+            @{ Id = $Id; Title = "Título de $Id"; Outcome = $Outcome; Message = $Message; Reboot = $Reboot; Changes = @() }
+        }
+    }
+    AfterEach { & $Wj { $script:Gui = $null } }
+
+    It 'cuenta lo que espera, y lo deja de contar al deshacerlo: <Name>' -ForEach @(
+        @{ Name = 'aplicar'; Runs = @(, @(@{ Id = 'a' })); Left = @('a') }
+        @{ Name = 'aplicar y deshacer'; Runs = @(@(@{ Id = 'a' }), @(@{ Id = 'a'; Outcome = 'Deshecho' })); Left = @() }
+        @{ Name = 'aplicar dos veces'; Runs = @(@(@{ Id = 'a' }), @(@{ Id = 'a' })); Left = @('a') }
+        @{ Name = 'deshacer lo que ya estaba en vigor'; Runs = @(, @(@{ Id = 'a'; Outcome = 'Deshecho' })); Left = @('a') }
+        @{ Name = 'deshacerlo y ponerlo otra vez'; Runs = @(@(@{ Id = 'a'; Outcome = 'Deshecho' }), @(@{ Id = 'a' })); Left = @() }
+        @{ Name = 'una preferencia, de un lado al otro'; Runs = @(@(@{ Id = 'a!' }), @(@{ Id = 'a!'; Outcome = 'Deshecho' }, @{ Id = 'a' })); Left = @() }
+        @{ Name = 'lo que no pide reiniciar'; Runs = @(, @(@{ Id = 'a'; Reboot = 'No' }, @{ Id = 'b'; Reboot = 'Explorador' }, @{ Id = 'c'; Outcome = 'Error' }, @{ Id = 'd'; Outcome = 'YaEstaba' })); Left = @() }
+        @{ Name = 'los programas de inicio'; Runs = @(, @(@{ Id = 'inicio-uno'; Reboot = 'Sesion' })); Left = @() }
+    ) {
+        $waiting = @{}
+        foreach ($run in $Runs) {
+            $results = @($run | ForEach-Object { $with = $_; New-Result @with })
+            Update-JuicerGuiReboot $waiting $results
+        }
+        (@($waiting.Keys | Sort-Object) -join ',') | Should -Be ($Left -join ',')
+    }
+
+    It 'dice qué hace falta y cuántos cambios son' {
+        $one = @{ Kind = 'Reinicio'; Id = 'a'; Undone = $false; Title = 'A' }
+        $session = @{ Kind = 'Sesion'; Id = 'b'; Undone = $false; Title = 'B' }
+        $need = Get-JuicerGuiRebootNeed @{ a = $one }
+        $need.Note | Should -Be 'Reinicia para completar 1 cambio'
+        $need.Button | Should -Be 'Reiniciar…'
+        $need = Get-JuicerGuiRebootNeed @{ b = $session; c = $session }
+        $need.Note | Should -Be 'Cierra sesión y vuelve a entrar para completar 2 cambios'
+        $need.Button | Should -Be 'Cerrar sesión…'
+        (Get-JuicerGuiRebootNeed @{ a = $one; b = $session }).Kind | Should -Be 'Reinicio' -Because 'al reiniciar también se vuelve a entrar'
+        (Get-JuicerGuiRebootNeed @{}).Kind | Should -Be ''
+    }
+
+    It '«Reiniciar…» pregunta, y no reinicia con un cambio en marcha, aunque empiece mientras pregunta' {
+        $script:Fake = Set-FakeGui @{ RebootIds = @{ 'juegos.hags' = @{ Kind = 'Reinicio'; Id = 'juegos.hags'; Undone = $false; Title = 'Programación de la GPU' } } }
+        $script:Reply = $false
+        $script:Meanwhile = $null
+        Mock -ModuleName WinJuicer Restart-JuicerWindows { '' }
+        Mock -ModuleName WinJuicer Show-JuicerGuiMessage { 'OK' }
+        Mock -ModuleName WinJuicer Confirm-JuicerGui { $script:Fake.Task = $script:Meanwhile; $script:Reply }
+        Invoke-JuicerGuiRestart
+        Should -Invoke -ModuleName WinJuicer Confirm-JuicerGui -Times 1 -Exactly -ParameterFilter { $Kind -eq 'Warning' -and $YesText -eq 'Reiniciar ahora' -and $List -contains 'Programación de la GPU' }
+        Should -Invoke -ModuleName WinJuicer Restart-JuicerWindows -Times 0 -Exactly
+        $script:Reply = $true
+        $script:Meanwhile = New-Running 'Run' @{ Ids = @('a') }
+        Invoke-JuicerGuiRestart
+        Should -Invoke -ModuleName WinJuicer Show-JuicerGuiMessage -Times 1 -Exactly -ParameterFilter { $Text -like '*está trabajando*' }
+        # Still running: it does not even ask.
+        Invoke-JuicerGuiRestart
+        Should -Invoke -ModuleName WinJuicer Confirm-JuicerGui -Times 2 -Exactly
+        Should -Invoke -ModuleName WinJuicer Restart-JuicerWindows -Times 0 -Exactly
+        $Fake.Task = $null
+        $script:Meanwhile = $null
+        Invoke-JuicerGuiRestart
+        Should -Invoke -ModuleName WinJuicer Restart-JuicerWindows -Times 1 -Exactly -ParameterFilter { -not $SignOut }
+    }
+
+    It 'reinicia o cierra la sesión sin forzar a ningún programa, y dice si Windows no quiso' {
+        $script:Said = 0
+        Mock -ModuleName WinJuicer Invoke-JuicerNative { @{ Code = $script:Said; Output = 'Acceso denegado.' } }
+        Restart-JuicerWindows | Should -Be ''
+        Restart-JuicerWindows -SignOut | Should -Be ''
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerNative -Times 1 -Exactly -ParameterFilter { $File -eq 'shutdown.exe' -and ($Arguments -join ' ') -eq '/r /t 0' }
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerNative -Times 1 -Exactly -ParameterFilter { $File -eq 'shutdown.exe' -and ($Arguments -join ' ') -eq '/l' }
+        $script:Said = 5
+        Restart-JuicerWindows | Should -Be 'Acceso denegado. (código 5)'
+    }
+
+    It 'lo que se ha hecho, en pocas palabras' {
+        $results = @((New-Result 'a'), (New-Result 'b' -Message 'Algo que saber.'), (New-Result 'c' 'Error' -Message 'No se pudo escribir.'), (New-Result 'd' 'YaEstaba'), (New-Result 'e' 'NoAplica'))
+        $sum = Get-JuicerGuiRunSummary $results @{ Ok = $true; Message = 'Punto de restauración creado.' } $false
+        $sum.Title | Should -Be 'Hecho: 2 cambios aplicados, y 1 ha fallado'
+        $sum.Text | Should -Be '1 ya estaba así, 1 no aplica en este equipo. «Ver todo» dice algo más de uno de ellos. Punto de restauración creado.'
+        $sum.Errors | Should -Be @('Título de c: No se pudo escribir.')
+        (Get-JuicerGuiRunSummary @((New-Result 'a' 'Deshecho')) $null $true).Title | Should -Be 'Hecho: 1 cambio deshecho'
+        (Get-JuicerGuiRunSummary @((New-Result 'a' 'Error')) $null $false).Title | Should -Be 'No se ha podido hacer'
+        (Get-JuicerGuiRunSummary @((New-Result 'a' 'YaEstaba')) $null $false).Title | Should -Be 'No había nada que cambiar'
+        # Nothing was done for real.
+        Get-JuicerGuiRunSummary @((New-Result 'a' 'Simulado')) $null $false | Should -BeNullOrEmpty
+        Get-JuicerGuiRunSummary @() $null $false | Should -BeNullOrEmpty
+        # The whole list: what went wrong first, whatever its place.
+        $all = Format-JuicerGuiResults $results $null $false
+        $all.IndexOf('Título de c', [StringComparison]::Ordinal) | Should -BeLessThan $all.IndexOf('Título de a', [StringComparison]::Ordinal)
+        Format-JuicerGuiResults @((New-Result 'a' 'Simulado')) $null $false | Should -BeLike 'Simulación: no se ha cambiado nada*'
+    }
+
+    It 'la barra enseña cuánto falta, y «Optimizar ahora» lo dice en su tarjeta' {
+        $gui = Set-FakeGui @{ Task = (New-Running 'Run' @{ Ids = @('a') }) }
+        $gui.Sync.Step = 3; $gui.Sync.Steps = 14; $gui.Sync.Status = '(3/14) Modo juego'
+        Show-JuicerGuiProgress
+        $gui.C.Busy.IsIndeterminate | Should -BeFalse
+        # One more than there are: after the last one its state is still read, and it is not over yet.
+        $gui.C.Busy.Maximum | Should -Be 15
+        $gui.C.Busy.Value | Should -Be 3
+        $gui.C.HomeRun.Visibility | Should -Be 'Collapsed' -Because 'esto no se pidió desde Empezar'
+        $gui.Task.Key = 'optimizar'
+        Show-JuicerGuiProgress
+        $gui.C.HomeRun.Visibility | Should -Be 'Visible'
+        $gui.C.HomeOptimizeNote.Visibility | Should -Be 'Collapsed'
+        $gui.C.HomeRunText.Text | Should -Be '(3/14) Modo juego'
+        $gui.C.HomeRunBar.Value | Should -Be 3
+        # A work that does not say how far it is.
+        $gui.Sync.Steps = 0
+        Show-JuicerGuiProgress
+        $gui.C.Busy.IsIndeterminate | Should -BeTrue
+        $gui.Task = $null
+        Show-JuicerGuiProgress
+        $gui.C.HomeRun.Visibility | Should -Be 'Collapsed'
+        $gui.C.HomeOptimizeNote.Visibility | Should -Be 'Visible'
+    }
+}
+
+Describe 'Ventana: que se pueda leer' {
+    BeforeAll {
+        # The contrast between two colours, as WCAG 2 counts it: 4.5 is what a text needs.
+        function Get-Contrast {
+            param([string]$One, [string]$Other)
+            $light = foreach ($hex in $One, $Other) {
+                $part = foreach ($at in 1, 3, 5) {
+                    $v = [Convert]::ToInt32($hex.Substring($at, 2), 16) / 255
+                    if ($v -le 0.03928) { $v / 12.92 } else { [Math]::Pow(($v + 0.055) / 1.055, 2.4) }
+                }
+                0.2126 * $part[0] + 0.7152 * $part[1] + 0.0722 * $part[2]
+            }
+            $sorted = @($light | Sort-Object -Descending)
+            ($sorted[0] + 0.05) / ($sorted[1] + 0.05)
+        }
+    }
+
+    It 'ningún color de texto se confunde con el fondo' {
+        [Math]::Round((Get-Contrast '#FFFFFF' '#000000'), 1) | Should -Be 21
+        $source = [IO.File]::ReadAllText((Join-Path $Root 'src/Gui.ps1'))
+        # In the XAML and in the code. Out: the text over the accent, and a button that is off.
+        $used = @([regex]::Matches($source, 'Foreground(?:="|" Value="|\s*=\s*'')(#[0-9A-Fa-f]{6})') | ForEach-Object { $_.Groups[1].Value })
+        $used.Count | Should -BeGreaterThan 60
+        $tables = & $Wj { @($script:GuiLevelColors.Values) + @($script:GuiSeverityColors.Values) + @($script:GuiAdviceColors.Values) }
+        $states = foreach ($s in 'Pendiente', 'Aplicado', 'Parcial', 'NoAplica', 'Error') { (Get-JuicerStateSuffix $s)[1] }
+        $colors = @(@($used) + @($tables) + @($states) | Select-Object -Unique | Where-Object { $_ -notin '#1B1B1F', '#85858F' })
+        $colors.Count | Should -BeGreaterThan 6
+        $low = foreach ($color in $colors) {
+            foreach ($back in '#26262C', '#1F1F25') {
+                $ratio = Get-Contrast $color $back
+                if ($ratio -lt 4.5) { '{0} sobre {1}: {2:N2}' -f $color, $back, $ratio }
+            }
+        }
+        $low | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Ventana: cómo la ve Windows' {
+    It 'sin identificador propio la ventana se abre igual' {
+        Mock -ModuleName WinJuicer Initialize-JuicerShell { throw 'no se puede compilar' }
+        { Set-JuicerAppIdentity } | Should -Not -Throw
+        Should -Invoke -ModuleName WinJuicer Initialize-JuicerShell -Times 1 -Exactly
+        Set-JuicerDarkTitle ([IntPtr]::Zero) | Should -BeFalse
+    }
+
+    It 'lo que se le pide a Windows existe, y a una ventana que no hay no se le hace nada' -Skip:(-not $OnWindows) {
+        Initialize-JuicerShell
+        [bool]('WinJuicer.Shell' -as [type]) | Should -BeTrue
+        # Not the handle of any window: Windows says no, without an error.
+        Set-JuicerDarkTitle ([IntPtr]::new(1)) | Should -BeFalse
+    }
+}
+
+Describe 'Ventana: Ajustes empieza por lo que queda por hacer' {
+    It 'cada ajuste en su sitio: <Case>' -ForEach @(
+        @{ Case = 'por aplicar y recomendado'; State = 'Pendiente'; Verdict = 'Recomendado'; Undoable = $false; Rank = 0 }
+        @{ Case = 'a medias'; State = 'Parcial'; Verdict = 'Opcional'; Undoable = $true; Rank = 1 }
+        @{ Case = 'sin leer'; State = 'Error'; Verdict = 'Recomendado'; Undoable = $false; Rank = 2 }
+        @{ Case = 'lo aplicó Win Juicer'; State = 'Aplicado'; Verdict = 'Recomendado'; Undoable = $true; Rank = 3 }
+        @{ Case = 'ya estaba así'; State = 'Aplicado'; Verdict = 'Recomendado'; Undoable = $false; Rank = 4 }
+        @{ Case = 'no aplica'; State = 'NoAplica'; Verdict = 'Recomendado'; Undoable = $false; Rank = 5 }
+    ) {
+        Get-JuicerTweakRank $State $Verdict $Undoable | Should -Be $Rank
+    }
+
+    It 'las categorías con algo por hacer van antes, y dentro de cada una lo recomendado' {
+        $catalog = @(
+            @{ Id = 'e1'; Category = 'Energía' }
+            @{ Id = 'j1'; Category = 'Juegos' }
+            @{ Id = 'j2'; Category = 'Juegos' }
+            @{ Id = 'j3'; Category = 'Juegos' }
+            @{ Id = 'i1'; Category = 'Interfaz' }
+            @{ Id = 'p1'; Category = 'Preferencias' }
+        )
+        $states = @{
+            e1 = @{ State = 'Aplicado'; Undoable = $true }; j1 = @{ State = 'Aplicado'; Undoable = $false }; j2 = @{ State = 'Pendiente'; Undoable = $false }
+            j3 = @{ State = 'Pendiente'; Undoable = $false }; i1 = @{ State = 'Parcial'; Undoable = $false }; p1 = @{ State = 'Pendiente'; Undoable = $false }
+        }
+        $order = @(Get-JuicerGuiTweakOrder $catalog $states @{ j3 = @{ Verdict = 'Recomendado' } })
+        $said = @($order | ForEach-Object { '{0}: {1}' -f $_.Name, (@($_.Tweaks | ForEach-Object { $_.Id }) -join ' ') })
+        $said | Should -Be @('Juegos: j3 j2 j1', 'Interfaz: i1', 'Energía: e1')
+    }
+
+    It 'distingue lo que aplicó Win Juicer de lo que ya estaba así' {
+        (Get-JuicerStateSuffix 'Aplicado' $true)[0] | Should -BeLike '*aplicado'
+        (Get-JuicerStateSuffix 'Aplicado' $false)[0] | Should -BeLike '*ya estaba así'
+    }
+
+    It 'una lista vacía dice por qué, y dónde están los demás' {
+        Format-JuicerGuiNoTweaks 'Pendiente' $false 84 | Should -Be 'No queda nada por aplicar en este equipo. Con «Todos» en «Mostrar» salen 84.'
+        Format-JuicerGuiNoTweaks 'Pendiente' $true 1 | Should -Be 'Nada de lo que queda por aplicar coincide. Con «Todos» en «Mostrar» sale 1.'
+        Format-JuicerGuiNoTweaks 'Marcado' $false 0 | Should -Be 'No hay ninguno seleccionado.'
+        Format-JuicerGuiNoTweaks '' $true 0 | Should -Be 'Ningún ajuste coincide.'
+    }
+}
+
+Describe 'Ventana: Deshacer, por cuándo se hizo' {
+    It 'lo último arriba, junto lo que se hizo de una vez, y al final lo que no dice cuándo' {
+        $now = [datetime]'2026-12-28T18:00:00'
+        $entries = @(
+            @{ Id = 'vieja'; AppliedAt = '2025-03-02T08:00:00' }
+            @{ Id = 'sinfecha'; AppliedAt = 'ayer por la tarde' }
+            @{ Id = 'navidad'; AppliedAt = '2026-12-26T10:00:00' }
+            @{ Id = 'ayer'; AppliedAt = '2026-12-27T09:05:00' }
+            # A run of changes: each one close to the one before, though not to the first.
+            @{ Id = 'uno'; AppliedAt = '2026-12-28T17:20:00' }
+            @{ Id = 'dos'; AppliedAt = '2026-12-28T17:21:30' }
+            @{ Id = 'tres'; AppliedAt = '2026-12-28T17:23:00' }
+        )
+        $batches = @(Group-JuicerUndoBatches $entries -Now $now)
+        @($batches | ForEach-Object { '{0} [{1}]' -f $_.Title, (@($_.Items | ForEach-Object { $_.Id }) -join ' ') }) | Should -Be @(
+            'Hoy, 17:20 · 3 cambios [tres dos uno]'
+            'Ayer, 9:05 · 1 cambio [ayer]'
+            '26 de diciembre, 10:00 · 1 cambio [navidad]'
+            '2 de marzo de 2025, 8:00 · 1 cambio [vieja]'
+            'Sin una fecha que se pueda leer · 1 cambio [sinfecha]'
+        )
+    }
+
+    It 'sin nada, ningún grupo' {
+        @(Group-JuicerUndoBatches @() -Now ([datetime]'2026-12-28T18:00:00')).Count | Should -Be 0
+    }
+
+    It 'reconoce la app que ya no se puede reinstalar, y no otro error' {
+        $results = @(
+            @{ Id = 'app:Microsoft.WindowsMaps'; Outcome = 'Error'; Message = 'winget devolvió un error.' }
+            @{ Id = 'app:Una.Tienda.Local'; Outcome = 'Error'; Message = (Format-JuicerAppGone 'Una.Tienda.Local') }
+            @{ Id = 'app:Microsoft.BingNews'; Outcome = 'Error'; Message = 'Sin conexión a internet.' }
+            @{ Id = 'app:Microsoft.Print3D'; Outcome = 'Deshecho'; Message = '' }
+            @{ Id = 'juegos.modo'; Outcome = 'Error'; Message = 'Acceso denegado.' }
+        )
+        @(Get-JuicerGuiGoneApps $results) | Should -Be @('app:Microsoft.WindowsMaps', 'app:Una.Tienda.Local')
+        @(Get-JuicerGuiGoneApps @()).Count | Should -Be 0
+    }
+}
+
+Describe 'Lo que cuesta algo se pregunta antes de activarlo' {
+    BeforeEach {
+        $script:CostAsked = @()
+        $script:CostAnswer = 'n'
+        Mock -ModuleName WinJuicer Read-JuicerChoice { $script:CostAsked += [string]$Prompt; $script:CostAnswer }
+        Mock -ModuleName WinJuicer Invoke-JuicerTweak { @{ Id = 'comp.wsl'; Title = 'WSL'; Outcome = 'Aplicado'; Message = ''; Reboot = 'Reinicio'; Changes = @() } }
+        & $Wj { $script:Interactive = $true; $script:InputClosed = $false }
+    }
+    AfterEach { & $Wj { $script:Interactive = $true } }
+
+    It 'los tres componentes que encienden el hipervisor, y nada más del catálogo' {
+        @(Get-JuicerCatalog | Where-Object { $_.Ask } | ForEach-Object { $_.Id } | Sort-Object) | Should -Be @('comp.hyperv', 'comp.sandbox', 'comp.wsl')
+        $said = Format-JuicerGuiCostConfirm (Find-JuicerTweak 'comp.wsl')
+        $said | Should -BeLike '*WSL*hipervisor*Queda activo al reiniciar.*¿Activarlo?'
+    }
+
+    It 'en la consola: con «No» se salta y se dice; con -Si ya está dicho' {
+        $wsl = Find-JuicerTweak 'comp.wsl'
+        $no = @(Invoke-JuicerTweakSet @($wsl) -NoRestorePoint 6>$null)
+        $no[0].Outcome | Should -Be 'NoAplica'
+        $no[0].Message | Should -BeLike '*no activarlo*'
+        $CostAsked.Count | Should -Be 1
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerTweak -Times 0 -Exactly
+        $script:CostAnswer = 's'
+        @(Invoke-JuicerTweakSet @($wsl) -NoRestorePoint 6>$null)[0].Outcome | Should -Be 'Aplicado'
+        & $Wj { $script:Interactive = $false }
+        @(Invoke-JuicerTweakSet @($wsl) -NoRestorePoint 6>$null)[0].Outcome | Should -Be 'Aplicado'
+        $CostAsked.Count | Should -Be 2
+    }
+
+    It 'en la consola, también si llega en una configuración importada' {
+        Mock -ModuleName WinJuicer Get-JuicerConfigToggles { $t = Find-JuicerTweak 'comp.wsl'; @{ Tweak = $t; On = $true; Target = $t; Text = 'WSL: sí' } }
+        Mock -ModuleName WinJuicer Set-JuicerToggle { throw 'No se tenía que activar.' }
+        # «Sí» to the whole configuration and «No» to this one.
+        Mock -ModuleName WinJuicer Read-JuicerChoice { $script:CostAsked += [string]$Prompt; if ($script:CostAsked.Count -eq 1) { 's' } else { 'n' } }
+        $done = Invoke-JuicerChangeSet -Config @{ Tweaks = @(); Toggles = @{ 'comp.wsl' = $true }; Apps = @(); Dns = ''; Unknown = @() } -NoRestorePoint 6>$null
+        $done.Go | Should -BeTrue
+        @($done.Results | ForEach-Object { $_.Outcome }) | Should -Be @('NoAplica')
+        $CostAsked[1] | Should -BeLike '¿Lo activo?*'
+    }
+
+    It 'al importar en la ventana, sólo las preferencias que cambiarían algo, y lo que cuestan' {
+        $states = @{
+            puesta = @{ State = 'Aplicado'; Inverse = 'Pendiente' }; quitada = @{ State = 'Pendiente'; Inverse = 'Aplicado' }
+            media = @{ State = 'Parcial'; Inverse = 'Parcial' }
+        }
+        $left = Select-JuicerGuiImportToggles @{ puesta = $true; quitada = $true; media = $false; nueva = $true } $states
+        @($left.Keys | Sort-Object) | Should -Be @('media', 'nueva', 'quitada')
+        $left['media'] | Should -BeFalse
+        # What is on goes off, and what is off already is left alone.
+        @((Select-JuicerGuiImportToggles @{ puesta = $false; quitada = $false } $states).Keys) | Should -Be @('puesta')
+
+        $config = @{ Tweaks = @('juegos.modo'); Toggles = @{ 'comp.wsl' = $true }; Apps = @(); Dns = ''; Unknown = @() }
+        $ask = Format-JuicerGuiImportConfirm $config
+        $ask.Kind | Should -Be 'Warning'
+        $ask.Text | Should -BeLike "*$((Find-JuicerTweak 'comp.wsl').Title): sí*Ojo con lo que cuesta*hipervisor*"
+        $config.Toggles = @{ 'comp.wsl' = $false }
+        $ask = Format-JuicerGuiImportConfirm $config
+        $ask.Kind | Should -Be 'Question'
+        $ask.Text | Should -Not -BeLike '*Ojo con*'
+        $config.Apps = @('Microsoft.WindowsMaps')
+        $ask = Format-JuicerGuiImportConfirm $config
+        $ask.Kind | Should -Be 'Warning'
+        $ask.Text | Should -BeLike '*Quitar Mapas (puede que no se pueda volver a instalar)*'
+    }
+}
+
+Describe 'Ventana: reiniciar el Explorador, una vez para todo' {
+    It 'cuenta los cambios que lo piden, y deja de contar el que se vuelve atrás' {
+        $pending = @{}
+        Update-JuicerGuiExplorer $pending @(
+            @{ Id = 'pref.a'; Outcome = 'Aplicado'; Reboot = 'Explorador' }, @{ Id = 'pref.b'; Outcome = 'Aplicado'; Reboot = 'Explorador' }
+            @{ Id = 'pref.c'; Outcome = 'Error'; Reboot = 'Explorador' }, @{ Id = 'pref.d'; Outcome = 'Aplicado'; Reboot = 'No' }
+        )
+        @($pending.Keys | Sort-Object) | Should -Be @('pref.a', 'pref.b')
+        # Turned off again: the way it was when the Explorer started, so there is nothing to see.
+        Update-JuicerGuiExplorer $pending @(@{ Id = 'pref.a!'; Outcome = 'Aplicado'; Reboot = 'Explorador' })
+        Update-JuicerGuiExplorer $pending @(@{ Id = 'pref.b'; Outcome = 'Deshecho'; Reboot = 'Explorador' })
+        $pending.Count | Should -Be 0
+    }
+}
+
+Describe 'Ventana: el frame pacer, en pocas palabras' {
+    It 'una línea para cada cosa, y la cuenta entera en su explicación' {
+        $cap = Get-JuicerFpsCap 180 'VRR'
+        $say = Get-JuicerGuiPacerLines @{ Backend = 'nvidia'; Monitor = 'Una pantalla: 180 Hz'; Cap = $cap; SuggestRtss = $false }
+        $say.Screen | Should -Be 'Una pantalla: 180 Hz'
+        $say.Rate | Should -Be '171 FPS'
+        $say.Why | Should -Not -Match '3600'
+        $say.Why.Length | Should -BeLessThan 160
+        $say.WhyTip | Should -Be $cap.Why
+        $say.Engine | Should -BeLike '*NVIDIA*'
+    }
+
+    It 'dice los decimales sólo con el motor que los admite' {
+        $cap = @{ Fps = 143; Exact = 143.92; Short = 'corto'; Why = 'largo' }
+        (Get-JuicerGuiPacerLines @{ Backend = 'rtss'; Monitor = 'x'; Cap = $cap }).Rate | Should -Match '^143 FPS \(143\D92 con RivaTuner\)$'
+        (Get-JuicerGuiPacerLines @{ Backend = 'nvidia'; Monitor = 'x'; Cap = $cap }).Rate | Should -Be '143 FPS'
+    }
+
+    It 'sin motor y sin pantalla lo dice, y no recomienda ningún ritmo' {
+        $say = Get-JuicerGuiPacerLines @{ Backend = ''; Monitor = ''; Cap = $null; SuggestRtss = $true }
+        $say.Engine | Should -BeLike 'Falta un motor*RivaTuner*'
+        $say.Screen | Should -BeLike 'No se ha podido leer*'
+        "$($say.Rate)$($say.Why)" | Should -BeNullOrEmpty
+    }
+
+    It 'cada forma de usar la pantalla tiene su porqué en una línea: <_>' -ForEach 'VRR', 'Estrobo', 'EstroboSync', 'Fijo' {
+        $cap = Get-JuicerFpsCap 165 $_
+        $cap.Short | Should -Not -BeNullOrEmpty
+        $cap.Short.Length | Should -BeLessThan 160
+        $cap.Short | Should -Not -Be $cap.Why
+    }
+
+    It 'la cuenta de «¿Por qué este número?» sale sólo donde es la que se ha hecho' {
+        $screen = @{ Display = @{ Hz = 180 }; Vrr = $null }
+        Format-JuicerGuiCapFormula (Get-JuicerFpsCap 180 'VRR') $screen | Should -BeLike '*180 Hz, 171 FPS*'
+        Format-JuicerGuiCapFormula @{ Fps = 171; Use = 'VRR'; Calibrated = $true } $screen | Should -BeNullOrEmpty
+        Format-JuicerGuiCapFormula @{ Fps = 150; Use = 'VRR' } $screen | Should -BeNullOrEmpty
+        Format-JuicerGuiCapFormula (Get-JuicerFpsCap 180 'Fijo') $screen | Should -BeNullOrEmpty
+        Format-JuicerGuiCapFormula (Get-JuicerFpsCap 180 'VRR') $null | Should -BeNullOrEmpty
+        # And not in the text that everyone sees the first time.
+        & $Wj { $script:GameIntroText } | Should -Not -Match '171|3600'
+    }
+
+    It 'antes de calibrar dice la verdad: a un juego sin frame pacer se lo pone' {
+        $page = @{ Game = @{ Fps = $null }; Manual = 0; Auto = @{ Fps = 171 } }
+        $bare = Format-JuicerGuiMeasureQuestion -Name 'Portal 2' -Work 'GameCalibrate' -Seconds 60 -Page $page
+        $bare | Should -BeLike 'Para calibrar Portal 2:*60 segundos*se le pondrá a 171 FPS ahora*'
+        $bare | Should -Not -BeLike '*no cambiará nada*'
+        $page.Game.Fps = 171
+        Format-JuicerGuiMeasureQuestion -Name 'Portal 2' -Work 'GameCalibrate' -Seconds 60 -Page $page | Should -BeLike '*no cambiará nada hasta que aceptes.'
+        $measure = Format-JuicerGuiMeasureQuestion -Name 'Portal 2' -Work 'GameMeasure' -Seconds 90 -Page $page -Warning 'Hay otro medidor abierto.'
+        $measure | Should -BeLike 'Para medir Portal 2:*90 segundos*Hay otro medidor abierto.*avisará al terminar.'
+    }
+}
+
+Describe 'Ventana: las novedades, una vez por versión' {
+    BeforeAll {
+        $script:Notes = @(
+            @{ Title = '3 de mayo de 2024'; Date = [datetime]'2024-05-03'; Lines = @('Uno.', 'Dos.', 'Tres.', 'Cuatro.') }
+            @{ Title = '1 de mayo de 2024'; Date = [datetime]'2024-05-01'; Lines = @('Cinco.') }
+            @{ Title = '1 de abril de 2024'; Date = [datetime]'2024-04-01'; Lines = @('Seis.') }
+        )
+    }
+
+    It 'la primera vez que se abre Win Juicer en un PC no cuenta nada' {
+        Get-JuicerGuiNews $Notes '' $true | Should -BeNullOrEmpty
+    }
+
+    It 'viniendo de una versión que no lo apuntaba, las de ésta y no todas' {
+        $n = Get-JuicerGuiNews $Notes '' $false
+        $n.Title | Should -Be 'Novedades del 3 de mayo de 2024'
+        $n.Text | Should -Be "· Uno.`n· Dos.`n· Tres."
+        $n.More | Should -BeTrue
+        $n.All | Should -BeLike 'Novedades de Win Juicer*Cuatro.'
+        $n.All | Should -Not -Match 'Cinco'
+    }
+
+    It 'las que se han saltado también están, en «Ver todas»' {
+        $n = Get-JuicerGuiNews $Notes '1 de abril de 2024' $false
+        $n.Title | Should -Be 'Novedades del 3 de mayo de 2024'
+        $n.All | Should -BeLike '*Cuatro.*1 de mayo de 2024*Cinco.'
+        $n.All | Should -Not -Match 'Seis'
+    }
+
+    It 'las ya vistas no vuelven, y si caben enteras no hay más que ver' {
+        Get-JuicerGuiNews $Notes '3 de mayo de 2024' $false | Should -BeNullOrEmpty
+        Get-JuicerGuiNews @() '' $false | Should -BeNullOrEmpty
+        (Get-JuicerGuiNews @($Notes[1]) '' $false).More | Should -BeFalse
+    }
+}
+
+Describe 'Ventana: «Listo para jugar», con el botón que lo arregla' {
+    It '<Case>' -ForEach @(
+        @{ Case = 'lo que un ajuste arregla'; Line = @{ Key = 'modo'; Ok = $false; Fix = 'juegos.modo' }; Text = 'Activar'; Fix = 'juegos.modo' }
+        @{ Case = 'lo que se quita, dicho así'; Line = @{ Key = 'grabacion'; Ok = $false; Fix = 'juegos.grabacion' }; Text = 'Desactivar la grabación'; Fix = 'juegos.grabacion' }
+        @{ Case = 'lo que se cambia en Configuración'; Line = @{ Key = 'monitor'; Ok = $false; Open = 'ms-settings:display-advanced' }; Text = 'Abrir Configuración'; Open = 'ms-settings:display-advanced' }
+        @{ Case = 'lo que ya está bien, nada'; Line = @{ Key = 'modo'; Ok = $true; Fix = 'juegos.modo' } }
+        @{ Case = 'lo que ya está aplicado, nada'; Line = @{ Key = 'hags'; Ok = $false; Fix = 'juegos.hags' } }
+        @{ Case = 'lo que no conviene en este PC, nada'; Line = @{ Key = 'ventana'; Ok = $false; Fix = 'juegos.ventana' } }
+        @{ Case = 'lo que no se sabe cómo está, nada'; Line = @{ Key = 'x'; Ok = $false; Fix = 'no.se.sabe' } }
+        @{ Case = 'lo que se arregla en la BIOS, nada'; Line = @{ Key = 'rebar'; Ok = $false } }
+        @{ Case = 'la seguridad basada en virtualización, nunca'; Line = @{ Key = 'vbs'; Ok = $false; Fix = 'seguridad.integridad'; Open = 'ms-settings:x' } }
+    ) {
+        $states = @{ 'juegos.modo' = @{ State = 'Pendiente' }; 'juegos.grabacion' = @{ State = 'Parcial' }; 'juegos.hags' = @{ State = 'Aplicado' }; 'juegos.ventana' = @{ State = 'Pendiente' }; 'seguridad.integridad' = @{ State = 'Pendiente' } }
+        $do = Get-JuicerGuiReadyAction -Line $Line -States $states -Advice @{ 'juegos.ventana' = @{ Verdict = 'NoRecomendado' } }
+        [string]$do.Text | Should -Be ([string]$Text)
+        [string]$do.Fix | Should -Be ([string]$Fix)
+        [string]$do.Open | Should -Be ([string]$Open)
+    }
+
+    It 'cada pestaña a la que manda un problema tiene su botón' {
+        $sent = @(foreach ($f in 'Audit.ps1', 'Tuning.ps1') {
+                $text = Get-Content -LiteralPath (Join-Path $Root "src/$f") -Raw -Encoding UTF8
+                [regex]::Matches($text, "-Go [^\r\n]*'(Tab\w+)'") | ForEach-Object { $_.Groups[1].Value }
+            }) | Select-Object -Unique
+        @($sent).Count | Should -BeGreaterThan 1
+        $places = & $Wj { $script:GuiPlaces }
+        @($sent | Where-Object { -not $places.ContainsKey($_) }) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Ventana: cómo ha ido un juego' {
+    BeforeAll {
+        function New-TrendPoint {
+            param([string]$Date, [double]$Fps, [double]$Low = 0, [string]$Driver = '', [switch]$New, [switch]$Apart)
+            @{ Date = $Date; AvgFps = $Fps; Low1 = $Low; Cap = 0; Driver = $Driver; DriverChanged = [bool]$New; Comparable = -not $Apart }
+        }
+    }
+
+    It 'la escala tiene tres o cuatro valores redondos que lo abarcan todo: <_>' -ForEach @('60', '0.5', '143,151', '170.2,171.1,151', '58,61,240', '999,12', '101,149', '51,99') {
+        $values = @($_ -split ',' | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+        $s = Get-JuicerTrendScale $values
+        $s.Ticks.Count | Should -BeIn 3, 4
+        $s.Low | Should -BeLessOrEqual ($values | Measure-Object -Minimum).Minimum
+        $s.High | Should -BeGreaterOrEqual ($values | Measure-Object -Maximum).Maximum
+        $s.High - $s.Low | Should -BeGreaterOrEqual 20 -Because 'dos FPS de diferencia no son una caída'
+        $s.Ticks[-1] | Should -Be $s.High
+    }
+
+    It 'reparte las medidas por igual, dentro del dibujo, y no escribe un driver encima de otro' {
+        $points = @(
+            (New-TrendPoint '2024-05-01T20:00:00' 100 70 '552.22'), (New-TrendPoint '2024-05-02T20:00:00' 110 0 '555.85' -New)
+            (New-TrendPoint '2024-05-02T20:10:00' 90 60 '556.12' -New -Apart), (New-TrendPoint '2024-05-03T20:00:00' 102 80 '556.12'), (New-TrendPoint '2024-06-01T20:00:00' 111 81 '560.70' -New)
+        )
+        $at = Get-JuicerTrendLayout $points 400 180
+        $at.Columns.Count | Should -Be 5
+        $steps = @(for ($i = 1; $i -lt 5; $i++) { [Math]::Round($at.Columns[$i].X - $at.Columns[$i - 1].X, 3) })
+        @($steps | Select-Object -Unique).Count | Should -Be 1
+        foreach ($p in $at.Columns) {
+            $p.X | Should -BeGreaterThan $at.Left
+            $p.X | Should -BeLessThan $at.Right
+            $p.Avg | Should -BeGreaterOrEqual $at.Top
+            $p.Avg | Should -BeLessOrEqual $at.Bottom
+        }
+        $at.Columns[0].Avg | Should -BeLessThan $at.Columns[0].Low1 -Because 'más FPS es más arriba'
+        $null -eq $at.Columns[1].Low1 | Should -BeTrue -Because 'no se midió: no es un cero'
+        $at.Columns[2].Comparable | Should -BeFalse
+        # The second change is too close to write its name; the last one has no room on its right.
+        @($at.Columns | ForEach-Object { $_.Driver }) | Should -Be @('', 'Driver 555.85', '', '', 'Driver 560.70')
+        $at.Columns[4].DriverX | Should -BeLessThan $at.Columns[4].X
+        $at.Columns[1].DriverX | Should -BeGreaterThan $at.Columns[1].X
+    }
+
+    It 'lo dice también por escrito, con lo que no se compara y los drivers' {
+        Format-JuicerTrendText $null | Should -BeLike 'Todavía no has medido este juego.*'
+        Format-JuicerTrendText @{ Points = @(); Summary = '' } | Should -BeLike 'Todavía no has medido este juego.*'
+        Format-JuicerTrendText @{ Points = @((New-TrendPoint '2024-05-01T20:00:00' 100 70)); Summary = '' } | Should -Be 'Mide este juego otra vez para ver cómo evoluciona.'
+        $points = @(
+            (New-TrendPoint '2024-04-01T20:00:00' 60 40 '552.22' -Apart), (New-TrendPoint '2024-05-01T20:00:00' 100.4 70 '552.22')
+            (New-TrendPoint '2024-05-03T20:00:00' 110 80 '555.85' -New)
+        )
+        # As PowerShell 7 reads it from the file.
+        $points[2].Date = [datetime]'2024-05-03T20:00:00'
+        $text = Format-JuicerTrendText @{ Points = $points; Summary = 'Lo que ha cambiado.' }
+        $text | Should -BeLike '3 medidas. La última, del 3 de mayo de 2024: 110 FPS de media y 80 en el 1 % bajo.*'
+        $text | Should -BeLike '*La más antigua de las que se pueden comparar con ella, del 1 de mayo de 2024: 100 FPS de media y 70*'
+        $text | Should -BeLike '*1 se hizo en otras condiciones*Driver nuevo de la gráfica: 555.85 (3 de mayo de 2024).*Lo que ha cambiado.'
+    }
+
+    It 'cada medida se explica sola, y si no se compara lo dice' {
+        $now = [datetime]'2024-05-04T10:00:00'
+        $p = New-TrendPoint '2024-05-03T20:05:00' 170.4 151 '555.85' -New -Apart
+        $p.Cap = 171
+        $lines = @((Format-JuicerTrendPoint $p -Now $now) -split "`n")
+        $lines | Should -Be @('Ayer, 20:05', 'Media: 170 FPS · 1 % bajo: 151', 'Con el ritmo a 171 FPS', 'Driver de la gráfica: 555.85 (nuevo)', 'Hecha en otras condiciones: no se compara con la última.')
+        Format-JuicerTrendPoint @{ Date = 'no es una fecha'; AvgFps = 60; Low1 = 0; Comparable = $true } -Now $now | Should -Be 'Media: 60 FPS'
+    }
+}
+
+Describe 'Ventana: lo que hacen sus tareas nuevas' {
+    It 'sólo se apunta la revisión que se ha pedido: <Asked>' -ForEach @(@{ Asked = $true; Trend = 'Uno menos.'; Times = 1 }, @{ Asked = $false; Trend = ''; Times = 0 }) {
+        Mock -ModuleName WinJuicer Get-JuicerAudit { @{ Area = 'Juegos'; Severity = 'Medio'; Title = 'x'; Detail = '' } }
+        Mock -ModuleName WinJuicer Update-JuicerAuditState { 'Uno menos.' }
+        $sync = @{ Status = ''; Mutating = $false; Closing = $false; Cancel = $false; AuditAsked = $Asked }
+        $r = & $Wj { param($Sync, $A) & $script:GuiWork.Audit } $sync @{}
+        @($r.Findings).Count | Should -Be 1
+        $r.Trend | Should -Be $Trend
+        $r.Asked | Should -Be $Asked
+        $sync.Mutating | Should -BeFalse
+        Should -Invoke -ModuleName WinJuicer Update-JuicerAuditState -Times $Times -Exactly
+    }
+
+    It 'lo dicho sobre si el monitor es OLED: <Said>' -ForEach @(@{ Said = 'Si'; Saved = 'True' }, @{ Said = 'No'; Saved = 'False' }, @{ Said = 'Auto'; Saved = 'nada' }) {
+        $script:Seen = @()
+        Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { @{ Display = @{ Monitor = 'x' }; Info = $null } }
+        Mock -ModuleName WinJuicer Set-JuicerMonitorOled { $script:Seen += $(if ($null -eq $Oled) { 'nada' } else { [string]$Oled }) }
+        Mock -ModuleName WinJuicer Get-JuicerGuiLimiter { @{ Limits = @() } }
+        $null = & $Wj { param($Sync, $A) & $script:GuiWork.MonitorOled } @{ Status = '' } @{ Oled = $Said }
+        $Seen | Should -Be @($Saved)
+    }
+
+    It 'sin poder leer el diario no hay nada que confirmar, y se dice por qué' {
+        Mock -ModuleName WinJuicer Get-JuicerUninstallPlan { throw 'el diario está dañado' }
+        $r = & $Wj { param($Sync, $A) & $script:GuiWork.UninstallPlan } @{ Status = '' } @{}
+        $r.Plan | Should -BeNullOrEmpty
+        $r.Error | Should -Be 'el diario está dañado'
+    }
+
+    It 'quitar Win Juicer pasa si se conservan los registros, y si se paró dice qué juegos esperan' {
+        Mock -ModuleName WinJuicer Invoke-JuicerUninstall { @{ Ok = $false; Results = @(@{ Id = 'a' }); Message = "Registros: $KeepRecords" } }
+        Mock -ModuleName WinJuicer Get-JuicerPacerPending { 'cs2.exe' }
+        $r = & $Wj { param($Sync, $A) & $script:GuiWork.Uninstall } @{ Status = '' } @{ Keep = $true }
+        $r.Message | Should -Be 'Registros: True'
+        $r.Ok | Should -BeFalse
+        @($r.Pending) | Should -Be @('cs2.exe')
+        @($r.Results).Count | Should -Be 1
+    }
+}
+
 Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
     It 'cancelar para lo que lee en unos segundos, sin error, y pasa a lo siguiente' {
         $r = Invoke-InWindow {
@@ -1025,7 +1661,7 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
         $r.None[0] | Should -Be 'Visible'
         $r.None[1] | Should -BeLike '*«no existe `[x»*'
         $r.Again | Should -Be @('Discord.Discord', 'Valve.Steam')
-        $r.Asked | Should -BeLike '*Se instalará:*Discord*Steam*'
+        $r.Asked | Should -BeLike '*Se instalarán 2 programas:*Discord*Steam*'
     }
 
     It 'las apps de la Tienda no se pueden desmarcar en el arranque, y no se prometen' {
@@ -1041,8 +1677,16 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
             $script:Gui.Queue.Clear()
             $boxes = @($c.StartupPanel.Children | Where-Object { $_.Tag -is [hashtable] })
             $o = @{ Enabled = @($boxes | ForEach-Object { [bool]$_.IsEnabled }); Checked = @($boxes | ForEach-Object { [bool]$_.IsChecked }) }
+            # Its row says where it is changed, and there is a button that goes there while there is any.
+            $o.Where = [string]$boxes[1].Content.Children[4].Text
+            $o.Door = @([string]$c.BtnStartupStore.Visibility)
+            function script:Open-JuicerStartupSettings { $script:Gui.Door = $true }
+            Invoke-GuiButton 'BtnStartupStore'
+            $o.Went = [bool]$script:Gui.Door
             Invoke-GuiButton 'BtnStartupJunk'
             $o.Asked = [string]$script:Gui.Silent[-1]
+            Show-JuicerGuiStartup @($items[0])
+            $o.Door += [string]$c.BtnStartupStore.Visibility
             $script:Gui.Window.Close()
             $o
         }
@@ -1050,6 +1694,9 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
         $r.Checked | Should -Be @($false, $true)
         $r.Asked | Should -BeLike '*Asistente*'
         $r.Asked | Should -Not -BeLike '*Spotify*'
+        $r.Where | Should -Be 'Se cambia en Configuración'
+        $r.Door | Should -Be @('Visible', 'Collapsed')
+        $r.Went | Should -BeTrue
     }
 
     It 'volver de la página de un juego sin cambios deja la galería como estaba' {
@@ -1270,5 +1917,1078 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
         $r.BtnUndoAll | Should -Not -Match 'Get-JuicerActiveTasks'
         $r.BtnUpdateNow | Should -Not -Match 'Start-JuicerUpdate'
         (& $Wj { $script:GuiWork.NetWarning.ToString() }) | Should -Match 'Get-JuicerNetResetWarning'
+    }
+
+    It 'un aviso con una lista muy larga se desplaza por dentro, con sus botones a la vista' {
+        $r = Invoke-InWindow {
+            $long = "Se aplicarán 80 cambios:`n`n" + ((1..80 | ForEach-Object { "· Ajuste número $_" }) -join "`n") + "`n`n¿Aplicarlos todos?"
+            $o = @{}
+            foreach ($case in @(@('Question', $long), @('Warning', $long), @('Corto', '¿Quitarlo? Se puede volver a poner.'))) {
+                $kind = $(if ($case[0] -eq 'Corto') { 'Question' } else { $case[0] })
+                $dialog = New-JuicerGuiDialog (Get-JuicerDialogParts $case[1]) $kind 'YesNo' 'Aplicar' 'Cancelar' 'Entendido' -MaxHeight 500
+                $d = $dialog.C
+                $d.DialogRoot.Measure((New-Object System.Windows.Size 544, 5000))
+                $height = $d.DialogRoot.DesiredSize.Height
+                $d.DialogRoot.Arrange((New-Object System.Windows.Rect 0, 0, 544, $height))
+                $d.DialogRoot.UpdateLayout()
+                $yes = Get-GuiBox $d.DialogYes $d.DialogRoot
+                $no = Get-GuiBox $d.DialogNo $d.DialogRoot
+                $ask = Get-GuiBox $d.DialogAsk $d.DialogRoot
+                $o[$case[0]] = @{
+                    Height = $height; Bottom = [Math]::Max($yes.Bottom, $no.Bottom); Right = $no.Right; AskBottom = $ask.Bottom; ButtonsTop = $yes.Top; Asks = [string]$d.DialogAsk.Text
+                    Scrolls = $d.DialogBody.ExtentHeight -gt $d.DialogBody.ViewportHeight + 1
+                    Labels = @([string]$d.DialogYes.Content, [string]$d.DialogNo.Content); Enter = @([bool]$d.DialogYes.IsDefault, [bool]$d.DialogNo.IsDefault); Esc = @([bool]$d.DialogYes.IsCancel, [bool]$d.DialogNo.IsCancel)
+                }
+                $dialog.Window.Close()
+            }
+            $dialog = New-JuicerGuiDialog (Get-JuicerDialogParts 'Hecho.') 'Information' 'OK' 'Aplicar' 'Cancelar' 'Entendido'
+            $o.One = @{ Yes = [string]$dialog.C.DialogYes.Visibility; Text = [string]$dialog.C.DialogNo.Content; Enter = [bool]$dialog.C.DialogNo.IsDefault }
+            $dialog.Window.Close()
+            # In the tests nobody clicks: what it would say is kept, and every question is a «No».
+            $o.Answer = Confirm-JuicerGui 'Se instalarán 2 programas:' -YesText 'Instalar' -List 'Discord', 'Steam'
+            $o.Kept = [string]$script:Gui.Silent[-1]
+            $script:Gui.Window.Close()
+            $o
+        }
+        foreach ($kind in 'Question', 'Warning') {
+            $r[$kind].Height | Should -BeLessOrEqual 500
+            $r[$kind].Bottom | Should -BeLessOrEqual $r[$kind].Height
+            $r[$kind].Right | Should -BeLessOrEqual 544
+            $r[$kind].AskBottom | Should -BeLessOrEqual $r[$kind].ButtonsTop
+            $r[$kind].Asks | Should -Be '¿Aplicarlos todos?'
+            $r[$kind].Scrolls | Should -BeTrue
+            $r[$kind].Labels | Should -Be @('Aplicar', 'Cancelar')
+            $r[$kind].Esc | Should -Be @($false, $true)
+        }
+        $r.Question.Enter | Should -Be @($true, $false)
+        $r.Warning.Enter | Should -Be @($false, $true) -Because 'lo que no se puede deshacer no se hace con un Intro de más'
+        $r.Corto.Height | Should -BeLessThan 260
+        $r.Corto.Scrolls | Should -BeFalse
+        $r.One.Yes | Should -Be 'Collapsed'
+        $r.One.Text | Should -Be 'Entendido'
+        $r.One.Enter | Should -BeTrue
+        $r.Answer | Should -BeFalse
+        $r.Kept | Should -BeLike '*Se instalarán 2 programas:*· Discord*· Steam*'
+    }
+
+    It 'lo que no se puede deshacer no se hace con un Intro de más: ahí el botón de siempre es el que no hace nada' {
+        $r = Invoke-InWindow {
+            # What some of them look up before asking, already found.
+            function script:Start-JuicerGuiTask {
+                param($Status, $Work, $Arguments, $Done, [switch]$First, [switch]$Quiet, $Failed, $Key, [switch]$Dequeued)
+                $script:Gui.Options = "$Status$Arguments$First$Quiet$Failed$Key$Dequeued"
+                if ($Work -notin 'CleanupPreview', 'NetWarning') { throw "no se ha dicho que sí: $Work" }
+                & $Done @{ Lines = @('Temporales: 1 GB'); Warn = 'Borra la IP fija.' }
+            }
+            function script:Start-JuicerModuleWindow { throw 'no se ha dicho que sí' }
+            function script:Start-JuicerWinget { throw 'no se ha dicho que sí' }
+            function script:Test-JuicerWinget { $true }
+            # The kind is what decides which button Enter presses.
+            $kind = { ([string]@($script:Gui.Silent)[-1]) -replace '(?s)\].*$', ']' }
+            $o = @{ Kinds = @{} }
+            foreach ($name in 'BtnCleanup', 'BtnNetReset', 'BtnWuReset', 'BtnMeasureReset', 'BtnPacerForget', 'BtnFineForget') {
+                $script:Gui.Silent.Clear()
+                Invoke-GuiButton $name
+                $o.Kinds[$name] = & $kind
+            }
+            $script:Gui.Silent.Clear()
+            Invoke-JuicerGuiForgetApp @('app:Microsoft.WindowsMaps')
+            $o.Kinds['Quitar de la lista'] = & $kind
+            Show-JuicerGuiApps
+            $script:Gui.InstallChecks['Valve.Steam'].Check.IsChecked = $true
+            Invoke-JuicerGuiWinget 'uninstall'
+            $o.Kinds['Desinstalar'] = & $kind
+            Invoke-JuicerGuiWinget 'install'
+            $o.Install = & $kind
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Kinds.Count | Should -Be 8
+        foreach ($name in $r.Kinds.Keys) { $r.Kinds[$name] | Should -Be '[Warning]' -Because $name }
+        $r.Install | Should -Be '[Question]'
+    }
+
+    It 'en Empezar todo acaba en el mismo sitio, diga lo que diga cada tarjeta y quepan dos columnas o una' {
+        $r = Invoke-InWindow {
+            $c.Tabs.SelectedItem = $c.TabHome
+            foreach ($n in 'ReadyCard', 'DriftCard', 'NewsCard') { $c[$n].Visibility = 'Visible' }
+            $o = @{}
+            foreach ($text in 'Corto.', ('Un texto bastante más largo que el otro. ' * 6)) {
+                foreach ($n in 'HomeOptimizeNote', 'HomeUndoNote', 'ShieldNote', 'DriftNote', 'NewsText') { $c[$n].Text = $text }
+                foreach ($size in @(@(1220, 800), @(960, 620))) {
+                    Set-GuiSize $size[0] $size[1]
+                    $o["$($size[0]) $($text.Length -gt 10)"] = @{
+                        Cards = @($c.HomeCards.Children | ForEach-Object { Get-GuiBox $_ }); Column = ('System.Windows.Controls.Grid' -as [type])::GetColumn($c.HomeSide)
+                        Title = (Get-GuiBox $c.HomeHw); Drift = (Get-GuiBox $c.DriftCard); News = (Get-GuiBox $c.NewsCard); Ready = (Get-GuiBox $c.ReadyCard); Shield = (Get-GuiBox $c.ShieldCard); Wide = $c.HomeScroll.ScrollableWidth
+                    }
+                }
+            }
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Count | Should -Be 4
+        foreach ($k in $r.Keys) {
+            $at = $r[$k]
+            $two = $k -like '1220*'
+            $at.Column | Should -Be $(if ($two) { 1 } else { 0 }) -Because $k
+            foreach ($left in $at.Cards[0].Left, $at.Cards[2].Left, $at.Drift.Left, $at.News.Left, $(if ($two) { $at.Title.Left } else { $at.Ready.Left })) {
+                [Math]::Abs($left - $at.Title.Left) | Should -BeLessThan 1.5 -Because "$k, por la izquierda"
+            }
+            foreach ($right in $at.Cards[1].Right, $at.Cards[3].Right, $at.News.Right, $(if ($two) { $at.Cards[1].Right } else { $at.Shield.Right })) {
+                [Math]::Abs($right - $at.Drift.Right) | Should -BeLessThan 1.5 -Because "$k, por la derecha"
+            }
+            [Math]::Abs($at.Ready.Right - $at.Shield.Right) | Should -BeLessThan 1.5
+            [Math]::Abs($at.Cards[0].Bottom - $at.Cards[1].Bottom) | Should -BeLessThan 1.5
+            if ($two) {
+                [Math]::Abs($at.Ready.Left - $at.Cards[1].Right - 14) | Should -BeLessThan 1.5
+                [Math]::Abs($at.Ready.Top - $at.Drift.Top) | Should -BeLessThan 1.5
+            }
+            $at.Shield.Right | Should -BeLessThan $(if ($two) { 1220 } else { 960 })
+            $at.Wide | Should -Be 0
+        }
+    }
+
+    It 'el título, el texto y el primer botón de una columna empiezan en el mismo sitio' {
+        $r = Invoke-InWindow {
+            # Something else running: what going to a tab asks for only waits.
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $script:Gui.GamesLoaded = $true
+            Set-JuicerGuiAdvanced $true
+            $c.GameTitle.Text = 'Portal 2'
+            $c.GameStatus.Text = 'Steam · sin configurar'
+            $o = @{}
+            foreach ($case in @(
+                    @('TabHome', 'HomeOptimizeNote', 'BtnHomeOptimize'), @('TabEquipo', 'AuditPanel', 'BtnAuditRecommended'), @('TabInicio', 'StartupPanel', 'BtnStartupJunk'),
+                    @('TabJuegos', 'GameTitle', 'GameStatus', 'BtnGameOptimize', 'GamePacerNote', 'GamePacerOn', 'GameGpuOn', 'BtnGameMeasure')
+                )) {
+                $c.Tabs.SelectedItem = $c[$case[0]]
+                if ($case[0] -eq 'TabJuegos') { $c.GalleryPage.Visibility = 'Collapsed'; $c.GamePage.Visibility = 'Visible' }
+                Set-GuiSize 1220 800
+                $o[$case[0]] = @($case | Select-Object -Skip 1 | ForEach-Object { (Get-GuiBox $c[$_]).Left })
+            }
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Count | Should -Be 4
+        foreach ($tab in $r.Keys) {
+            foreach ($left in $r[$tab]) { [Math]::Abs($left - $r[$tab][0]) | Should -BeLessThan 1.5 -Because $tab }
+        }
+    }
+
+    It 'el aviso de otra versión cabe en una ventana pequeña, y la versión se dice por su fecha' {
+        $r = Invoke-InWindow {
+            function script:Start-JuicerGuiTask {
+                param($Status, $Work, $Arguments, $Done, [switch]$First, [switch]$Quiet, $Failed, $Key, [switch]$Dequeued)
+                $script:Gui.Options = "$Status$Arguments$First$Quiet$Failed$Key$Dequeued"
+                if ($Work -ne 'Update') { return }
+                $notice = Format-JuicerUpdateNotice -Local '2026.12.9.131' -Latest '2026.12.28.140'
+                & $Done @{ Update = @{ Local = '2026.12.9.131'; Latest = '2026.12.28.140'; Command = 'la orden'; Text = $notice.Text; Detail = $notice.Detail } }
+            }
+            Start-JuicerGuiBackground -NoReading
+            Set-GuiSize 960 620
+            $o = @{ Shown = [string]$c.UpdatePanel.Visibility; Note = [string]$c.UpdateNote.Text; Tip = [string]$c.UpdatePanel.ToolTip.Text; Mine = [string]$c.VersionNote.Text }
+            foreach ($n in 'UpdateNote', 'BtnUpdateNow', 'BtnUpdateCopy', 'ChkAdvanced', 'VersionNote') { $o["At$n"] = Get-GuiBox $c[$n] }
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Shown | Should -Be 'Visible'
+        $r.Note | Should -Be 'Hay una versión nueva de Win Juicer, del 28 de diciembre de 2026.'
+        $r.Tip | Should -BeLike '*2026.12.28.140*2026.12.9.131*la orden*'
+        # A copy of the repository has no version: it says so, and does not leave a gap.
+        $r.Mine | Should -BeLike '*copia de desarrollo'
+        $r.AtBtnUpdateNow.Left | Should -BeGreaterThan $r.AtUpdateNote.Left
+        $r.AtUpdateNote.Right | Should -BeLessOrEqual $r.AtBtnUpdateNow.Left
+        $r.AtBtnUpdateCopy.Left | Should -BeGreaterThan $r.AtBtnUpdateNow.Right
+        $r.AtBtnUpdateCopy.Right | Should -BeLessThan 949
+        $r.AtChkAdvanced.Right | Should -BeLessThan 949
+        $r.AtVersionNote.Right | Should -BeLessOrEqual $r.AtChkAdvanced.Left
+    }
+
+    It 'con el teclado se ve dónde se está, y las explicaciones dan tiempo a leerlas' {
+        $r = Invoke-InWindow {
+            Set-GuiSize 1220 800
+            $ring = $script:Gui.Window.FindResource('FocusRing')
+            $o = @{ NoRing = @(); Short = @() }
+            foreach ($n in 'BtnHomeOptimize', 'BtnHomeGames', 'ChkAdvanced', 'GameFluidez', 'TweakLevel', 'TabHome') { if (-not [object]::Equals($c[$n].FocusVisualStyle, $ring)) { $o.NoRing += $n } }
+            $service = 'System.Windows.Controls.ToolTipService' -as [type]
+            foreach ($n in 'BtnHomeOptimize', 'BtnMeasure', 'ChkAdvanced', 'GameFluidez', 'TweakLevel', 'SearchBox') { if ($service::GetShowDuration($c[$n]) -ne 60000 -or -not $service::GetShowOnDisabled($c[$n])) { $o.Short += $n } }
+            # One written as plain text, long: in lines, not in one that leaves the screen.
+            $tip = New-Object System.Windows.Controls.ToolTip
+            $tip.Style = $script:Gui.Window.FindResource(('System.Windows.Controls.ToolTip' -as [type]))
+            $tip.Content = 'palabra ' * 40
+            $tip.Measure((New-Object System.Windows.Size 5000, 5000))
+            $o.Width = $tip.DesiredSize.Width
+            $o.Height = $tip.DesiredSize.Height
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.NoRing | Should -BeNullOrEmpty
+        $r.Short | Should -BeNullOrEmpty
+        $r.Width | Should -BeLessOrEqual 502
+        $r.Height | Should -BeGreaterThan 50
+    }
+
+    It 'el modo avanzado añade sus pestañas detrás de las de siempre' {
+        $r = Invoke-InWindow {
+            $o = @{ All = @($c.Tabs.Items | ForEach-Object { [string]$_.Name }); Advanced = @($script:AdvancedTabs) }
+            Set-JuicerGuiAdvanced $false
+            $o.Simple = @($c.Tabs.Items | Where-Object { [string]$_.Visibility -eq 'Visible' } | ForEach-Object { [string]$_.Header })
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Simple | Should -Be @('Empezar', 'Equipo', 'Juegos', 'Deshacer')
+        @($r.All | Select-Object -Skip 4) | Should -Be $r.Advanced
+    }
+
+    It 'un lector de pantalla sabe qué es lo que no lleva texto propio, y de cada app se ve qué es' {
+        $r = Invoke-InWindow {
+            $names = 'System.Windows.Automation.AutomationProperties' -as [type]
+            $o = @{ Bare = @() }
+            foreach ($n in $c.Keys) {
+                $kind = $c[$n].GetType().Name
+                # A button or a box says what it has written on it; one with a drawing inside, nothing.
+                $mute = $kind -in 'TextBox', 'ComboBox' -or ($kind -in 'Button', 'CheckBox', 'RadioButton' -and $c[$n].Content -isnot [string] -and $c[$n].Content.GetType().Name -ne 'TextBlock')
+                if ($mute -and -not $names::GetName($c[$n])) { $o.Bare += $n }
+            }
+            # Something else running: what this asks for in the background only waits.
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            Show-JuicerGuiStartup @(@{ Id = 'run:a'; Name = 'Asistente'; Kind = 'Run'; Enabled = $true; Verdict = 'Prescindible'; Why = 'sobra'; Command = 'a.exe'; Source = 'Registro' })
+            $o.Startup = $names::GetName(@($c.StartupPanel.Children | Where-Object { $_.Tag -is [hashtable] })[0])
+            Show-JuicerGuiDebloat @(@{ Name = 'x.noticias'; Title = 'Noticias'; What = 'Titulares del día.'; Class = 'Seguro'; Need = ''; Retired = '' }, @{ Name = 'x.xbox'; Title = 'Xbox'; What = 'La tienda de juegos.'; Class = 'Seguro'; Need = 'juegas con Game Pass'; Retired = '' })
+            $o.App = $names::GetName($script:Gui.AppChecks['x.xbox'].Check)
+            $o.Lines = @($script:Gui.AppChecks['x.noticias'].Check.Content.Children | ForEach-Object { [string]$_.Text })
+            $o.Needed = @($script:Gui.AppChecks['x.xbox'].Check.Content.Children | ForEach-Object { [string]$_.Text })
+            Show-JuicerGuiGallery @(@{ Id = 'custom:uno'; Name = 'Uno'; Launcher = 'custom'; Dir = 'C:\x'; Exe = 'C:\x\uno.exe'; ExeName = 'uno.exe'; Fps = 171 })
+            $o.Tile = $names::GetName($script:Gui.Sections[0].Tiles[0].Button)
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Bare | Should -BeNullOrEmpty
+        $r.Startup | Should -Be 'Asistente, prescindible'
+        $r.App | Should -Be 'Xbox, necesaria en este equipo'
+        $r.Lines | Should -Be @('Noticias', 'Titulares del día.')
+        $r.Needed | Should -Be @('Xbox', 'La tienda de juegos.', 'Necesaria aquí: juegas con Game Pass')
+        $r.Tile | Should -BeLike 'Uno: ?*'
+    }
+
+    It 'lo que se hizo queda escrito en Empezar, y lo que falta para completarlo, con su botón' {
+        $r = Invoke-InWindow {
+            $states = @{}
+            foreach ($t in @(Get-JuicerCatalog)) { $states[$t.Id] = @{ State = 'Pendiente'; Reason = ''; Undoable = $false } }
+            $script:Gui.Snapshot = @{ States = $states; Dns = @(); Changes = @{}; Drift = @(); SystemRestoreOff = $false }
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $c.Tabs.SelectedItem = $c.TabHome
+            $one = { param($Id, $Outcome, $Reboot, $Message) @{ Id = $Id; Title = "Título de $Id"; Outcome = $Outcome; Message = [string]$Message; Reboot = $Reboot; Changes = @() } }
+            $end = { param($Results, [bool]$Undo) Complete-JuicerGuiRun @{ Results = $Results; Rp = $null; Pending = $null; Only = $false; Undo = $Undo; Snapshot = @{ States = $states.Clone(); Dns = @(); Changes = @{}; Drift = @() } } }
+            $look = {
+                @{
+                    Card = [string]$c.HomeResult.Visibility; Title = [string]$c.HomeResultTitle.Text; Errors = [string]$c.HomeResultErrors.Text; Said = @($script:Gui.Silent).Count
+                    Note = [string]$c.RebootNote.Text; Button = [string]$c.BtnReboot.Visibility; There = [string]$c.BtnHomeReboot.Visibility; Label = [string]$c.BtnReboot.Content
+                }
+            }
+            $o = @{ Before = (& $look) }
+            & $end @((& $one 'juegos.modo' 'Aplicado' 'No'), (& $one 'juegos.hags' 'Aplicado' 'Reinicio')) $false
+            $o.Good = & $look
+            Invoke-GuiButton 'BtnHomeResultAll'
+            $o.All = [string]$script:Gui.Silent[-1]
+            Invoke-GuiButton 'BtnHomeResultClose'
+            $o.Closed = & $look
+            # Something went wrong: it is in the card, and a message says it too.
+            & $end @((& $one 'ui.carpetas' 'Error' 'No' 'Acceso denegado.')) $false
+            $o.Bad = & $look
+            # In another tab the card is not in sight.
+            $c.Tabs.SelectedItem = $c.TabDeshacer
+            & $end @((& $one 'juegos.hags' 'Deshecho' 'Reinicio')) $true
+            $o.Undone = & $look
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Before.Card | Should -Be 'Collapsed'
+        $r.Before.Button | Should -Be 'Collapsed'
+        $r.Good.Card | Should -Be 'Visible'
+        $r.Good.Title | Should -Be 'Hecho: 2 cambios aplicados'
+        $r.Good.Said | Should -Be 0 -Because 'ya lo dice la tarjeta'
+        $r.Good.Note | Should -Be 'Reinicia para completar 1 cambio'
+        $r.Good.Button | Should -Be 'Visible'
+        $r.Good.There | Should -Be 'Visible'
+        $r.Good.Label | Should -Be 'Reiniciar…'
+        $r.All | Should -BeLike '*Título de juegos.modo*Título de juegos.hags*'
+        $r.Closed.Card | Should -Be 'Collapsed'
+        $r.Closed.Button | Should -Be 'Visible' -Because 'reiniciar sigue haciendo falta'
+        $r.Bad.Title | Should -Be 'No se ha podido hacer'
+        $r.Bad.Errors | Should -Be '✗ Título de ui.carpetas: Acceso denegado.'
+        $r.Bad.Said | Should -Be ($r.Closed.Said + 1)
+        $r.Undone.Said | Should -Be ($r.Bad.Said + 1)
+        $r.Undone.Note | Should -Be ''
+        $r.Undone.Button | Should -Be 'Collapsed'
+    }
+
+    It 'tiene su icono, y si Windows no deja oscurecer la barra del título se abre igual' {
+        $r = Invoke-InWindow {
+            function script:Set-JuicerDarkTitle { $script:Gui.Dark = $true; throw 'no se puede' }
+            $o = @{ Icon = [bool]$script:Gui.Window.Icon }
+            # Its handle, without showing it: that is when the title bar is asked for.
+            $o.Handle = (New-Object System.Windows.Interop.WindowInteropHelper $script:Gui.Window).EnsureHandle().ToInt64()
+            $o.Asked = [bool]$script:Gui.Dark
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Icon | Should -BeTrue
+        $r.Handle | Should -Not -Be 0
+        $r.Asked | Should -BeTrue
+    }
+
+    It 'con el panel del frame pacer abierto en una ventana pequeña se llega a todo, y los juegos siguen debajo' {
+        $r = Invoke-InWindow {
+            # Something else running: what going to a tab asks for only waits.
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $script:Gui.GamesLoaded = $true
+            Set-JuicerGuiAdvanced $true
+            Show-JuicerGuiGallery @(1..6 | ForEach-Object { @{ Id = "custom:j$_"; Name = "Juego $_"; Launcher = 'custom'; Dir = 'C:\x'; Exe = "C:\x\j$_.exe"; ExeName = "j$_.exe" } })
+            Show-JuicerGuiGames @(1..6 | ForEach-Object { @{ Path = "D:\Biblioteca$_"; Launcher = 'Steam'; State = 'Pendiente' } })
+            $c.Tabs.SelectedItem = $c.TabJuegos
+            Set-GuiSize 960 620
+            Invoke-GuiButton 'BtnPacerOptions'
+            Set-GuiSize 960 620
+            $view = $c.GalleryScroll
+            $o = @{ Height = $view.ActualHeight; Width = $view.ActualWidth; Hidden = $view.ScrollableHeight; Opened = Get-GuiBox $c.PacerOptions $view }
+            # The last buttons of the panel, and the last game under it.
+            $last = @{ Button = $c.BtnLibFolder; Game = $script:Gui.Sections[-1].Tiles[-1].Button }
+            foreach ($name in $last.Keys) {
+                $last[$name].BringIntoView()
+                Set-GuiSize 960 620
+                $o[$name] = Get-GuiBox $last[$name] $view
+            }
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Hidden | Should -BeGreaterThan 0 -Because 'no cabe entero, y se tiene que poder bajar'
+        $r.Opened.Top | Should -BeGreaterThan -1.5
+        $r.Opened.Top | Should -BeLessThan ($r.Height - 60) -Because 'al abrirlo se ve'
+        foreach ($name in 'Button', 'Game') {
+            $r[$name].Top | Should -BeGreaterThan -1.5 -Because $name
+            $r[$name].Bottom | Should -BeLessThan ($r.Height + 1.5) -Because $name
+            $r[$name].Right | Should -BeLessThan ($r.Width + 1.5) -Because $name
+        }
+    }
+
+    It 'Ajustes se abre por lo que queda por hacer, con cuántos hay de cada, y si no queda nada lo dice' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $states = @{}
+            foreach ($t in @(Get-JuicerCatalog)) { $states[$t.Id] = @{ State = 'Aplicado'; Reason = ''; Undoable = $false } }
+            foreach ($id in 'ui.carpetas', 'juegos.modo') { $states[$id] = @{ State = 'Pendiente'; Reason = ''; Undoable = $false } }
+            $script:Gui.Snapshot = @{ States = $states; Dns = @(); Changes = @{}; Drift = @(); SystemRestoreOff = $false }
+            $script:Gui.Advice = @{ 'juegos.modo' = @{ Verdict = 'Recomendado'; Reason = 'x' } }
+            Show-JuicerGuiTweaks
+            $seen = { foreach ($g in $script:Gui.TweakGroups) { foreach ($e in $g.Items) { if ([string]$e.Check.Visibility -eq 'Visible') { [string]$e.Tweak.Id } } } }
+            $text = { param([string]$Id) (@($script:Gui.Checks[$Id].Content.Inlines | ForEach-Object { [string]$_.Text }) -join '') }
+            $o = @{ All = $script:Gui.Checks.Count; Seen = @(& $seen); Todo = (& $text 'juegos.modo'); None = [string]$c.TweakNone.Visibility }
+            $o.Shows = @($c.TweakShow.Items | ForEach-Object { [string]$_.Content })
+            # Both done, one of them by Win Juicer.
+            $states['juegos.modo'] = @{ State = 'Aplicado'; Reason = ''; Undoable = $true }
+            $states['ui.carpetas'] = @{ State = 'Aplicado'; Reason = ''; Undoable = $false }
+            Show-JuicerGuiTweaks
+            $o.Done = (& $text 'juegos.modo')
+            $o.WasSo = (& $text 'ui.carpetas')
+            $o.SeenAfter = @(& $seen).Count
+            $o.Empty = [string]$c.TweakNone.Text
+            $c.TweakSearch.Text = 'carpetas'
+            $o.EmptySearch = [string]$c.TweakNone.Text
+            $c.TweakShow.SelectedIndex = 1
+            $o.Found = @(& $seen) -contains 'ui.carpetas'
+            $o.NoneNow = [string]$c.TweakNone.Visibility
+            # «No hacemos» has nothing to read again, and F5 does not go looking for something else.
+            Set-JuicerGuiAdvanced $true
+            $script:Gui.Ready = $true
+            $c.Tabs.SelectedItem = $c.TabMitos
+            $script:Gui.Queue.Clear()
+            $o.F5 = Invoke-JuicerGuiKey 'F5' $false
+            $o.F5Queue = $script:Gui.Queue.Count
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Seen | Should -Be @('juegos.modo', 'ui.carpetas')
+        $r.None | Should -Be 'Collapsed'
+        $r.Shows[0] | Should -Be 'Sin aplicar (2)'
+        $r.Shows[1] | Should -Be "Todos ($($r.All))"
+        $r.Shows[2] | Should -Be "Aplicados ($($r.All - 2))"
+        $r.Shows[3] | Should -Be 'Recomendados para este equipo (1)'
+        $r.Shows[4] | Should -Be 'Sólo los seleccionados'
+        $r.Todo[0] | Should -Be ([char]0x2605)
+        $r.Done | Should -Not -BeLike "$([char]0x2605)*"
+        $r.Done | Should -BeLike '*aplicado'
+        $r.WasSo | Should -BeLike '*ya estaba así'
+        $r.SeenAfter | Should -Be 0
+        $r.Empty | Should -Be "No queda nada por aplicar en este equipo. Con «Todos» en «Mostrar» salen $($r.All)."
+        $r.EmptySearch | Should -BeLike 'Nada de lo que queda por aplicar coincide.*'
+        $r.Found | Should -BeTrue
+        $r.NoneNow | Should -Be 'Collapsed'
+        $r.F5 | Should -BeTrue
+        $r.F5Queue | Should -Be 0
+    }
+
+    It 'los detalles se quedan con lo que se ha pulsado, y dicen lo que acaba de pasar' {
+        $r = Invoke-InWindow {
+            $states = @{}
+            foreach ($t in @(Get-JuicerCatalog)) { $states[$t.Id] = @{ State = 'Pendiente'; Reason = ''; Undoable = $false } }
+            $script:Gui.Snapshot = @{ States = $states; Dns = @(); Changes = @{}; Drift = @(); SystemRestoreOff = $false }
+            $script:Gui.ChangesPending = $true
+            Show-JuicerGuiTweaks
+            $text = { @($c.TweakDetail.Children | ForEach-Object { [string]$_.Text }) -join "`n" }
+            $title = { [string]$c.TweakDetail.Children[0].Text }
+            $folders = [string](Find-JuicerTweak 'ui.carpetas').Title
+            Show-JuicerGuiTweakDetail 'juegos.modo' -Hover
+            Show-JuicerGuiTweakDetail 'ui.carpetas' -Hover
+            $o = @{ Mouse = (& $title) -eq $folders; Free = [string]$c.DetailPin.Visibility }
+            Show-JuicerGuiTweakDetail 'ui.carpetas' -Focus
+            Show-JuicerGuiTweakDetail 'juegos.modo' -Hover
+            $o.Stays = (& $title) -eq $folders
+            $o.Pinned = [string]$c.DetailPin.Visibility
+            $o.Waiting = & $text
+            $script:Gui.ChangesPending = $false
+            $states['ui.carpetas'] = @{ State = 'Aplicado'; Reason = ''; Undoable = $true }
+            Show-JuicerGuiTweaks
+            $o.After = & $text
+            $c.TweakSearch.Text = 'juego'
+            $o.Unpinned = [string]$c.DetailPin.Visibility
+            Show-JuicerGuiTweakDetail 'juegos.modo' -Hover
+            $o.Moves = (& $title) -ne $folders
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Mouse | Should -BeTrue
+        $r.Free | Should -Be 'Collapsed'
+        $r.Stays | Should -BeTrue
+        $r.Pinned | Should -Be 'Visible'
+        $r.Waiting | Should -BeLike '*Sin aplicar.*(calculando…)*'
+        $r.After | Should -BeLike '*Aplicado por Win Juicer*'
+        $r.After | Should -Not -BeLike '*(calculando…)*'
+        $r.Unpinned | Should -Be 'Collapsed'
+        $r.Moves | Should -BeTrue
+    }
+
+    It 'lo que actúa al momento es un interruptor, y se ve si está puesto sin fijarse en el color' {
+        $r = Invoke-InWindow {
+            $states = @{}
+            foreach ($t in @(Get-JuicerCatalog)) { $states[$t.Id] = @{ State = 'Pendiente'; Reason = ''; Undoable = $false } }
+            $script:Gui.Snapshot = @{ States = $states; Dns = @(); Changes = @{}; Drift = @(); SystemRestoreOff = $false }
+            Show-JuicerGuiTweaks
+            Show-JuicerGuiStartup @(@{ Id = 'run:a'; Name = 'Asistente'; Kind = 'Run'; Enabled = $true; Verdict = 'Prescindible'; Why = 'sobra'; Command = 'a.exe'; Source = 'Registro' })
+            Set-GuiSize 1220 800
+            $part = { param($Box, [string]$Name) [void]$Box.ApplyTemplate(); if ($Box.Template) { $Box.Template.FindName($Name, $Box) } }
+            $switches = @{ Preferencia = $c.PrefPanel.Children[0]; Componente = $c.CompPanel.Children[0]; Arranque = @($c.StartupPanel.Children | Where-Object { $_.Tag -is [hashtable] })[0] }
+            foreach ($n in 'ChkUpkeep', 'GamePacerOn', 'GamePrudent', 'GameGpuOn', 'GamePrioOn') { $switches[$n] = $c[$n] }
+            $ring = $script:Gui.Window.FindResource('FocusRing')
+            $o = @{ Boxes = @(); NoRing = @(); Off = @(); On = @(); Count = $switches.Count }
+            foreach ($n in $switches.Keys) {
+                $box = $switches[$n]
+                if (-not (& $part $box 'Track')) { $o.Boxes += $n; continue }
+                if (-not [object]::Equals($box.FocusVisualStyle, $ring)) { $o.NoRing += $n }
+                foreach ($on in $false, $true) {
+                    $box.IsChecked = $on
+                    $look = '{0} {1}' -f (& $part $box 'Knob').HorizontalAlignment, (& $part $box 'Mark').Visibility
+                    if ($on) { if ($look -ne 'Right Visible') { $o.On += "$n $look" } } elseif ($look -ne 'Left Collapsed') { $o.Off += "$n $look" }
+                }
+            }
+            # What is ticked to be applied later is still a box.
+            $o.Ticks = @(foreach ($box in $script:Gui.Checks['ui.carpetas'], $c.ChkRestorePoint) { [bool](& $part $box 'Track') })
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Count | Should -Be 8
+        $r.Boxes | Should -BeNullOrEmpty
+        $r.NoRing | Should -BeNullOrEmpty
+        $r.Off | Should -BeNullOrEmpty
+        $r.On | Should -BeNullOrEmpty
+        $r.Ticks | Should -Be @($false, $false)
+    }
+
+    It 'activar lo que cuesta pregunta, y con «No» o si falla el interruptor vuelve a su sitio' {
+        $r = Invoke-InWindow {
+            $states = @{}
+            foreach ($t in @(Get-JuicerCatalog)) { $states[$t.Id] = @{ State = 'Pendiente'; Reason = ''; Undoable = $false } }
+            $script:Gui.Snapshot = @{ States = $states; Dns = @(); Changes = @{}; Drift = @(); SystemRestoreOff = $false }
+            Show-JuicerGuiToggleLists
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $box = { param([string]$Id) @($c.PrefPanel.Children) + @($c.CompPanel.Children) | Where-Object { [string]$_.Tag -eq $Id } }
+            # As a click leaves it before anything is asked.
+            $wsl = & $box 'comp.wsl'
+            $wsl.IsChecked = $true
+            Invoke-JuicerGuiToggle 'comp.wsl' $true
+            $o = @{ Asked = [string]@($script:Gui.Silent)[-1]; Queued = $script:Gui.Queue.Count; Back = [bool]$wsl.IsChecked }
+            # Turning it off, or a preference: there is nothing to warn of.
+            $before = @($script:Gui.Silent).Count
+            Invoke-JuicerGuiToggle 'comp.wsl' $false
+            (& $box 'pref.extensiones').IsChecked = $true
+            Invoke-JuicerGuiToggle 'pref.extensiones' $true
+            $o.Free = @($script:Gui.Silent).Count - $before
+            $o.Waiting = @($script:Gui.Queue[0].Arguments.Toggles).Count
+            # And it failed: what Windows has, not what was clicked.
+            $failed = $script:Gui.Queue[0].Failed
+            $script:Gui.Queue.Clear()
+            & $failed
+            $o.Redrawn = [bool](& $box 'pref.extensiones').IsChecked
+            function script:Confirm-JuicerGui { $true }
+            Invoke-JuicerGuiToggle 'comp.wsl' $true
+            $o.Yes = [string]$script:Gui.Queue[0].Arguments.Toggles[0].Id
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Asked | Should -BeLike '*hipervisor*'
+        $r.Queued | Should -Be 0
+        $r.Back | Should -BeFalse
+        $r.Free | Should -Be 0
+        $r.Waiting | Should -Be 2
+        $r.Redrawn | Should -BeFalse
+        $r.Yes | Should -Be 'comp.wsl'
+    }
+
+    It 'el Explorador se reinicia una vez, cuando se quiera, y no después de cada preferencia' {
+        $r = Invoke-InWindow {
+            $script:Gui.Snapshot = @{ States = @{}; Dns = @(); Changes = @{}; Drift = @(); SystemRestoreOff = $false }
+            $o = @{ Before = [string]$c.BtnExplorer.Visibility }
+            foreach ($id in 'pref.extensiones', 'pref.ocultos') {
+                $done = @{ Id = $id; Title = $id; Outcome = 'Aplicado'; Message = ''; Reboot = 'Explorador'; Changes = @() }
+                Complete-JuicerGuiRun @{ Results = @($done); Rp = $null; Pending = $null; Only = $true; Undo = $false; Snapshot = @{ States = @{ $id = @{ State = 'Aplicado'; Reason = ''; Undoable = $true } }; Dns = @(); Changes = @{}; Drift = @(); Partial = $true; Ids = @($id) } }
+            }
+            $o.Messages = @($script:Gui.Silent).Count
+            $o.Shown = [string]$c.BtnExplorer.Visibility
+            $o.Says = [string]$c.BtnExplorer.Content
+            function script:Start-JuicerGuiTask {
+                param($Status, $Work, $Arguments, $Done, [switch]$First, [switch]$Quiet, $Failed, $Key, [switch]$Dequeued)
+                $script:Gui.Options = "$Status$Arguments$First$Quiet$Failed$Key$Dequeued"
+                $script:Gui.Asked = $Work
+                & $Done @{ Back = $true }
+            }
+            # «No», and then «Sí».
+            Invoke-GuiButton 'BtnExplorer'
+            $o.No = "$($script:Gui.Asked) $($c.BtnExplorer.Visibility)"
+            function script:Confirm-JuicerGui { $true }
+            Invoke-GuiButton 'BtnExplorer'
+            $o.Yes = "$($script:Gui.Asked) $($c.BtnExplorer.Visibility)"
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Before | Should -Be 'Collapsed'
+        $r.Messages | Should -Be 0
+        $r.Shown | Should -Be 'Visible'
+        $r.Says | Should -BeLike '*(2 cambios)'
+        $r.No | Should -Be ' Visible'
+        $r.Yes | Should -Be 'Explorer Collapsed'
+    }
+
+    It 'Intro en una casilla con su botón al lado es pulsarlo, y con una lista abierta las teclas son de la lista' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $script:Gui.GamesLoaded = $true
+            $game = @{ Id = 'custom:uno'; Name = 'Uno'; Launcher = 'custom'; Dir = 'C:\x'; Exe = 'C:\x\uno.exe'; ExeName = 'uno.exe'; Fps = 171 }
+            Show-JuicerGuiGallery @($game)
+            $c.Tabs.SelectedItem = $c.TabJuegos
+            $script:Gui.Game = $game
+            $c.GalleryPage.Visibility = 'Collapsed'
+            $c.GamePage.Visibility = 'Visible'
+            Show-JuicerGuiGamePage @{ Game = $game; Engine = 'nvidia'; Priority = 'Fluidez'; Manual = 0; Auto = @{ Fps = 171; Why = 'x'; Calibrated = $false }; TwoGpus = $false; Tips = @() }
+            $script:Gui.Queue.Clear()
+            $o = @{ Quiet = [string]$c.GameFpsHint.Visibility }
+            $c.GameFps.Text = '144'
+            $o.Hint = [string]$c.GameFpsHint.Visibility
+            $o.Enter = Invoke-JuicerGuiKey 'Return' $false $c.GameFps
+            $o.Queued = @($script:Gui.Queue | ForEach-Object { "$($_.Work) $($_.Arguments.Action) $($_.Arguments.Value)" })
+            $script:Gui.Queue.Clear()
+            # Off, Enter does not press it either; and in a search box it is nobody's.
+            Set-JuicerGuiButton 'BtnGameFpsSet' $false 'Todavía no.'
+            $o.Off = Invoke-JuicerGuiKey 'Return' $false $c.GameFps
+            $o.Search = Invoke-JuicerGuiKey 'Return' $false $c.GameSearch
+            $o.Nothing = $script:Gui.Queue.Count
+            $c.GameFps.Text = ''
+            $o.Cleared = [string]$c.GameFpsHint.Visibility
+            # Esc on the entry of an open list closes the list; anywhere else, the page.
+            $o.List = Invoke-JuicerGuiKey 'Escape' $false $c.GameCalSeconds.Items[0]
+            $o.Still = [string]$c.GamePage.Visibility
+            $o.Page = Invoke-JuicerGuiKey 'Escape' $false $c.GameFps
+            $o.Closed = [string]$c.GamePage.Visibility
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Quiet | Should -Be 'Collapsed'
+        $r.Hint | Should -Be 'Visible'
+        $r.Enter | Should -BeTrue
+        $r.Queued | Should -Be @('GameAction Fps 144')
+        $r.Off | Should -BeFalse
+        $r.Search | Should -BeFalse
+        $r.Nothing | Should -Be 0
+        $r.Cleared | Should -Be 'Collapsed'
+        $r.List | Should -BeFalse
+        $r.Still | Should -Be 'Visible'
+        $r.Page | Should -BeTrue
+        $r.Closed | Should -Be 'Collapsed'
+    }
+
+    It 'en las listas del frame pacer cuenta lo que se elige, no por dónde se pasa, y la rueda mueve la página' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            Show-JuicerGuiLimiter @{ Backend = 'nvidia'; Monitor = 'x'; Cap = $null; Mode = 'Automatico'; Limits = @(); Engine = 'Auto'; Engines = @('nvidia', 'rtss'); Calibrated = @(); Conflicts = @(); SuggestRtss = $false }
+            $list = $c.PacerEngine
+            $c.Tabs.SelectedItem = $c.TabHome
+            $script:Gui.Queue.Clear()
+            # Down with the arrows: nothing yet.
+            $list.SelectedIndex = 1
+            $list.SelectedIndex = 2
+            $o = @{ Passing = $script:Gui.Queue.Count }
+            $o.Key = Invoke-JuicerGuiKey 'Return' $false $list
+            Invoke-JuicerGuiPacerChoice 'PacerEngine'
+            $o.Chosen = @($script:Gui.Queue | ForEach-Object { "$($_.Work) $($_.Arguments.Engine)" })
+            # It failed: the one there was.
+            $failed = $script:Gui.Queue[0].Failed
+            $script:Gui.Queue.Clear()
+            & $failed
+            $o.Back = [string]$list.SelectedItem.Tag
+            Invoke-JuicerGuiPacerChoice 'PacerEngine'
+            $o.Same = $script:Gui.Queue.Count
+            # The wheel over a list that is closed.
+            $element = 'System.Windows.UIElement' -as [type]
+            $mouse = ('System.Windows.Input.InputManager' -as [type])::Current.PrimaryMouseDevice
+            $turn = New-Object System.Windows.Input.MouseWheelEventArgs -ArgumentList @($mouse, 0, -120)
+            $turn.RoutedEvent = $element::PreviewMouseWheelEvent
+            $list.Parent.Add_MouseWheel({ $script:Gui.Wheel = $_.Delta })
+            $list.RaiseEvent($turn)
+            $o.Wheel = @([string]$turn.Handled, [string]$script:Gui.Wheel, [string]$list.SelectedItem.Tag)
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Passing | Should -Be 0
+        $r.Key | Should -BeTrue
+        $r.Chosen | Should -Be @('Limiter rtss')
+        $r.Back | Should -Be 'Auto'
+        $r.Same | Should -Be 0
+        $r.Wheel | Should -Be @('True', '-120', 'Auto')
+    }
+
+    It 'Deshacer pregunta con la lista, empieza por lo último, y deja quitar la app que ya no se puede reinstalar' {
+        $r = Invoke-InWindow {
+            $script:Gui.Undoable = @(
+                @{ Id = 'a'; Title = 'Uno'; Reboot = 'No'; AppliedAt = '2024-05-01T10:00:00' }
+                @{ Id = 'b'; Title = 'Dos'; Reboot = 'Reinicio'; AppliedAt = '2024-05-01T10:01:00'; LastAppliedAt = '2024-05-03T12:00:00' }
+                @{ Id = 'c'; Title = 'Tres'; Reboot = 'No'; AppliedAt = '2024-05-02T09:30:00'; LastAppliedAt = '2024-05-02T09:30:01' }
+                @{ Id = 'app:Microsoft.WindowsMaps'; Title = 'Quitar Mapas'; Reboot = 'No'; AppliedAt = '2024-04-30T09:30:00' }
+            )
+            function script:Read-JuicerJournalSafe { , @($script:Gui.Undoable) }
+            Show-JuicerGuiUndo
+            $rows = @($c.UndoPanel.Children)
+            $heads = @($rows | Where-Object { $_.GetType().Name -eq 'DockPanel' -and $_.Children[0].GetType().Name -eq 'StackPanel' })
+            $o = @{ Heads = @($heads | ForEach-Object { [string]$_.Children[1].Text }); First = [string]$rows[1].Tag }
+            $o.Again = @($rows[3].Content.Inlines | ForEach-Object { [string]$_.Text }) -join ''
+            $o.Once = @($rows[1].Content.Inlines | ForEach-Object { [string]$_.Text }) -join ''
+            $click = { param($Button) $Button.RaiseEvent((New-Object System.Windows.RoutedEventArgs -ArgumentList (('System.Windows.Controls.Primitives.ButtonBase' -as [type])::ClickEvent))) }
+            # «todos» of the second group: its two, and the button says how many.
+            & $click $heads[1].Children[0].Children[0]
+            $o.Count = [string]$c.BtnUndoChecked.Content
+            Show-JuicerGuiUndo
+            $o.Kept = [string]$c.BtnUndoChecked.Content
+            Invoke-GuiButton 'BtnUndoChecked'
+            $o.Asked = [string]@($script:Gui.Silent)[-1]
+            $o.Started = [bool]$script:Gui.Task
+            # The app the Store no longer has: its row has the way out.
+            $gone = @(@($c.UndoPanel.Children)[-1].Children)[0]
+            $o.Way = [string]$gone.Content
+            & $click $gone
+            $o.Gone = [string]@($script:Gui.Silent)[-1]
+            $o.StartedToo = [bool]$script:Gui.Task
+            # Bringing it back has just failed: the same is offered after saying it.
+            $bad = @{ Id = 'app:Microsoft.WindowsMaps'; Title = 'Quitar Mapas'; Outcome = 'Error'; Message = (Format-JuicerAppGone 'Microsoft.WindowsMaps'); Reboot = 'No'; Changes = @() }
+            $told = @($script:Gui.Silent).Count
+            Complete-JuicerGuiRun @{ Results = @($bad); Rp = $null; Pending = $null; Only = $false; Undo = $true; Snapshot = @{ States = @{}; Dns = @(); Changes = @{}; Drift = @() } }
+            $o.Offered = @(@($script:Gui.Silent) | Select-Object -Skip $told)[-1]
+            function script:Confirm-JuicerGui { $true }
+            function script:Start-JuicerGuiTask {
+                param($Status, $Work, $Arguments, $Done, [switch]$First, [switch]$Quiet, $Failed, $Key, [switch]$Dequeued)
+                $script:Gui.Options = "$Status$First$Quiet$Failed$Key$Dequeued$Done"
+                $script:Gui.Asked = @{ Work = $Work; Arguments = $Arguments }
+            }
+            Invoke-GuiButton 'BtnUndoChecked'
+            $o.Ids = @($script:Gui.Asked.Arguments.Undo)
+            Invoke-JuicerGuiForgetApp @('app:Microsoft.WindowsMaps')
+            $o.Forget = "$($script:Gui.Asked.Work) $($script:Gui.Asked.Arguments.Ids)"
+            # Nothing left: it says what will be here, and the buttons are off.
+            $script:Gui.Undoable = @()
+            Show-JuicerGuiUndo
+            $o.Empty = [string]$c.UndoPanel.Children[0].Text
+            $o.Off = @($c.BtnUndoAll.IsEnabled, $c.BtnUndoChecked.IsEnabled)
+            $o.Label = [string]$c.BtnUndoChecked.Content
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Heads | Should -Be @('2 de mayo de 2024, 9:30 · 1 cambio', '1 de mayo de 2024, 10:00 · 2 cambios', '30 de abril de 2024, 9:30 · 1 cambio')
+        $r.First | Should -Be 'c'
+        $r.Again | Should -BeLike 'Dos*reinicio*aplicado otra vez: 3 de mayo de 2024, 12:00'
+        $r.Once | Should -Be 'Tres'
+        $r.Count | Should -Be 'Deshacer seleccionados (2)'
+        $r.Kept | Should -Be 'Deshacer seleccionados (2)' -Because 'dibujar la lista otra vez no quita lo marcado'
+        $r.Asked | Should -BeLike '*· Dos*· Uno*'
+        $r.Started | Should -BeFalse
+        $r.Way | Should -Be 'Quitar de la lista'
+        $r.Gone | Should -BeLike '*Mapas no se puede reinstalar*'
+        $r.StartedToo | Should -BeFalse
+        $r.Offered | Should -BeLike '*Mapas no se puede reinstalar*'
+        $r.Ids | Should -Be @('b', 'a')
+        $r.Forget | Should -Be 'ForgetApp app:Microsoft.WindowsMaps'
+        $r.Empty | Should -BeLike 'Todavía no hay nada que deshacer*'
+        $r.Off | Should -Be @($false, $false)
+        $r.Label | Should -Be 'Deshacer seleccionados'
+    }
+
+    It 'una portada hecha aquí no repite el nombre que ya va debajo, y restablecer Windows Update dice lo que hace' {
+        $r = Invoke-InWindow {
+            $cover = New-JuicerGuiCoverVisual @{ Id = 'custom:nadie'; Name = 'portal dos' } 150 225
+            $o = @{ Cover = @($cover.Children | ForEach-Object { [string]$_.Text }) }
+            Invoke-GuiButton 'BtnWuReset'
+            $o.Reset = ([string]@($script:Gui.Silent)[-1]).Contains((Get-JuicerUpdateResetWarning))
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Cover | Should -Be @('P')
+        $r.Reset | Should -BeTrue
+    }
+
+    It 'las novedades salen una vez, y no la primera vez que se abre Win Juicer' {
+        $r = Invoke-InWindow {
+            $path = Get-JuicerUiPrefsPath
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            $old = @{ Title = '1 de mayo de 2024'; Date = [datetime]'2024-05-01'; Lines = @('Uno.') }
+            $new = @{ Title = '3 de mayo de 2024'; Date = [datetime]'2024-05-03'; Lines = @('Dos.', 'Tres.', 'Cuatro.', 'Cinco.') }
+            $script:Gui.Notes = @($old)
+            function script:Get-JuicerNews { $script:Gui.Notes }
+            function script:Read-JuicerJournalSafe { , @() }
+            $see = {
+                $script:Gui.News = $null
+                Read-JuicerGuiNews (Read-JuicerUiPrefs)
+                Show-JuicerGuiNews
+                Save-JuicerGuiNewsSeen
+                "$($c.NewsCard.Visibility)/$($c.NewsTitle.Text)/$($c.BtnNewsAll.Visibility)"
+            }
+            $o = @{ First = (& $see); Kept = (Read-JuicerUiPrefs).NewsSeen }
+            $script:Gui.Notes = @($new, $old)
+            $o.Update = & $see
+            Invoke-GuiButton 'BtnNewsAll'
+            $o.All = [string]@($script:Gui.Silent)[-1]
+            Invoke-GuiButton 'BtnNewsClose'
+            $o.Closed = [string]$c.NewsCard.Visibility
+            $o.Again = & $see
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.First | Should -BeLike 'Collapsed/*'
+        $r.Kept | Should -Be '1 de mayo de 2024'
+        $r.Update | Should -Be 'Visible/Novedades del 3 de mayo de 2024/Visible'
+        $r.All | Should -BeLike '*Dos.*Cinco.'
+        $r.All | Should -Not -Match 'Uno'
+        $r.Closed | Should -Be 'Collapsed'
+        $r.Again | Should -BeLike 'Collapsed/*'
+    }
+
+    It '«Listo para jugar» se arregla con su botón, preguntando, y cada problema lleva a su pestaña' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            function script:Open-JuicerSettingsPage {
+                param($Uri)
+                $script:Gui.Door = $Uri
+            }
+            function script:Save-JuicerUiPrefs {
+                param($Values)
+                $script:Gui.Saved = $Values
+            }
+            $script:Gui.Snapshot = @{ States = @{ 'juegos.grabacion' = @{ State = 'Pendiente' } }; Dns = @(); Changes = @{}; Drift = @() }
+            $script:Gui.ReadyLines = @(
+                @{ Key = 'grabacion'; Ok = $false; Title = 'Game Bar graba'; Reason = 'Largo, con el nombre del ajuste.'; Plain = 'Corto.'; Fix = 'juegos.grabacion' }
+                @{ Key = 'monitor'; Ok = $false; Title = 'Monitor a 60 Hz'; Reason = 'Se cambia así.'; Open = 'ms-settings:display-advanced' }
+                @{ Key = 'rebar'; Ok = $false; Title = 'Resizable BAR desactivado'; Reason = 'En la BIOS.' }
+            )
+            Show-JuicerGuiReady
+            $click = { param($Button) $Button.RaiseEvent((New-Object System.Windows.RoutedEventArgs -ArgumentList (('System.Windows.Controls.Primitives.ButtonBase' -as [type])::ClickEvent))) }
+            $rows = @($c.ReadyPanel.Children)
+            $o = @{ Parts = @($rows | ForEach-Object { $_.Children.Count }); Labels = @($rows[0, 1] | ForEach-Object { [string]$_.Children[2].Content }); Why = @($rows | ForEach-Object { [string]$_.Children[1].Text }) }
+            $o.Names = @($rows[0, 1] | ForEach-Object { ('System.Windows.Automation.AutomationProperties' -as [type])::GetName($_.Children[2]) })
+            & $click $rows[0].Children[2]
+            $o.Asked = [string]@($script:Gui.Silent)[-1]
+            $o.Queued = $script:Gui.Queue.Count
+            & $click $rows[1].Children[2]
+            $o.Door = $script:Gui.Door
+            # A finding with nothing to apply: to its tab, which in the simple window was hidden.
+            Set-JuicerGuiAdvanced $false
+            $card = New-JuicerFindingCard @{ Area = 'Disco'; Severity = 'Alto'; Title = 'Queda poco espacio'; Detail = 'x'; Fix = ''; Go = 'TabMantenimiento' }
+            $button = @($card.Child.Children)[-1]
+            $o.Go = [string]$button.Content
+            & $click $button
+            $o.Tab = [object]::Equals($c.Tabs.SelectedItem, $c.TabMantenimiento)
+            $o.Mode = @([bool]$script:Gui.Advanced, [bool]$script:Gui.Saved.Advanced)
+            $o.None = @((New-JuicerFindingCard @{ Area = 'x'; Severity = 'Info'; Title = 'x'; Detail = ''; Fix = '' }).Child.Children | Where-Object { $_.GetType().Name -eq 'Button' }).Count
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Parts | Should -Be @(3, 3, 2)
+        $r.Labels | Should -Be @('Desactivar la grabación', 'Abrir Configuración')
+        $r.Why | Should -Be @('Corto.', 'Se cambia así.', 'En la BIOS.')
+        $r.Names[0] | Should -Be 'Desactivar la grabación: Game Bar graba'
+        $r.Asked | Should -BeLike '*Se aplicará 1 cambio*Qué cuesta: Ya no podrás grabar*'
+        $r.Queued | Should -Be 0 -Because 'se ha dicho que no'
+        $r.Door | Should -Be 'ms-settings:display-advanced'
+        $r.Go | Should -Be 'Ir a Mantenimiento'
+        $r.Tab | Should -BeTrue
+        $r.Mode | Should -Be @($true, $true)
+        $r.None | Should -Be 0
+    }
+
+    It 'la prueba de conexión dice antes con quién contacta, y su resultado queda arriba del todo en Equipo' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Frames'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $false; Key = 'x' }
+            function script:Format-JuicerHardwareSummary { 'Un equipo' }
+            Invoke-GuiButton 'BtnConnection'
+            $o = @{ Said = ([string]@($script:Gui.Silent)[-1]).Contains((Get-JuicerConnectionNotice)); Queued = $script:Gui.Queue.Count }
+            function script:Confirm-JuicerGui { $true }
+            Invoke-GuiButton 'BtnConnection'
+            $o.Work = [string]$script:Gui.Queue[0].Work
+            $done = $script:Gui.Queue[0].Done
+            $script:Gui.Queue.Clear()
+            $texts = { @($c.AuditPanel.Children | ForEach-Object { if ($_.GetType().Name -eq 'TextBlock') { [string]$_.Text } elseif ($_.Child) { [string]$_.Child.Children[1].Children[0].Text } }) }
+            & $done @{ Findings = @(@{ Area = 'Red'; Severity = 'Medio'; Title = 'Hay cortes hasta tu router'; Detail = 'x'; Fix = '' }) }
+            $o.Panel = & $texts
+            # The review comes later, on its own: the result stays, and is said once.
+            $script:Gui.Findings = @(@{ Area = 'Disco'; Severity = 'Alto'; Title = 'Disco lleno'; Detail = 'x'; Fix = '' })
+            Show-JuicerGuiAudit $script:Gui.Findings
+            $o.Later = & $texts
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Said | Should -BeTrue
+        $r.Queued | Should -Be 0
+        $r.Work | Should -Be 'Connection'
+        $r.Panel[0] | Should -BeLike 'Tu conexión (*)'
+        $r.Panel[1] | Should -Be 'Hay cortes hasta tu router'
+        $r.Panel[2] | Should -Be 'Este equipo'
+        $r.Later[1] | Should -Be 'Hay cortes hasta tu router'
+        @($r.Later | Where-Object { $_ -like 'Tu conexión*' }).Count | Should -Be 1
+        $r.Later | Should -Contain 'Disco lleno'
+    }
+
+    It 'una revisión pedida dice qué ha cambiado, y deja de decirlo cuando ya no es verdad' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Frames'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $false; Key = 'x' }
+            function script:Format-JuicerHardwareSummary { 'Un equipo' }
+            $found = @(@{ Area = 'Juegos'; Severity = 'Medio'; Title = 'Modo juego desactivado'; Detail = 'x'; Fix = 'juegos.modo' })
+            $says = { @($c.AuditPanel.Children | Where-Object { $_.GetType().Name -eq 'TextBlock' -and [string]$_.Text -eq 'Uno menos que ayer.' }).Count }
+            Start-JuicerGuiAudit -Quiet
+            $o = @{ Quiet = [bool]$script:Gui.Sync.AuditAsked }
+            # Asked for while the quiet one is under way: that one will do, and is noted down.
+            Invoke-GuiButton 'BtnAudit'
+            $o.Asked = [bool]$script:Gui.Sync.AuditAsked
+            $o.Once = $script:Gui.Queue.Count
+            $done = $script:Gui.Queue[0].Done
+            $script:Gui.Queue.Clear()
+            & $done @{ Findings = $found; Trend = 'Uno menos que ayer.'; Asked = $true }
+            $o.Said = & $says
+            $o.Reset = [bool]$script:Gui.Sync.AuditAsked
+            # The only problem, put right from here.
+            $script:Gui.Snapshot = @{ States = @{ 'juegos.modo' = @{ State = 'Aplicado' } }; Dns = @(); Changes = @{}; Drift = @() }
+            Update-JuicerGuiFindings
+            $o.After = & $says
+            function script:Save-JuicerAuditReport { 'C:\x\informe.txt' }
+            Invoke-GuiButton 'BtnAuditSave'
+            $o.Report = [string]@($script:Gui.Silent)[-1]
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Quiet | Should -BeFalse
+        $r.Asked | Should -BeTrue
+        $r.Once | Should -Be 1
+        $r.Said | Should -Be 1
+        $r.Reset | Should -BeFalse
+        $r.After | Should -Be 0
+        $r.Report | Should -BeLike '*informe.txt*Se han quitado tu nombre de usuario y el de tu equipo. Revísalo antes de publicarlo.'
+    }
+
+    It 'si el monitor es OLED: rellenar la lista no escribe nada, y lo que se elige se guarda' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $limiter = @{ Backend = 'nvidia'; Monitor = 'x'; Cap = $null; Mode = 'Automatico'; Oled = 'No'; OledByName = $true; Limits = @(); Engine = 'Auto'; Engines = @('nvidia', 'rtss'); Calibrated = @(); Conflicts = @(); SuggestRtss = $false }
+            Show-JuicerGuiLimiter $limiter
+            $list = $c.MonitorOled
+            $o = @{ Shown = [string]$list.SelectedItem.Tag; Name = [string]$list.Items[0].Content; On = $list.IsEnabled }
+            Invoke-JuicerGuiPacerChoice 'MonitorOled'
+            $o.Writes = $script:Gui.Queue.Count
+            $list.SelectedIndex = 1
+            $o.Key = Invoke-JuicerGuiKey 'Return' $false $list
+            $o.Chosen = @($script:Gui.Queue | ForEach-Object { "$($_.Work) $($_.Arguments.Oled)" })
+            $failed = $script:Gui.Queue[0].Failed
+            $done = $script:Gui.Queue[0].Done
+            $script:Gui.Queue.Clear()
+            & $failed
+            $o.Back = [string]$list.SelectedItem.Tag
+            # Saved: the advice about the monitor that is on screen is looked at again.
+            $script:Gui.Findings = @(@{ Area = 'Pantalla'; Severity = 'Info'; Title = 'x'; Detail = ''; Fix = '' })
+            $limiter.Oled = 'Si'
+            & $done @{ Limiter = $limiter }
+            $o.Saved = [string]$list.SelectedItem.Tag
+            $o.Running = [bool]$script:Gui.AuditRunning
+            $limiter.Oled = ''
+            Show-JuicerGuiLimiter $limiter
+            $o.Without = @([bool]$list.IsEnabled, [bool]$list.SelectedItem)
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Shown | Should -Be 'No'
+        $r.Name | Should -Be 'Automático, por su nombre: sí lo es'
+        $r.On | Should -BeTrue
+        $r.Writes | Should -Be 0
+        $r.Key | Should -BeTrue
+        $r.Chosen | Should -Be @('MonitorOled Si')
+        $r.Back | Should -Be 'No'
+        $r.Saved | Should -Be 'Si'
+        $r.Running | Should -BeTrue
+        $r.Without | Should -Be @($false, $false)
+    }
+
+    It 'la gráfica de un juego: dos líneas que no se distinguen sólo por el color, y se ajusta al ancho' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $c.Tabs.SelectedItem = $c.TabJuegos
+            $c.GalleryPage.Visibility = 'Collapsed'
+            $c.GamePage.Visibility = 'Visible'
+            $point = { param([string]$Day, [double]$Fps, [double]$Low, [string]$Driver, [bool]$New, [bool]$Same) @{ Date = "${Day}T20:00:00"; AvgFps = $Fps; Low1 = $Low; Cap = 0; Driver = $Driver; DriverChanged = $New; Comparable = $Same } }
+            $points = @(
+                (& $point '2024-05-01' 100 70 '552.22' $false $true), (& $point '2024-05-02' 60 40 '552.22' $false $false)
+                (& $point '2024-05-03' 104 72 '555.85' $true $true), (& $point '2024-05-04' 106 75 '555.85' $false $true)
+            )
+            # Two only: each one's column is half of the chart, and must not go over what is beside it.
+            $script:Gui.Page = @{ Trend = @{ Points = @($points[2, 3]); Summary = '' } }
+            Show-JuicerGuiTrend
+            Set-GuiSize 1220 800
+            $over = @($c.GameTrendChart.Children | Where-Object { $_.ToolTip } | ForEach-Object { ('System.Windows.Controls.Canvas' -as [type])::GetLeft($_); $c.GameTrendChart.ActualWidth - ('System.Windows.Controls.Canvas' -as [type])::GetLeft($_) - $_.Width })
+            $script:Gui.Page = @{ Trend = @{ Points = $points; Summary = 'Lo que ha cambiado.' } }
+            Show-JuicerGuiTrend
+            $canvas = 'System.Windows.Controls.Canvas' -as [type]
+            $look = {
+                $all = @($c.GameTrendChart.Children)
+                $of = { param([string]$Type) $all | Where-Object { $_.GetType().Name -eq $Type } }
+                $lines = @(& $of 'Polyline')
+                $round = @(& $of 'Ellipse')
+                $square = @(& $of 'Rectangle' | Where-Object { -not $_.ToolTip })
+                @{
+                    Lines = @($lines | ForEach-Object { "$($_.Points.Count) $([bool]($_.StrokeDashArray.Count))" })
+                    Round = @($round | ForEach-Object { [string]$_.Fill -eq [string]$_.Stroke }); Square = @($square | ForEach-Object { [string]$_.Fill -eq [string]$_.Stroke })
+                    Tips = @(& $of 'Rectangle' | Where-Object { $_.ToolTip }).Count
+                    Texts = @(& $of 'TextBlock' | ForEach-Object { [string]$_.Text })
+                    Right = (@($round | ForEach-Object { $canvas::GetLeft($_) + $_.Width }) | Measure-Object -Maximum).Maximum; Width = $c.GameTrendChart.ActualWidth
+                }
+            }
+            Set-GuiSize 1220 800
+            $o = @{ Wide = (& $look); Over = $over }
+            Set-GuiSize 960 620
+            $o.Narrow = & $look
+            $o.Legend = @($c.GameTrendLegend.Children | ForEach-Object { [string]$_.Children[1].Text })
+            $o.Text = [string]$c.GameTrendText.Text
+            # One is no evolution, and a page that could not read them neither.
+            $script:Gui.Page = @{ Trend = @{ Points = @($points[0]); Summary = '' } }
+            Show-JuicerGuiTrend
+            $o.One = @([string]$c.GameTrendBox.Visibility, [string]$c.GameTrendChart.Children.Count, [string]$c.GameTrendText.Text)
+            $script:Gui.Page = @{ Trend = $null }
+            Show-JuicerGuiTrend
+            $o.None = @([string]$c.GameTrendBox.Visibility, [string]$c.GameTrendText.Text)
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        foreach ($at in $r.Wide, $r.Narrow) {
+            $at.Lines | Should -Be @('3 False', '3 True') -Because 'une sólo lo que se puede comparar, y una va a trazos'
+            $at.Round | Should -Be @($true, $false, $true, $true) -Because 'la que no se compara está hueca'
+            $at.Square | Should -Be @($true, $false, $true, $true)
+            $at.Tips | Should -Be 4
+            $at.Texts | Should -Contain 'Driver 555.85'
+            @($at.Texts | Where-Object { $_ -match '^\d+$' }).Count | Should -BeIn 3, 4
+            @($at.Texts | Where-Object { $_ -match '20:00$' }).Count | Should -Be 2
+            $at.Right | Should -BeLessThan $at.Width
+            $at.Right | Should -BeGreaterThan ($at.Width - 60)
+        }
+        $r.Narrow.Width | Should -BeLessThan $r.Wide.Width
+        $r.Over.Count | Should -Be 4
+        ($r.Over | Measure-Object -Minimum).Minimum | Should -BeGreaterThan -0.01
+        $r.Legend.Count | Should -Be 3
+        $r.Legend[2] | Should -BeLike '*no comparables'
+        $r.Text | Should -BeLike '4 medidas.*Lo que ha cambiado.'
+        $r.One | Should -Be @('Collapsed', '0', 'Mide este juego otra vez para ver cómo evoluciona.')
+        $r.None[0] | Should -Be 'Collapsed'
+        $r.None[1] | Should -BeLike 'Todavía no*'
+    }
+
+    It 'quitar Win Juicer enseña antes qué se va y qué se queda, y la ventana sólo se cierra si se ha quitado' {
+        $r = Invoke-InWindow {
+            function script:Start-JuicerGuiTask {
+                param($Status, $Work, $Arguments, $Done, [switch]$First, [switch]$Quiet, $Failed, $Key, [switch]$Dequeued)
+                $script:Gui.Options = "$Status$First$Quiet$Failed$Key$Dequeued$Done"
+                $script:Gui.Asked += @(@{ Work = $Work; Arguments = $Arguments })
+            }
+            function script:Read-JuicerJournalSafe { , @() }
+            $script:Gui.Asked = @()
+            $plan = @{ Shield = $true; Entries = @(@{ Id = 'a'; Title = 'Modo juego'; Reboot = 'No' }); Tasks = @(); Copy = 'C:\Program Files\WinJuicer'; Downloads = ''; Data = 'C:\ProgramData\WinJuicer'; Own = '' }
+            Invoke-GuiButton 'BtnRemoveJuicer'
+            $o = @{ Look = @($script:Gui.Asked | ForEach-Object { $_.Work }) }
+            Invoke-JuicerGuiUninstall @{ Plan = $null; Error = 'el diario está dañado' }
+            $o.Unread = [string]@($script:Gui.Silent)[-1]
+            Invoke-JuicerGuiUninstall @{ Plan = $plan; Error = '' }
+            $o.Told = [string]@($script:Gui.Silent)[-1]
+            $o.No = $script:Gui.Asked.Count
+            $c.ChkKeepRecords.IsChecked = $true
+            Invoke-JuicerGuiUninstall @{ Plan = $plan; Error = '' }
+            $o.Keeps = [string]@($script:Gui.Silent)[-1]
+            function script:Confirm-JuicerGui { $true }
+            Invoke-JuicerGuiUninstall @{ Plan = $plan; Error = '' }
+            $o.Work = "$($script:Gui.Asked[-1].Work) $($script:Gui.Asked[-1].Arguments.Keep)"
+            # Stopped halfway: the window stays, and looks at how everything is now.
+            Complete-JuicerGuiUninstall @{ Ok = $false; Message = 'Win Juicer no se ha quitado.'; Results = @(); Pending = @() }
+            $o.Halfway = @([string]@($script:Gui.Silent)[-1], [string]$script:Gui.Closing)
+            # Done: what was waiting is not done any more, and it closes.
+            $script:Gui.Window.Add_Closed({ $script:Gui.WasClosed = $true })
+            [void]$script:Gui.Queue.Add(@{ Status = 'x'; Work = 'Run'; Arguments = @{ Ids = @('a') }; Quiet = $false; First = $false; Key = '' })
+            Complete-JuicerGuiUninstall @{ Ok = $true; Message = 'Win Juicer se ha quitado de este PC.'; Results = @(@{ Id = 'a'; Title = 'Uno'; Outcome = 'Deshecho'; Reboot = 'Reinicio' }); Pending = @() }
+            $o.Done = [string]@($script:Gui.Silent)[-1]
+            $o.Closed = [bool]$script:Gui.WasClosed
+            $o.Left = $script:Gui.Queue.Count
+            $o
+        }
+        $r.Look | Should -Be @('UninstallPlan')
+        $r.Unread | Should -BeLike '*No se ha quitado nada*el diario está dañado*'
+        $r.Told | Should -BeLike '*· Modo juego*La protección contra contenido adulto sigue puesta*'
+        $r.No | Should -Be 1
+        $r.Keeps | Should -BeLike '*el diario y el registro se quedan*'
+        $r.Work | Should -Be 'Uninstall True'
+        $r.Halfway[0] | Should -BeLike '*no se ha quitado*'
+        $r.Halfway[1] | Should -Be 'False'
+        $r.Done | Should -BeLike '*se ha quitado de este PC.*Reinicia para completar 1 cambio.'
+        $r.Closed | Should -BeTrue
+        $r.Left | Should -Be 0
     }
 }

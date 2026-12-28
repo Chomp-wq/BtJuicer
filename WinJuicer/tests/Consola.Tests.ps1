@@ -260,6 +260,16 @@ Describe 'Menú Juegos' {
         }
     }
 
+    It 'medir: un número de segundos que no vale se dice, por largo que sea, y se mide un minuto' {
+        Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { [void]$script:MenuLog.Add("Mide $Seconds"); New-JuicerFinding 'Juego: uno.exe' 'Info' 'medida' }
+        foreach ($typed in '99999999999', '5', 'un rato') {
+            Invoke-MenuScreen 'Show-JuicerFrameMeasure' @($typed) | Should -BeLike '*de 10 a 600: se medirán 60 segundos.*medida*'
+            $MenuLog | Should -Contain 'Mide 60'
+        }
+        Invoke-MenuScreen 'Show-JuicerFrameMeasure' @('90') | Should -Not -BeLike '*de 10 a 600*'
+        $MenuLog | Should -Contain 'Mide 90'
+    }
+
     It 'la información de un juego de Java dice por qué no lleva ritmo, y nada más' {
         $M.Backend.State.FpsBackend = 'nvidia'
         $text = Join-MenuText @(Write-JuicerGamePacerInfo @{ Name = 'Minecraft'; ExeName = 'javaw.exe'; Exe = 'javaw.exe'; Dir = '' } 6>&1)
