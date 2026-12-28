@@ -752,7 +752,7 @@ function New-JuicerCatalog {
         Id = 'juegos.vrr'; Category = 'Juegos'; Level = 2; Impact = 'Medio'; Reboot = 'No'
         Title = 'Frecuencia variable (VRR) también en juegos que no la piden'
         What = 'El ajuste «Frecuencia de actualización variable» de Configuración > Pantalla > Gráficos: G-Sync o FreeSync también en juegos DirectX 11 que no la activan por sí mismos.'
-        Gain = 'Sin cortes en la imagen y sin el tartamudeo de VSync cuando los FPS no llegan a los Hz de la pantalla: los frametimes se ven más uniformes.'
+        Gain = 'Sin cortes en la imagen y sin el tartamudeo de la V-Sync cuando los FPS no llegan a los Hz de la pantalla: los frametimes se ven más uniformes.'
         Cost = 'Sólo hace algo con una pantalla G-Sync/FreeSync. En algunos paneles VA, la VRR a pocos FPS hace parpadear el brillo en menús y pantallas de carga.'
         Skip = { if ((Get-JuicerWindowsBuild) -lt 18362) { 'Necesita Windows 10 1903 o posterior.' } }
         Actions = @(
@@ -844,7 +844,7 @@ function New-JuicerCatalog {
         Gain = 'El menú nuevo de Windows 11 tarda en aparecer cuando hay extensiones instaladas; el clásico es instantáneo y lo tiene todo a la vista.'
         Cost = 'Estética: vuelve el menú de Windows 10.'
         # The CLSID only exists in Windows 11: on Windows 10 the key would be written and do nothing.
-        Skip = { if ((Get-JuicerWindowsBuild) -lt 22000) { 'Solo en Windows 11: Windows 10 ya tiene el menú clásico.' } }
+        Skip = { if ((Get-JuicerWindowsBuild) -lt 22000) { 'Sólo en Windows 11: Windows 10 ya tiene el menú clásico.' } }
         Actions = @(
             @{ Type = 'Registry'; Path = 'HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'; Name = ''; Kind = 'String'; Value = '' }
         )

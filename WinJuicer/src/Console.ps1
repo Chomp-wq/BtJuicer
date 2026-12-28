@@ -1792,7 +1792,7 @@ function Show-JuicerDns {
             Write-Host $p.What -ForegroundColor DarkGray
         }
         Write-Host ''
-        Write-JuicerWrapped 'El DNS no baja el ping: sólo se consulta al conectar. Sirve para privacidad, para filtrar malware o anuncios, o porque el de tu operador falle.' 2 'DarkGray'
+        Write-JuicerWrapped 'El DNS no baja el ping: sólo se consulta al conectar. Sirve para filtrar malware, anuncios o webs para adultos, o porque el de tu operador falle. No oculta nada a tu operador: las consultas viajan sin cifrar.' 2 'DarkGray'
         $undo = $null -ne (Get-JuicerJournalEntry (Read-JuicerJournal) 'red.dns')
         $c = Read-JuicerChoice $(if ($undo) { 'Número para cambiar, D para volver al que tenías, Intro para volver' } else { 'Número para cambiar, Intro para volver' })
         if ($c -in '', '0') { return }

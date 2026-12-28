@@ -621,7 +621,7 @@ function Restore-JuicerJournal {
         Exit-JuicerLock $lock
     }
     Write-JuicerLog "Diario restaurado desde diario.1.json ($n entradas); el anterior queda en diario.dañado.json."
-    @{ Ok = $true; Entries = $n; Message = "Diario restaurado desde la copia anterior ($(Format-JuicerCount $n 'cambio guardado' 'cambios guardados')). El que estaba dañado queda aparte en $aside." }
+    @{ Ok = $true; Entries = $n; Message = "Diario restaurado desde la copia anterior ($(Format-JuicerCount $n 'cambio guardado' 'cambios guardados')). El de antes queda aparte en $aside." }
 }
 
 function Get-JuicerJournalEntry {

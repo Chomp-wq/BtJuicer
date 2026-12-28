@@ -35,7 +35,7 @@ Describe 'Windows 10: ajustes que sólo existen en Windows 11' {
     It 'el menú contextual clásico no aplica: Windows 10 ya lo tiene' {
         $s = Get-JuicerTweakState (Find-JuicerTweak 'ui.menu')
         $s.State | Should -Be 'NoAplica'
-        $s.Reason | Should -Be 'Solo en Windows 11: Windows 10 ya tiene el menú clásico.'
+        $s.Reason | Should -Be 'Sólo en Windows 11: Windows 10 ya tiene el menú clásico.'
         (Invoke-JuicerTweak (Find-JuicerTweak 'ui.menu')).Outcome | Should -Be 'NoAplica'
         Read-JuicerReg 'HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32' '' | Should -BeNullOrEmpty
         Set-FakeBuild 22631

@@ -205,7 +205,7 @@ function Get-JuicerOptimizeWarning {
             if ($m -and $m.Media -eq 'HDD') { "$($v.DriveLetter):" }
         })
     if ($hdd.Count -eq 0) { return '' }
-    "Se va a desfragmentar $($hdd -join ', '), que es un disco duro: puede tardar horas en un disco duro. Puedes seguir usando el PC, pero irá más lento. Los SSD sólo se reoptimizan (TRIM), en segundos."
+    "Se va a desfragmentar $($hdd -join ', '), que es un disco duro: puede tardar horas. Puedes seguir usando el PC, pero irá más lento. Los SSD sólo se reoptimizan (TRIM), en segundos."
 }
 
 function Invoke-JuicerDriveOptimize {

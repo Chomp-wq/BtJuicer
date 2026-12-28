@@ -56,7 +56,7 @@
 
 .PARAMETER Juego
     Con -MedirJuego, el .exe que medir (por ejemplo cs2.exe). Sin él, el que
-    más fotogramas presente. Con -ModoPrudente, los .exe a los que aplicarlo.
+    tengas delante mientras mide. Con -ModoPrudente, los .exe a los que aplicarlo.
 
 .PARAMETER Juegos
     Lista los juegos instalados que encuentra (Steam, Epic, GOG, Xbox, EA,

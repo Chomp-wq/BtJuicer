@@ -705,7 +705,7 @@ $script:GuiXaml = @'
                   <StackPanel x:Name="PacerPanel"/>
                   <StackPanel x:Name="AdvancedGames">
                     <TextBlock Text="Medir cualquier juego" Style="{StaticResource Head}"/>
-                    <TextBlock Style="{StaticResource Note}" Text="El que más fotogramas presente mientras mides, aunque no esté en la galería."/>
+                    <TextBlock Style="{StaticResource Note}" Text="Mide el juego que tengas delante mientras dura la medida, aunque no esté en la galería."/>
                     <WrapPanel>
                       <ComboBox x:Name="FrameSeconds" Width="130" Margin="3" SelectedIndex="1">
                         <ComboBoxItem Content="30 segundos" Tag="30"/>
@@ -2269,7 +2269,7 @@ function Show-JuicerGuiPowerAndDns {
         $c.DnsNote.Text = (@($dns | ForEach-Object {
                     $what = if ($_.Provider -ne 'Otro') { $providers[$_.Provider].Title } else { (@($_.V4) + @($_.V6)) -join ', ' }
                     "$($_.Adapter): $what"
-                }) -join "`n") + "`nNo baja el ping: sirve para privacidad o para filtrar malware o anuncios."
+                }) -join "`n") + "`nNo baja el ping: sirve para filtrar malware, anuncios o webs para adultos, o si el de tu operador falla."
         $first = $dns[0].Provider
         for ($i = 0; $i -lt $c.DnsCombo.Items.Count; $i++) { if ($c.DnsCombo.Items[$i].Tag -eq $first) { $c.DnsCombo.SelectedIndex = $i } }
     }
@@ -2607,9 +2607,9 @@ function Set-JuicerGuiSearch {
         $e.Check.Visibility = $(if ($match) { 'Visible' } else { 'Collapsed' })
     }
     $any = $false
-    foreach ($c in @($script:Gui.AppCols | Where-Object { $_ })) {
-        $shown = @($c.Boxes | Where-Object { $_.Visibility -eq 'Visible' }).Count -gt 0
-        $c.Col.Visibility = $(if ($shown) { 'Visible' } else { 'Collapsed' })
+    foreach ($group in @($script:Gui.AppCols | Where-Object { $_ })) {
+        $shown = @($group.Boxes | Where-Object { $_.Visibility -eq 'Visible' }).Count -gt 0
+        $group.Col.Visibility = $(if ($shown) { 'Visible' } else { 'Collapsed' })
         if ($shown) { $any = $true }
     }
     $none = $script:Gui.C.AppSearchNone
