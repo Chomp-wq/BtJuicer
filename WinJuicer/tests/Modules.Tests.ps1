@@ -243,7 +243,7 @@ Describe 'Protección contra contenido adulto' {
     }
 
     It 'si CleanBrowsing no responde, Cloudflare para familias; nunca un DNS sin filtro' {
-        Mock -ModuleName WinJuicer Wait-JuicerShieldPause { $null }
+        Mock -ModuleName WinJuicer Wait-JuicerShieldPause { }
         foreach ($ip in $Strict) { [void]$M.Backend.State.DnsDown.Add($ip) }
         [void](Enable-JuicerShield)
         $eth = $M.Backend.State.Adapters[0].Guid

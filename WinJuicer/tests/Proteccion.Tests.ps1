@@ -118,7 +118,7 @@ Describe 'Antes de activar la protección' {
     }
 
     It 'la tarea no la hace nunca' {
-        Mock -ModuleName WinJuicer Wait-JuicerShieldPause { $null }
+        Mock -ModuleName WinJuicer Wait-JuicerShieldPause { }
         Mock -ModuleName WinJuicer Get-JuicerShieldPreflight { $null }
         [void](Enable-JuicerShield)
         [void](Invoke-JuicerShieldUpkeep)
