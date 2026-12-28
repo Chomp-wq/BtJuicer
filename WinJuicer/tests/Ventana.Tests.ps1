@@ -2116,9 +2116,9 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
             $o
         }
         $r.Button | Should -Be 'Completarlos'
-        $r.Note | Should -Not -BeLike 'Una actualización de Windows*'
+        $r.Note | Should -Not -BeLike 'Lo ha cambiado*'
         $r.Button2 | Should -Be 'Volver a aplicarlos'
-        $r.Note2 | Should -BeLike 'Una actualización de Windows*'
+        $r.Note2 | Should -BeLike 'Lo ha cambiado una actualización de Windows, otro programa o tú*'
         $r.Limiter | Should -Be 'No se pudo leer frame-pacer.json.'
         $r.Pending | Should -Be @('cs2.exe')
         $r.None | Should -Be 0
