@@ -7,7 +7,8 @@
 # NVIDIA Reflex (NoReflex: it is known not to; neither: look for it in the game)
 # or AMD Anti-Lag 2, whether it is played competitively, and
 # the odd fact that changes the advice
-# (Elden Ring is capped at 60 FPS by the game itself). The rest comes from
+# (Elden Ring is capped at 60 FPS by the game itself). Bench says where the game keeps its
+# own performance test, only for those known to have one. The rest comes from
 # the hardware and applies to any game.
 
 $script:GameTips = @(
@@ -20,10 +21,10 @@ $script:GameTips = @(
     # The names $script:AntiCheatExes (Safety.ps1) knows, and vanguard.exe.
     @{ P = '^(cod\d*(-cod)?|modernwarfare\d*|blackopscoldwar|blackops\d|warzone|vanguard)\.exe$'; Competitive = $true; Name = 'Call of Duty'; Reflex = $true }
     @{ P = '^rainbowsix(_vulkan|_dx12)?(_be)?\.exe$'; Competitive = $true; Name = 'Rainbow Six Siege'; Reflex = $true }
-    @{ P = '^marvel-win64-shipping\.exe$'; Competitive = $true; Name = 'Marvel Rivals'; Reflex = $true }
+    @{ P = '^marvel-win64-shipping\.exe$'; Competitive = $true; Name = 'Marvel Rivals'; Reflex = $true; Bench = 'en sus ajustes de pantalla'; Notes = 'Después de una actualización, deja el juego unos minutos en el menú antes de la primera partida: prepara sus sombreadores en segundo plano y, según sus notas de versión, entrar antes puede dar tirones.' }
     @{ P = '^discovery\.exe$'; Competitive = $true; Name = 'THE FINALS'; Reflex = $true }
     @{ P = '^tslgame\.exe$'; Competitive = $true; Name = 'PUBG: BATTLEGROUNDS' }
-    @{ P = '^cyberpunk2077\.exe$'; Name = 'Cyberpunk 2077'; Reflex = $true }
+    @{ P = '^cyberpunk2077\.exe$'; Name = 'Cyberpunk 2077'; Reflex = $true; Bench = 'en sus ajustes gráficos' }
     @{ P = '^ghostoftsushima\.exe$'; Name = 'Ghost of Tsushima'; Reflex = $true; AntiLag2 = $true }
     @{ P = '^eldenring\.exe$'; Name = 'Elden Ring'; Cap60 = $true; Notes = 'El propio juego no pasa de 60 FPS: con una pantalla de más Hz, la frecuencia variable es lo que evita los tirones.' }
     @{ P = '^league of legends\.exe$'; Competitive = $true; Name = 'League of Legends'; NoReflex = $true; Notes = 'No tiene Reflex: su limitador de FPS propio, si lo usas, a la misma cifra que el frame pacer de Win Juicer.' }
@@ -41,6 +42,16 @@ function Find-JuicerGameTip {
     param([string]$ExeName)
     foreach ($t in $script:GameTips) { if ($ExeName -match $t.P) { return $t } }
     $null
+}
+
+# For a game with its own performance test, the only scene that is the same every time: what to
+# measure with it, and what it does not tell. '' for the rest. Short, only the first half, in one line.
+function Get-JuicerBenchNote {
+    param([string]$ExeName, [switch]$Short)
+    $t = Find-JuicerGameTip $ExeName
+    if (-not $t -or -not $t.Bench) { return '' }
+    if ($Short) { return "La prueba de rendimiento del propio juego ($($t.Bench)) repite siempre la misma escena." }
+    "Para que las medidas se puedan comparar, usa siempre la prueba de rendimiento del propio juego ($($t.Bench)): repite la misma escena. Una partida real puede ser más exigente que la prueba."
 }
 
 # Unreal games keep the options the player chose in
@@ -74,6 +85,19 @@ function Get-JuicerUnrealLimit {
     $null
 }
 
+# Added where NVIDIA's panel is named: GeForce drivers stopped bringing it in 2026, and its settings went to the NVIDIA App.
+$script:NvPanelNote = ' (Si tu driver ya no trae ese panel, búscalo en la NVIDIA App.)'
+
+# How to see for oneself that variable refresh is acting, which no measurement can tell for sure: NVIDIA has an
+# indicator for it, and with the others it is the monitor that shows it. '' with no card known. Win Juicer does not turn the
+# indicator on: it is one click, and it would stay on the screen.
+function Get-JuicerVrrCheckText {
+    param([string]$GpuVendor)
+    if (-not $GpuVendor) { return '' }
+    if ($GpuVendor -eq 'NVIDIA') { return "Para salir de dudas: panel de control de NVIDIA > menú «Pantalla» (arriba) > «Mostrar el indicador para compatibilidad G-SYNC» (el nombre cambia un poco según el monitor). Abre el juego: si aparece el indicador, está actuando. Después, desmárcalo.$script:NvPanelNote" }
+    'Para salir de dudas: muchos monitores enseñan los Hz del momento en su propio menú; si cambian con los FPS del juego, está actuando.'
+}
+
 # Use is how the monitor is used (VRR, Estrobo, EstroboSync, Fijo);
 # Measured, the last measurement of this game (GpuBound, AvgFps, Low1); Tech,
 # what its folder shows it can do (Find-JuicerGameTech); UnrealLimit, the
@@ -83,6 +107,8 @@ function Get-JuicerUnrealLimit {
 function Get-JuicerGameTips {
     param([Parameter(Mandatory)][string]$ExeName, [string]$Title = '', [string]$GpuVendor = '', [string]$Use = 'Fijo', [hashtable]$Measured, [int]$Hz, [hashtable]$Tech, [hashtable]$UnrealLimit, [int]$WjFps = 0, [string]$VSyncBy = '', [int]$Build = 0)
     if (-not $VSyncBy) { $VSyncBy = $(if ($GpuVendor -eq 'NVIDIA') { 'Driver' } else { 'Panel' }) }
+    # With G-SYNC off for this game alone, in it the screen goes at a fixed refresh, whatever the monitor is used for.
+    $syncUse = if ($VSyncBy -eq 'Juego') { 'Juego' } else { $Use }
     $tip = Find-JuicerGameTip $ExeName
     $name = if ($tip) { $tip.Name } elseif ($Title) { $Title } else { $ExeName }
     $area = "Consejos: $name"
@@ -121,9 +147,15 @@ function Get-JuicerGameTips {
         'Prudente' { 'en modo prudente Win Juicer no la toca, así que actívala tú en el panel de NVIDIA' }
         default { 'actívala en el panel de tu gráfica' }
     }
-    switch ($Use) {
+    switch ($syncUse) {
         { $_ -in 'VRR', 'EstroboSync' } {
             $out += New-JuicerFinding $area 'Info' 'Sincronización vertical del juego: desactivada' "Con G-SYNC/FreeSync, la del juego desactivada y la del driver activada ($vsyncDriver); con el límite por debajo de los Hz no añade latencia y tapa los cortes en los picos."
+            if ($GpuVendor) {
+                $out += New-JuicerFinding $area 'Info' $(if ($GpuVendor -eq 'NVIDIA') { '¿Está actuando G-SYNC? Compruébalo una vez' } else { '¿Está actuando la frecuencia variable? Compruébalo una vez' }) (Get-JuicerVrrCheckText $GpuVendor)
+            }
+        }
+        'Juego' {
+            $out += New-JuicerFinding $area 'Info' 'Sincronización vertical: elige latencia o imagen' 'Este juego tiene G-SYNC apagado en el panel de NVIDIA: en él la frecuencia variable no actúa, y Win Juicer deja la sincronización vertical como la tenga el juego. Desactivada da la menor latencia, con cortes en la imagen; activada, imagen limpia con algo más de latencia.'
         }
         'Estrobo' {
             $out += New-JuicerFinding $area 'Info' 'Sincronización vertical: la del driver, no la del juego' "Con el estroboscopio cada destello necesita un fotograma completo: $vsyncDriver, junto con el límite exacto a los Hz. La del juego, desactivada para no sumar dos colas."
@@ -147,7 +179,7 @@ function Get-JuicerGameTips {
             $with = if ($WjFps -gt 0) { "con el de Win Juicer a $WjFps" } else { 'con el de Win Juicer' }
             $out += New-JuicerFinding $area $(if ($WjFps -le 0 -or $limit -lt $WjFps) { 'Medio' } else { 'Info' }) "El juego tiene su propio límite a $limit FPS" "El juego tiene su propio límite a $limit FPS${vs}: $with manda el menor. Ponlo en ilimitado en el juego."
         } else {
-            $vsTail = if ($UnrealLimit.VSync -and $Use -in 'VRR', 'EstroboSync', 'Estrobo') { ' Eso sí, tiene la V-Sync del juego activada: desactívala en el juego' + $(if ($VSyncBy -eq 'Driver') { ', que la del driver la fuerza Win Juicer.' } else { ' y usa la del panel de tu gráfica.' }) } else { '' }
+            $vsTail = if ($UnrealLimit.VSync -and $syncUse -in 'VRR', 'EstroboSync', 'Estrobo') { ' Eso sí, tiene la V-Sync del juego activada: desactívala en el juego' + $(if ($VSyncBy -eq 'Driver') { ', que la del driver la fuerza Win Juicer.' } else { ' y usa la del panel de tu gráfica.' }) } else { '' }
             $out += New-JuicerFinding $area 'Info' 'El límite de FPS del juego está en ilimitado' "El límite propio del juego está en ilimitado: bien, manda el de Win Juicer.$vsTail"
         }
     }
@@ -171,6 +203,10 @@ function Get-JuicerGameTips {
         $out += New-JuicerFinding $area 'Medio' "Tu última medida: el procesador limita (la gráfica espera el $(100 - $Measured.GpuBound) % del tiempo)" 'Lo que más le quita trabajo: distancia de visión y de detalle, densidad de multitudes, vegetación u objetos, y físicas. Bajar texturas o resolución no ayuda; subirlas sale gratis.'
     } elseif ($gpuBound) {
         $out += New-JuicerFinding $area 'Info' "Tu última medida: la gráfica limita (al máximo el $($Measured.GpuBound) % del tiempo)" 'DLSS, FSR o XeSS en «Calidad» dan un 30-50 % más con poca pérdida de nitidez; después, sombras, reflejos e iluminación volumétrica son lo que más cuesta.'
+    } elseif ($paceBound -and $Measured.LimiterWait) {
+        # There the processor's own part cannot be told from the wait.
+        $by = Get-JuicerLimiterWaitNote $Measured
+        $out += New-JuicerFinding $area 'Info' ('Tu última medida: ' + $by.Title.Substring(0, 1).ToLowerInvariant() + $by.Title.Substring(1)) $by.Detail
     } elseif ($paceBound) {
         $out += New-JuicerFinding $area 'Info' 'Tu última medida: limitado por el ritmo, hay margen' 'Ni el procesador ni la gráfica iban al límite: lo que marcaba los fotogramas era el límite de FPS. Si quieres más FPS, sube el ritmo (Calibrar lo hace si tu PC da para más); si ya estás en los Hz de tu pantalla, ese margen es latencia baja y no hace falta tocar nada, ni gráficos ni Boost de Reflex.'
     } elseif (-not $Measured) {
@@ -261,6 +297,8 @@ function Get-JuicerReflexCapNoteHere {
     if ($manual -le 0) { return $null }
     if (-not $Monitor) { try { $Monitor = Get-JuicerPrimaryMonitor } catch { Write-Verbose "Sin monitor: $_" } }
     if (-not $Monitor -or -not $Monitor.Display) { return $null }
+    # That cap comes with G-SYNC, and this game may have it off for it alone.
+    if (Get-JuicerGameVrrOff $ExeName) { return $null }
     Get-JuicerReflexCapNote $ExeName $manual ([int]$Monitor.Display.Hz) (Resolve-JuicerMonitorUse $Monitor) (Get-JuicerMainGpuVendor) (Get-JuicerGameTech $ExeName) (-not (Test-JuicerPacerMinimal $ExeName))
 }
 
@@ -276,5 +314,6 @@ function Get-JuicerGameTipsHere {
     try { $unreal = Get-JuicerUnrealLimit $(if ($Game.Exe) { [string]$Game.Exe } else { [string]$Game.ExeName }) } catch { Write-Verbose "Sin ajustes del juego: $_" }
     $wj = 0
     if ($Game.Fps) { $wj = [int]$Game.Fps } else { try { $r = Get-JuicerRecommendedFps ([string]$Game.ExeName) $m; if ($r) { $wj = [int]$r.Fps } } catch { Write-Verbose "Sin ritmo: $_" } }
-    Get-JuicerGameTips -ExeName $Game.ExeName -Title $Game.Name -GpuVendor $vendor -Use (Resolve-JuicerMonitorUse $m) -Measured (Get-JuicerPreviousFrameResult $Game.ExeName) -Hz $(if ($m) { [int]$m.Display.Hz } else { 0 }) -Tech $tech -UnrealLimit $unreal -WjFps $wj -VSyncBy (Get-JuicerVsyncSource ([string]$Game.ExeName)) -Build (Get-JuicerWindowsBuild)
+    $use = Resolve-JuicerMonitorUse $m
+    Get-JuicerGameTips -ExeName $Game.ExeName -Title $Game.Name -GpuVendor $vendor -Use $use -Measured (Get-JuicerPreviousFrameResult $Game.ExeName) -Hz $(if ($m) { [int]$m.Display.Hz } else { 0 }) -Tech $tech -UnrealLimit $unreal -WjFps $wj -VSyncBy (Get-JuicerVsyncSource ([string]$Game.ExeName) $use) -Build (Get-JuicerWindowsBuild)
 }

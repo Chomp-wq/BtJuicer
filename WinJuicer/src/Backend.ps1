@@ -562,7 +562,7 @@ function Get-WinDnsRoute {
         $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { [int]$_.ifIndex -eq $idx }).Count -gt 0
         $way = @{
             Name = $(if ($a) { [string]$a.Name } else { [string]$r.Alias }); Description = $(if ($a) { [string]$a.InterfaceDescription } else { '' })
-            Virtual = -not $physical; Gateway = [string]$r.Gateway
+            Virtual = -not $physical; Gateway = [string]$r.Gateway; Guid = $(if ($a) { [string]$a.InterfaceGuid } else { '' })
             Servers = @(Get-DnsClientServerAddress -InterfaceIndex $idx -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ })
         }
         if ($out) { $out.Ipv6 = $way } else { $out = $way }
@@ -637,6 +637,38 @@ function Invoke-WinPolicyRefresh {
     }
     [void][WinJuicer.Gp]::RefreshPolicyEx($true, 1)
     [void][WinJuicer.Gp]::RefreshPolicyEx($false, 1)
+}
+
+# The members of the Administrators group, found by its SID (its name changes
+# with the language): @{ Name (PC\user); Sid; Enabled }, or null when it cannot be
+# read. Enabled is null for what is not an account of this PC (a group, or
+# somebody of a company). Get-LocalGroupMember fails whole when an account that
+# no longer exists is still in the group, so then one by one, through ADSI.
+function Get-WinLocalAdmins {
+    $group = 'S-1-5-32-544'
+    $sids = @()
+    try {
+        $sids = @(Get-LocalGroupMember -SID $group -ErrorAction Stop | ForEach-Object { [string]$_.SID })
+    } catch {
+        Write-Verbose "Get-LocalGroupMember: $_"
+        try {
+            $name = (New-Object Security.Principal.SecurityIdentifier $group).Translate([Security.Principal.NTAccount]).Value -replace '^.*\\', ''
+            foreach ($m in @(([ADSI]"WinNT://./$name,group").psbase.Invoke('Members'))) {
+                $entry = New-Object System.DirectoryServices.DirectoryEntry $m
+                $sids += [string](New-Object Security.Principal.SecurityIdentifier ([byte[]]$entry.Properties['objectSid'].Value), 0)
+            }
+        } catch {
+            Write-Verbose "ADSI: $_"
+            return $null
+        }
+    }
+    $here = @{}
+    foreach ($u in @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=TRUE' -ErrorAction Stop)) { $here[[string]$u.SID] = -not $u.Disabled }
+    , @(foreach ($sid in $sids) {
+            # One that no longer exists has no name: nobody can sign in with it.
+            try { $who = (New-Object Security.Principal.SecurityIdentifier $sid).Translate([Security.Principal.NTAccount]).Value } catch { continue }
+            @{ Name = $who; Sid = $sid; Enabled = $(if ($here.ContainsKey($sid)) { [bool]$here[$sid] } else { $null }) }
+        })
 }
 
 # --- Firewall and hosts file, for the content protection ---------------------
@@ -1275,6 +1307,9 @@ function New-JuicerWindowsBackend {
         ResolveName  = ${function:Resolve-WinName}
         Browsers     = ${function:Get-WinBrowserProcesses}
         PolicyRefresh = ${function:Invoke-WinPolicyRefresh}
+        LocalAdmins  = ${function:Get-WinLocalAdmins}
+        DomainJoined = { [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain }
+        LockPc       = { Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\rundll32.exe') -ArgumentList 'user32.dll,LockWorkStation' -ErrorAction Stop }
         DnsFlush     = { Clear-DnsClientCache -ErrorAction SilentlyContinue }
         FeatRead     = ${function:Read-WinFeature}
         FeatSet      = ${function:Set-WinFeature}
@@ -1291,6 +1326,11 @@ function New-JuicerWindowsBackend {
         AppIncidents = ${function:Read-WinAppIncidents}
         AppLogOldest = ${function:Get-WinAppLogOldest}
         ForegroundPid = ${function:Get-WinForegroundPid}
+        ForegroundWindow = ${function:Get-WinForegroundWindow}
+        HotKeyStart  = ${function:Start-WinHotKey}
+        HotKeyPresses = ${function:Get-WinHotKeyPresses}
+        HotKeyStop   = ${function:Stop-WinHotKey}
+        Beep         = ${function:Invoke-WinBeep}
         GpuAdapters  = ${function:Get-WinGpuAdapters}
         GpuEngines   = ${function:Get-WinGpuEngines}
         GpuMemory    = ${function:Get-WinGpuMemory}
@@ -1299,6 +1339,32 @@ function New-JuicerWindowsBackend {
         AudioHelperState   = ${function:Get-WinAudioHelperState}
         AudioHelperInstall = ${function:Install-WinAudioHelper}
         AudioHelperRemove  = ${function:Remove-WinAudioHelper}
+        # «Mi red» (NetTool.ps1).
+        NetLinks       = ${function:Get-WinNetLinks}
+        NetBytes       = ${function:Get-WinNetBytes}
+        Downloading    = ${function:Test-WinDownloading}
+        PingPair       = ${function:Invoke-WinPingPair}
+        LineLoadStart  = ${function:Start-WinLineLoad}
+        LineLoadStatus = ${function:Get-WinLineLoad}
+        LineLoadStop   = ${function:Stop-WinLineLoad}
+        LineCost       = ${function:Get-WinLineCost}
+        WlanInfo       = ${function:Get-WinWlanInfo}
+        GatewayMac     = ${function:Get-WinGatewayMac}
+        TcpConnectTime = ${function:Measure-WinTcpConnect}
+        NicPropList    = ${function:Get-WinNicProps}
+        NicPropGet     = ${function:Get-WinNicProp}
+        NicPropSet     = ${function:Set-WinNicProp}
+        LinkUp         = ${function:Test-WinLinkUp}
+        WifiLinks      = ${function:Get-WinWifiLinks}
+        LinkMetricSet  = ${function:Set-WinLinkMetric}
+        WifiPowerIndex = ${function:Get-WinWifiPowerIndex}
+        RemoteSession  = { Initialize-JuicerNative; [WinJuicer.Native]::IsRemote() }
+        WatchStart     = ${function:Start-WinNetWatch}
+        WatchRead      = ${function:Read-WinNetWatch}
+        WatchStop      = ${function:Stop-WinNetWatch}
+        WifiHelperState   = ${function:Get-WinWifiHelperState}
+        WifiHelperInstall = ${function:Install-WinWifiHelper}
+        WifiHelperRemove  = ${function:Remove-WinWifiHelper}
     }
 }
 
@@ -1334,16 +1400,47 @@ function New-JuicerMemoryBackend {
         Incidents = New-Object System.Collections.ArrayList  # @{ Exe; Kind; Time; Module }
         AppLogOldest = [datetime]'2000-01-01'   # date of the oldest record in the Application log; null = unreadable
         ForegroundPid = 0                                    # process of the window in front
+        ForegroundScreen = ''                                # the screen it is on, as Get-JuicerDisplays' Device
+        HotKeyOk = $true                                     # whether the key that starts a measurement is free
+        HotKeyOn = $false                                    # whether it is taken now
+        HotKeyPresses = 0                                    # times it has been pressed
+        Beeps = New-Object System.Collections.ArrayList      # how many beeps each time, in order
         GpuAdapters = @()                                    # @{ Name; Luid; Memory } each, as DXGI lists them
         GpuEngines  = @()                                    # @{ Name; Pct } each, as the «GPU Engine» counters
         GpuMemory   = @()                                    # @{ Name; Bytes } each, as the «GPU Adapter Memory» counters
         DnsDown  = New-Object System.Collections.ArrayList   # DNS servers that do not answer
         Firewall = @{}    # rule name -> the rule, as FwRules gives it
         FwOff    = New-Object System.Collections.ArrayList   # firewall profiles turned off
-        Route    = $null                                     # @{ Name; Description; Virtual; Gateway; Servers }: where traffic leaves
+        Route    = $null                                     # @{ Name; Description; Virtual; Gateway; Servers; Guid }: where traffic leaves
         Ping     = @{}                                       # address -> ms of each ping ($null = lost); one that is not here does not answer
+        # What «Mi red» reads (NetTool.ps1). «One after another»: a list, the next one at each reading; the last one repeats.
+        Links    = New-Object System.Collections.ArrayList   # what NetLinks gives: one per connected physical adapter
+        RouteStuck = $false                                  # the way out stays the same whatever the metrics say
+        Nics     = New-Object System.Collections.ArrayList   # wired cards and what their drivers offer: @{ Guid; Description; Props = @{ '*EEE' = @{ Value; Valid; Default } } }
+        LinkDown = New-Object System.Collections.ArrayList   # GUIDs of cards of Nics without a link
+        LinkBreaks = New-Object System.Collections.ArrayList # '*EEE=0': values with which the link does not come back
+        NetBytes = @{}                                       # GUID -> @{ In; Out; InErrors }, one after another
+        Downloading = $null                                  # whether Windows itself is downloading; null = not known
+        PingNext = @{}                                       # address -> what PingPair gives (arrays of ms), one after another; it goes before Ping
+        PingLoad = @{}                                       # 'Down' or 'Up' -> @{ address = ms }, while that load runs; it goes before the others
+        Load     = @{}                                       # 'Down' or 'Up' -> @{ Bytes (one after another); Source; Error }; one that is not here: no server answers
+        LoadKind = ''                                        # the last load started
+        LoadNow  = ''                                        # the load running now
+        Metered  = $null                                     # whether the connection is metered; null = not known
+        Wlan     = $null                                     # what WlanInfo gives; null = no wifi, or it cannot be read
+        GatewayMacs = @{}                                    # gateway -> its MAC
+        TcpConnect = @{}                                     # host -> ms, one after another; one that is not here does not answer
+        Watch    = $null                                     # what WatchRead gives once the watch has started; Running is WatchOn
+        WatchOn  = $null                                     # null = never started
+        WatchGuid = ''                                       # the adapter it was started on
+        WifiPower = @{}                                      # 'plan|AC' or 'plan|DC' -> the wifi's power saving
+        RemoteSession = $false
+        WifiHelper = @{ Installed = $false; Running = $false; Answer = @{ Ok = $true; Error = 0; ReadBack = $true } }   # the task «wifi sin parones»; Answer: how its first try goes
+        Turns    = @{}                                       # how many of each «one after another» have been given
         Resolve  = @{}                                       # 'name|server' ('' for Windows) -> IPs
         Browsers = New-Object System.Collections.ArrayList   # @{ Name; Started }
+        LocalAdmins = $null   # what LocalAdmins answers: @{ Name; Sid; Enabled } each; null = unreadable
+        DomainJoined = $false   # whether the PC belongs to a company's domain
         FwThirdParty = $false   # another program is the firewall
         Hosts    = ((@('# Copyright (c) 1993-2009 Microsoft Corp.', '#', '# This is a sample HOSTS file used by Microsoft TCP/IP for Windows.', '#', "#`t127.0.0.1       localhost", "#`t::1             localhost") -join "`r`n") + "`r`n")
         FpsExact = @{}    # exe -> fractional cap (RTSS)
@@ -1461,6 +1558,9 @@ function New-JuicerMemoryBackend {
         }
         Browsers    = { , @($script:Mem.Browsers) }
         PolicyRefresh = { [void]$script:Mem.Calls.Add('RefreshPolicyEx') }
+        LocalAdmins = { if ($null -eq $script:Mem.LocalAdmins) { return $null }; , @($script:Mem.LocalAdmins) }
+        DomainJoined = { [bool]$script:Mem.DomainJoined }
+        LockPc      = { [void]$script:Mem.Calls.Add('LockWorkStation') }
         DnsFlush    = { [void]$script:Mem.Calls.Add('Clear-DnsClientCache') }
         # What Windows does: the static servers live in NameServer, empty when
         # they come from DHCP.
@@ -1539,6 +1639,11 @@ function New-JuicerMemoryBackend {
         AppIncidents = { param($Since) , @($script:Mem.Incidents | Where-Object { [datetime]$_.Time -ge $Since }) }
         AppLogOldest = { $script:Mem.AppLogOldest }
         ForegroundPid = { $script:Mem.ForegroundPid }
+        ForegroundWindow = { @{ Pid = $script:Mem.ForegroundPid; Device = $script:Mem.ForegroundScreen } }
+        HotKeyStart = { $script:Mem.HotKeyOn = [bool]$script:Mem.HotKeyOk; $script:Mem.HotKeyOn }
+        HotKeyPresses = { $script:Mem.HotKeyPresses }
+        HotKeyStop  = { $script:Mem.HotKeyOn = $false }
+        Beep        = { param([int]$Count) [void]$script:Mem.Beeps.Add($Count) }
         GpuAdapters = { $script:Mem.GpuAdapters }
         GpuEngines  = { $script:Mem.GpuEngines }
         GpuMemory   = { $script:Mem.GpuMemory }
@@ -1563,7 +1668,130 @@ function New-JuicerMemoryBackend {
             $script:Mem.AudioHelper.Installed = $false
             $script:Mem.AudioHelper.Running = $false
         }
+        NetLinks    = { , @($script:Mem.Links) }
+        NetBytes    = { param($Guid) if ($Guid -and $script:Mem.NetBytes.ContainsKey($Guid)) { Get-MemTurn "bytes|$Guid" $script:Mem.NetBytes[$Guid] } else { $null } }
+        Downloading = { $script:Mem.Downloading }
+        PingPair    = {
+            param($Addresses, $Count, $IntervalMs, $MaxMs)
+            $null = $Count, $IntervalMs, $MaxMs
+            $out = @{}
+            $load = $script:Mem.PingLoad[$script:Mem.LoadNow]
+            foreach ($a in @($Addresses | Where-Object { $_ } | Select-Object -Unique)) {
+                [void]$script:Mem.Calls.Add("ping $a")
+                $times = $null, $null, $null, $null, $null
+                if ($load -and $load.ContainsKey($a)) { $times = $load[$a] }
+                elseif ($script:Mem.PingNext.ContainsKey($a)) { $times = Get-MemTurn "ping|$a" $script:Mem.PingNext[$a] }
+                elseif ($script:Mem.Ping.ContainsKey($a)) { $times = $script:Mem.Ping[$a] }
+                $out[$a] = @($times)
+            }
+            $out
+        }
+        LineLoadStart = {
+            param($Kind, $MaxBytes, $MaxMs)
+            [void]$script:Mem.Calls.Add("load $Kind $MaxBytes $MaxMs")
+            $script:Mem.LoadKind = $Kind
+            $script:Mem.Turns.Remove("load|$Kind")
+            $script:Mem.LoadNow = $(if ($script:Mem.Load.ContainsKey($Kind) -and -not $script:Mem.Load[$Kind].Error) { $Kind } else { '' })
+        }
+        LineLoadStatus = {
+            $l = $script:Mem.Load[$script:Mem.LoadKind]
+            if (-not $l) { return @{ Running = $false; Bytes = [int64]0; Source = ''; Error = $(if ($script:Mem.LoadKind) { 'sin respuesta' } else { '' }) } }
+            @{ Running = [bool]$script:Mem.LoadNow; Bytes = [int64](Get-MemTurn "load|$($script:Mem.LoadKind)" $l.Bytes); Source = [string]$l.Source; Error = [string]$l.Error }
+        }
+        LineLoadStop = { [void]$script:Mem.Calls.Add('load stop'); $script:Mem.LoadNow = '' }
+        LineCost    = { @{ Metered = $script:Mem.Metered } }
+        WlanInfo    = { param($Guid) $null = $Guid; $script:Mem.Wlan }
+        GatewayMac  = { param($Gateway, $IfIndex) $null = $IfIndex; [string]$script:Mem.GatewayMacs[[string]$Gateway] }
+        TcpConnectTime = {
+            param($HostName, $Port, $TimeoutMs)
+            $null = $Port, $TimeoutMs
+            [void]$script:Mem.Calls.Add("tcp $HostName")
+            if ($script:Mem.TcpConnect.ContainsKey($HostName)) { Get-MemTurn "tcp|$HostName" $script:Mem.TcpConnect[$HostName] } else { $null }
+        }
+        # As the real one, it goes on listing a card taken out (RemovedAdapters): LinkUp is what tells it.
+        NicPropList = {
+            param($Keyword)
+            , @($script:Mem.Nics | Where-Object { $_ -and $_.Props.ContainsKey($Keyword) } | ForEach-Object {
+                    $p = $_.Props[$Keyword]
+                    @{ Guid = $_.Guid; Description = $_.Description; Value = [string]$p.Value; Valid = @($p.Valid); Default = [string]$p.Default }
+                })
+        }
+        NicPropGet  = {
+            param($Guid, $Keyword)
+            $c = $script:Mem.Nics | Where-Object { $_.Guid -eq $Guid } | Select-Object -First 1
+            if (-not $c -or -not $c.Props.ContainsKey($Keyword)) { return $null }
+            @{ Value = [string]$c.Props[$Keyword].Value; Valid = @($c.Props[$Keyword].Valid); Default = [string]$c.Props[$Keyword].Default }
+        }
+        NicPropSet  = {
+            param($Guid, $Keyword, $Value)
+            $c = $script:Mem.Nics | Where-Object { $_.Guid -eq $Guid } | Select-Object -First 1
+            if (-not $c -or $script:Mem.RemovedAdapters -contains $Guid) { throw (New-Object System.Management.Automation.ItemNotFoundException "No encuentro el adaptador $Guid.") }
+            [void]$script:Mem.Calls.Add("nic $Guid $Keyword=$Value")
+            $c.Props[$Keyword].Value = [string]$Value
+        }
+        LinkUp      = {
+            param($Guid)
+            if ($script:Mem.RemovedAdapters -contains $Guid) { return $null }
+            $c = $script:Mem.Nics | Where-Object { $_.Guid -eq $Guid } | Select-Object -First 1
+            if (-not $c) { if (@($script:Mem.Links | Where-Object { $_.Guid -eq $Guid }).Count -gt 0) { return $true } else { return $null } }
+            if ($script:Mem.LinkDown -contains $Guid) { return $false }
+            @($c.Props.Keys | Where-Object { $script:Mem.LinkBreaks -contains "$_=$($c.Props[$_].Value)" }).Count -eq 0
+        }
+        WifiLinks   = { , @($script:Mem.Links | Where-Object { $_.Wireless } | ForEach-Object { [string]$_.Guid }) }
+        # And what Windows does with it: the traffic leaves by the lowest sum of the two metrics.
+        LinkMetricSet = {
+            param($Guid, $Family, $Metric, $Auto)
+            $l = $script:Mem.Links | Where-Object { $_.Guid -eq $Guid } | Select-Object -First 1
+            if (-not $l -or $script:Mem.RemovedAdapters -contains $Guid) { throw (New-Object System.Management.Automation.ItemNotFoundException "No encuentro el adaptador $Guid.") }
+            [void]$script:Mem.Calls.Add("metric $Guid $Family $Metric $Auto")
+            $way = $l[$(if ($Family -eq 'IPv6') { 'V6' } else { 'V4' })]
+            $way.Interface = [int]$Metric
+            $way.Auto = [bool]$Auto
+            $first = $script:Mem.Links | Where-Object { $_.V4 -and $_.V4.Gateway } | Sort-Object { [int]$_.V4.Interface + [int]$_.V4.Route } | Select-Object -First 1
+            if ($first -and $script:Mem.Route -and -not $script:Mem.RouteStuck) {
+                foreach ($k in 'Guid', 'Name', 'Description') { $script:Mem.Route[$k] = $first[$k] }
+                $script:Mem.Route.Gateway = $first.V4.Gateway
+            }
+        }
+        WifiPowerIndex = { param($Plan, $Side) $script:Mem.WifiPower["$Plan|$Side"] }
+        RemoteSession = { [bool]$script:Mem.RemoteSession }
+        WatchStart  = {
+            param($Addresses, $IntervalMs, $MaxMs, $Guid)
+            [void]$script:Mem.Calls.Add("watch $(@($Addresses) -join ',') $IntervalMs $MaxMs $Guid")
+            $script:Mem.WatchOn = $true
+            $script:Mem.WatchGuid = [string]$Guid
+        }
+        WatchRead   = {
+            if ($null -eq $script:Mem.WatchOn) { return $null }
+            $w = if ($script:Mem.Watch) { $script:Mem.Watch.Clone() } else { @{ Started = [datetime]'2026-01-01'; IntervalMs = 500; ElapsedMs = 0; Addresses = @(); Series = @{}; Bytes = @{ Ms = @(); In = @(); Out = @() }; Scans = @(); ScansHeard = $false } }
+            $w.Running = [bool]$script:Mem.WatchOn
+            $w.Guid = $script:Mem.WatchGuid
+            $w
+        }
+        WatchStop   = { if ($script:Mem.WatchOn) { [void]$script:Mem.Calls.Add('watch stop'); $script:Mem.WatchOn = $false } }
+        WifiHelperState = { @{ Installed = [bool]$script:Mem.WifiHelper.Installed; Running = [bool]$script:Mem.WifiHelper.Running } }
+        WifiHelperInstall = {
+            [void]$script:Mem.Calls.Add('wifi-helper install')
+            $why = Get-JuicerWifiHelperVerdict $script:Mem.WifiHelper.Answer
+            if ($why) { & (Get-JuicerBackend).WifiHelperRemove; throw $why }
+            $script:Mem.WifiHelper.Installed = $true
+            $script:Mem.WifiHelper.Running = $true
+        }
+        WifiHelperRemove = {
+            [void]$script:Mem.Calls.Add('wifi-helper remove')
+            $script:Mem.WifiHelper.Installed = $false
+            $script:Mem.WifiHelper.Running = $false
+        }
     }
+}
+
+# The next of what a test left to be given one after another; the last one repeats. An item can be an array.
+function Get-MemTurn {
+    param([string]$Name, [object[]]$List)
+    if ($null -eq $List -or $List.Count -eq 0) { return $null }
+    $n = [int]$script:Mem.Turns[$Name]
+    $script:Mem.Turns[$Name] = $n + 1
+    , $List[[Math]::Min($n, $List.Count - 1)]
 }
 
 function Get-MemKey {

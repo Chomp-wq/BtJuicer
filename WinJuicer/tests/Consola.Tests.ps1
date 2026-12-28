@@ -29,6 +29,16 @@ BeforeAll {
         Join-MenuText @(& $Name @With 6>&1)
     }
 
+    # The same, for what the function gives back and not for what it prints.
+    function Get-MenuReturn {
+        param([string]$Name, [string[]]$Answers = @(), [hashtable]$With = @{})
+        $script:MenuAnswers = New-Object System.Collections.Queue
+        foreach ($a in $Answers) { $script:MenuAnswers.Enqueue($a) }
+        $script:MenuPrompts = New-Object System.Collections.ArrayList
+        $script:MenuLog = New-Object System.Collections.ArrayList
+        & $Name @With 6>$null
+    }
+
     # The lines as they are on screen, with what -NoNewline joins.
     function Get-MenuLines {
         param([object[]]$Records)
@@ -64,6 +74,12 @@ BeforeAll {
         Mock -ModuleName WinJuicer Format-JuicerHardwareSummary { 'Un PC de prueba' }
         Mock -ModuleName WinJuicer Get-JuicerConsoleAdvice { @{} }
         Mock -ModuleName WinJuicer Get-JuicerGpuCount { 1 }
+    }
+
+    # A wired card whose speed somebody left fixed: what «Devolver la tarjeta de red a la velocidad automática» is for.
+    function Add-MenuForcedNic {
+        param([hashtable]$Machine)
+        [void]$Machine.Backend.State.Nics.Add(@{ Guid = (New-FakeLink).Guid; Description = 'Realtek PCIe GbE Family Controller'; Props = @{ '*SpeedDuplex' = @{ Value = '3'; Valid = @('0', '1', '2', '3', '4', '6'); Default = '0' } } })
     }
 
     function Reset-MenuState {
@@ -117,6 +133,7 @@ Describe 'Cada pantalla: dice lo que no entiende y sale con Intro' {
         @{ Screen = 'Show-JuicerDns' }
         @{ Screen = 'Show-JuicerUndo' }
         @{ Screen = 'Show-JuicerFineTune' }
+        @{ Screen = 'Show-JuicerHomeNet' }
     ) {
         $text = Invoke-MenuScreen $Screen @('zzz', '')
         $text | Should -BeLike '*Opción no válida: zzz*'
@@ -129,7 +146,7 @@ Describe 'Cada pantalla: dice lo que no entiende y sale con Intro' {
     It 'el menú principal: lo que no existe se dice, y 0 sale' {
         $text = Invoke-MenuScreen 'Show-JuicerMainMenu' @('zzz', '0')
         $text | Should -BeLike '*Opción no válida: zzz*'
-        $text | Should -BeLike '*17 Probar mi conexión*18 Novedades*19 Quitar Win Juicer de este PC*'
+        $text | Should -BeLike '*17 Mi red medir y mejorar la conexión*18 Novedades*19 Quitar Win Juicer de este PC*'
     }
 
     It 'un número que no está en la lista se dice con su número' {
@@ -171,6 +188,7 @@ Describe 'Los menús caben en una consola de 80 columnas' {
         @{ Screen = 'Show-JuicerMainMenu'; Last = 19 }
         @{ Screen = 'Show-JuicerGames'; Last = 7 }
         @{ Screen = 'Show-JuicerMaintenance'; Last = 7 }
+        @{ Screen = 'Show-JuicerHomeNet'; Last = 10 }
     ) {
         $script:MenuAnswers = New-Object System.Collections.Queue
         $script:MenuAnswers.Enqueue('0')
@@ -263,11 +281,32 @@ Describe 'Menú Juegos' {
     It 'medir: un número de segundos que no vale se dice, por largo que sea, y se mide un minuto' {
         Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { [void]$script:MenuLog.Add("Mide $Seconds"); New-JuicerFinding 'Juego: uno.exe' 'Info' 'medida' }
         foreach ($typed in '99999999999', '5', 'un rato') {
-            Invoke-MenuScreen 'Show-JuicerFrameMeasure' @($typed) | Should -BeLike '*de 10 a 600: se medirán 60 segundos.*medida*'
+            Invoke-MenuScreen 'Show-JuicerFrameMeasure' @($typed, '') | Should -BeLike '*de 10 a 600: se medirán 60 segundos.*medida*'
             $MenuLog | Should -Contain 'Mide 60'
         }
-        Invoke-MenuScreen 'Show-JuicerFrameMeasure' @('90') | Should -Not -BeLike '*de 10 a 600*'
+        Invoke-MenuScreen 'Show-JuicerFrameMeasure' @('90', '') | Should -Not -BeLike '*de 10 a 600*'
         $MenuLog | Should -Contain 'Mide 90'
+    }
+
+    It 'medir: Intro es al pulsar la tecla en el juego, y C la cuenta atrás de 20 segundos' {
+        Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { [void]$script:MenuLog.Add("Tecla $([bool]$WaitKey), espera $Delay"); New-JuicerFinding 'Juego: uno.exe' 'Info' 'medida' }
+        $text = Invoke-MenuScreen 'Show-JuicerFrameMeasure' @('30', '')
+        $text | Should -BeLike '*pulsa Ctrl+Mayús+F10*Un pitido dice que empieza a medir y dos que ha acabado*se para sola a los 5 minutos*'
+        $MenuPrompts[1] | Should -Be 'Cómo empezar: Intro = al pulsar Ctrl+Mayús+F10 en el juego, C = cuenta atrás de 20 s'
+        $MenuLog[0] | Should -BeLike 'Tecla True,*'
+        $text = Invoke-MenuScreen 'Show-JuicerFrameMeasure' @('30', 'c')
+        $text | Should -Not -BeLike '*Un pitido*'
+        $MenuLog[0] | Should -Be 'Tecla False, espera 20'
+    }
+
+    It 'un juego que no dejó pasar la tecla empieza por la cuenta atrás, y sin nadie delante también' {
+        Mock -ModuleName WinJuicer Test-JuicerGameNoKey { $Exe -eq 'uno.exe' }
+        (Get-MenuReturn 'Read-JuicerMeasureStart' @('') @{ Exe = 'uno.exe' }).Delay | Should -Be 20
+        $MenuPrompts[0] | Should -BeLike 'Cómo empezar: Intro = cuenta atrás de 20 s, T = *'
+        (Get-MenuReturn 'Read-JuicerMeasureStart' @('t') @{ Exe = 'uno.exe' }).WaitKey | Should -BeTrue
+        (Get-MenuReturn 'Read-JuicerMeasureStart' @('') @{ Exe = 'dos.exe' }).WaitKey | Should -BeTrue
+        & $Mod { $script:InputClosed = $true }
+        (Get-MenuReturn 'Read-JuicerMeasureStart' @('') @{ Exe = 'dos.exe' }).Delay | Should -Be 20
     }
 
     It 'la información de un juego de Java dice por qué no lleva ritmo, y nada más' {
@@ -351,6 +390,46 @@ Describe 'Menú del frame pacer' {
         Invoke-MenuScreen 'Show-JuicerLimiter' @('P', '1', 'X', '') | Should -BeLike '*Opción no válida: X*'
         Should -Invoke -ModuleName WinJuicer Undo-JuicerEntry -Times 0 -Exactly
         Should -Invoke -ModuleName WinJuicer Set-JuicerPacerPriority -Times 0 -Exactly
+    }
+
+    It 'calibrar: avisa si han cambiado los sombreadores, y empieza como se le diga' {
+        Mock -ModuleName WinJuicer Get-JuicerShaderWarning { 'Desde tu última medida ha cambiado el driver.' }
+        Mock -ModuleName WinJuicer Get-JuicerBenchNote { 'Usa la prueba del propio juego.' }
+        Mock -ModuleName WinJuicer Get-JuicerCalibrationProposal { $null }
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerCalibration { [void]$script:MenuLog.Add("$Exe $Seconds s, tecla $([bool]$WaitKey), espera $Delay"); New-JuicerFinding 'Juego: cs2.exe' 'Info' 'medida' }
+        Invoke-MenuScreen 'Show-JuicerLimiter' @('C', '1', '2', 'C', '') | Should -BeLike '*ha cambiado el driver.*Usa la prueba del propio juego.*'
+        $MenuLog[0] | Should -Be 'cs2.exe 90 s, tecla False, espera 20'
+        [void](Invoke-MenuScreen 'Show-JuicerLimiter' @('C', '1', '', '', ''))
+        $MenuLog[0] | Should -BeLike 'cs2.exe 60 s, tecla True,*'
+    }
+
+    It 'verificar otro día: V sale sólo si hay algo por verificar, y con un juego no pregunta cuál' {
+        Invoke-MenuScreen 'Show-JuicerLimiter' @('V', '') | Should -BeLike '*Opción no válida: V*'
+        $script:MenuPending = @{ Exe = 'cs2.exe'; Old = 141; New = 150; Action = 'Subir'; Why = 'x' }
+        Mock -ModuleName WinJuicer Get-JuicerCalibrationState { 'Activa' }
+        Mock -ModuleName WinJuicer Select-JuicerCalibration { @{ Fps = 150; Date = ''; Verified = '' } }
+        Mock -ModuleName WinJuicer Get-JuicerPendingVerify { $script:MenuPending }
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerVerify { [void]$script:MenuLog.Add("Verifica $($Proposal.New), tecla $([bool]$WaitKey)"); @{ Findings = @(New-JuicerFinding 'Frame pacer: cs2.exe' 'Ok' 'Verificado a 150 FPS'); Decision = @{ Action = 'Confirmado' }; NextProposal = $null } }
+        $text = Invoke-MenuScreen 'Show-JuicerLimiter' @('V', '', '')
+        $text | Should -BeLike '*1. cs2.exe:*Sin verificar: es una subida*V Verificar un juego*sostiene sus 150 FPS*Verificado a 150 FPS*'
+        @($MenuLog) | Should -Be @('Verifica 150, tecla True', 'Espera')
+        # Once checked it says when, and there is nothing left to choose.
+        Mock -ModuleName WinJuicer Select-JuicerCalibration { @{ Fps = 150; Date = ''; Verified = '2026-03-12T10:00:00' } }
+        $script:MenuPending = $null
+        $text = Invoke-MenuScreen 'Show-JuicerLimiter' @('')
+        $text | Should -BeLike '*Verificado el *'
+        $text | Should -Not -BeLike '*Verificar un juego*'
+    }
+
+    It 'si no se puede verificar lo dice y vuelve; si no lo sostiene, propone otro ritmo' {
+        Mock -ModuleName WinJuicer Get-JuicerPendingVerify { @{ Exe = 'cs2.exe'; Old = 141; New = 150; Action = 'Subir'; Why = 'x' } }
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerVerify { throw 'No se pudo leer la pantalla.' }
+        Mock -ModuleName WinJuicer Invoke-JuicerConsoleCalibration { [void]$script:MenuLog.Add("Propone $($Proposal.New)") }
+        Invoke-MenuScreen 'Invoke-JuicerVerifyLater' @('') @{ Exe = 'cs2.exe' } | Should -BeLike '*No se pudo verificar: No se pudo leer la pantalla.*'
+        $MenuLog.Count | Should -Be 0
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerVerify { @{ Findings = @(New-JuicerFinding 'Frame pacer: cs2.exe' 'Medio' 'No sostiene 150 FPS'); Decision = @{ Action = 'Bajar' }; NextProposal = @{ Exe = 'cs2.exe'; New = 141 } } }
+        Invoke-MenuScreen 'Invoke-JuicerVerifyLater' @('') @{ Exe = 'cs2.exe' } | Should -BeLike '*No sostiene 150 FPS*'
+        @($MenuLog) | Should -Be @('Propone 141')
     }
 
     It 'un cambio en espera que al final no se ha hecho se dice con su motivo' {
@@ -741,6 +820,289 @@ Describe 'Conexión, novedades y quitar Win Juicer' {
     }
 }
 
+Describe 'Cómo dice la consola que la protección está puesta' {
+    It 'desde cuándo, cuántos días lleva y con qué filtro' {
+        $script:M = New-FakeMachine
+        Mock -ModuleName WinJuicer Get-JuicerShieldInfo {
+            @{ Active = $true; Since = '2026-03-01T10:00:00'; Days = 11; Level = 2; LevelTitle = 'Estricta'; ProviderTitle = 'un filtro'; Blocked = @{ Presets = @(); Sites = @('ejemplo.com'); WithLevel = @('qwant.com') }; Firewall = '' }
+        }
+        $text = Join-MenuText @(Write-JuicerShieldState 6>&1)
+        $text | Should -BeLike '*Protección contra contenido adulto. Activa desde el *2026: lleva 11 días puesta. Estricta, con un filtro. No se puede desactivar.*'
+        $text | Should -BeLike '*Bloqueadas para siempre: ejemplo.com, qwant.com (viene con la estricta).*'
+    }
+}
+
+Describe 'Mi red en la consola' {
+    BeforeAll {
+        $script:MenuNetFile = Join-Path (Get-JuicerHome) 'conexion.json'
+
+        # What a measurement gives back, with what each test needs of it.
+        function New-MenuNetResult {
+            param([hashtable]$Over = @{})
+            $r = @{
+                Verdict = @{ Id = 'bien'; Title = 'Tu red va bien'; Severity = 'Ok'; Detail = 'Nada que tocar.'; Why = ''; Explain = ''; Second = $null }
+                Lines = @('Hasta tu router: 2 ms.'); LoadNote = ''; OfferOwn = $false; Findings = @(); Hint = $null; Advice = @(); Compare = $null; SavedWhy = ''
+            }
+            foreach ($k in $Over.Keys) { $r[$k] = $Over[$k] }
+            $r
+        }
+
+        function New-MenuAdvice {
+            param([string]$Title, [int]$Cost = 0, [string]$Fix = '', [string]$Url = '')
+            @{ Id = 'x'; Title = $Title; Why = 'Por esto.'; How = 'Así.'; Cost = $Cost; Fix = $Fix; Url = $Url }
+        }
+    }
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Set-FakeNetwork $M @(New-FakeLink)
+        $M.Backend.State.GatewayMacs['192.168.1.1'] = 'AA-BB-CC-11-22-33'
+        Clear-MenuJournal
+        Remove-Item -LiteralPath $MenuNetFile -Force -ErrorAction SilentlyContinue
+        Reset-MenuState
+        Set-MenuMocks
+        # The log of the machine that runs the tests is none of their business, nor its keyboard.
+        Mock -ModuleName WinJuicer Get-JuicerEvents { return , @() }
+        Mock -ModuleName WinJuicer Start-Sleep { $null = $Milliseconds }
+        Mock -ModuleName WinJuicer Test-JuicerKeyboard { $false }
+        Mock -ModuleName WinJuicer Test-JuicerKeyPressed { $false }
+        $script:MenuNet = New-MenuNetResult
+        Mock -ModuleName WinJuicer Invoke-JuicerHomeNet {
+            [void]$script:MenuLog.Add("carga $([bool]$Load), mía $([bool]$OwnLoad), medidos $([bool]$AllowMetered), «$Setup», ciudad $CityMs")
+            $script:MenuNet
+        }
+    }
+    AfterEach {
+        Remove-Item -LiteralPath $MenuNetFile -Force -ErrorAction SilentlyContinue
+        Clear-MenuJournal
+    }
+
+    It 'pregunta una vez a qué aparato llega el cable, y se acuerda' {
+        # Left for later: it does not insist in the same visit.
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('', '0')
+        $text | Should -BeLike '*Por cable, a 1 Gb/s.*El cable de tu PC, ¿a qué aparato llega?*1 Al router*2 A un repetidor o amplificador*6 No lo sé*'
+        $MenuPrompts[0] | Should -Be 'Número, o Intro para dejarlo'
+        # A number that is not there is said, and asked again.
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('9', '2', '0')
+        $text | Should -BeLike '*No existe el número 9.*Tu PC va por cable a un repetidor.*'
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('0')
+        $text | Should -BeLike '*Tu PC va por cable a un repetidor.*'
+        $text | Should -Not -BeLike '*¿a qué aparato*'
+        # And it can be changed, with what was said marked.
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('7', '1', '0')
+        $text | Should -BeLike '*A un repetidor o amplificador (lo que dijiste)*Tu PC va por cable al router.*'
+    }
+
+    It 'las diez opciones, y las de medir dicen lo que hacen y no empiezan sin un sí' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        Mock -ModuleName WinJuicer Show-JuicerConnection { [void]$script:MenuLog.Add('Prueba rápida'); 0 }
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('1', '0')
+        $text | Should -BeLike '* 1 Prueba rápida * 2 Medir también con la línea ocupada * 3 Medir sin ocupar la línea * 4 Medir con una descarga mía * 5 Ping a otras ciudades * 6 Vigilar mientras juego * 7 Cambiar cómo estoy conectado * 8 Ajustes que puedes probar * 9 Abrir la página de tu router * 10 Olvidar esta red * 0 Volver*'
+        @($MenuLog) | Should -Be @('Prueba rápida')
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', 'n', '0')
+        $text | Should -BeLike '*Nunca más de 1 GB.*'
+        $MenuPrompts[1] | Should -Be '¿Empezar? (S/N)'
+        $MenuLog.Count | Should -Be 0
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', 's', '0')
+        $text | Should -BeLike '*Tu red va bien*Hasta tu router: 2 ms.*'
+        @($MenuLog) | Should -Be @('carga True, mía False, medidos False, «», ciudad ', 'Espera')
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('3', 's', '0') | Should -BeLike '*No ocupa la línea ni envía datos tuyos.*'
+        $MenuLog[0] | Should -BeLike 'carga False, mía False,*'
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('4', 's', '0') | Should -BeLike '*empieces tú una descarga grande*Para dejarlo a medias, pulsa cualquier tecla.*'
+        $MenuLog[0] | Should -BeLike 'carga False, mía True,*'
+    }
+
+    It 'de uso medido: avisa de que gasta tus datos, y con tu sí la ocupa' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        $M.Backend.State.Metered = $true
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', 's', '0') | Should -BeLike '*uso medido: esto gasta de tus datos.*'
+        $MenuLog[0] | Should -BeLike 'carga True, mía False, medidos True,*'
+    }
+
+    It 'lo dicho sin poder guardarlo vale para medir' {
+        $M.Backend.State.GatewayMacs.Clear()
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', '3', 's', '0') | Should -BeLike '*No se ha podido guardar para otro día: Windows no dice cuál es tu router*'
+        $MenuLog[0] | Should -BeLike '*«Repetidor»*'
+        # Whoever has just said it is not told to say it.
+        $script:MenuNet = New-MenuNetResult @{ Setup = 'Repetidor'; Hint = @{ Setup = ''; Text = 'Puede que en medio haya algo que no es cable.' } }
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', '3', 's', '0') | Should -Not -BeLike '*Dilo en la opción 7*'
+        $script:MenuNet.Setup = ''
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('', '3', 's', '0') | Should -BeLike '*algo que no es cable. Dilo en la opción 7: los consejos cambian*'
+    }
+
+    It 'lo dicho del cable no vale para el wifi de la misma visita: se pregunta otra vez' {
+        $M.Backend.State.GatewayMacs.Clear()
+        # The cable is unplugged while this is open.
+        Mock -ModuleName WinJuicer Show-JuicerConnection { Set-FakeNetwork $script:M @(New-FakeLink -Wireless); 0 }
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', '1', '', '3', 's', '0') | Should -BeLike '*El cable de tu PC, ¿a qué aparato llega?*Por wifi.*¿A qué aparato te conectas?*'
+        @($MenuLog) | Should -Be @('carga False, mía False, medidos False, «», ciudad ', 'Espera')
+    }
+
+    It 'los consejos: los tres primeros, el resto si se pide, y dónde se hace cada cosa' {
+        $script:MenuNet = New-MenuNetResult @{
+            Verdict = @{ Id = 'cola-casa'; Title = 'Se atasca en tu casa'; Severity = 'Medio'; Detail = 'Con la línea ocupada.'; Why = ''; Explain = ''; Second = @{ Title = 'Y también en calma'; Severity = 'Bajo'; Detail = 'Un poco.' } }
+            Advice = @((New-MenuAdvice 'Consejo uno' -Fix 'red.eee'), (New-MenuAdvice 'Consejo dos' -Url 'router'), (New-MenuAdvice 'Consejo tres' -Cost 1), (New-MenuAdvice 'Consejo cuatro' -Cost 2))
+        }
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('3', 's', '', '0')
+        $text | Should -BeLike '*Se atasca en tu casa*Además: Y también en calma*Qué hacer, por orden*1. Consejo uno*es la opción 8*2. Consejo dos*opción 9*3. Consejo tres (un cable)*'
+        $text | Should -Not -BeLike '*Consejo cuatro*'
+        $MenuPrompts[2] | Should -Be 'V para ver el resto (1 más), Intro para seguir'
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('3', 's', 'v', '0') | Should -BeLike '*4. Consejo cuatro (hay que comprar algo)*'
+    }
+
+    It 'si no se puede medir lo dice, y si se para a medias también' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        $script:MenuNet = New-MenuNetResult @{ Verdict = $null }
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('4', 's', '0') | Should -BeLike '*Lo has parado a medias: no se ha guardado nada.*'
+        Mock -ModuleName WinJuicer Invoke-JuicerHomeNet { throw 'Tienes un juego abierto: ciérralo y mide después.' }
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('3', 's', '0') | Should -BeLike '*No se ha podido medir: Tienes un juego abierto*'
+        Mock -ModuleName WinJuicer Get-JuicerHomeNetState { throw 'roto' }
+        Invoke-MenuScreen 'Show-JuicerHomeNet' | Should -BeLike '*No se ha podido mirar tu red: roto*'
+    }
+
+    It 'un ajuste que no ha servido se deshace sólo si dices que sí' {
+        Mock -ModuleName WinJuicer Undo-JuicerEntry { [void]$script:MenuLog.Add("Deshace $Id"); New-MenuResult 'Algo' 'Deshecho' }
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        $script:MenuNet = New-MenuNetResult @{ Compare = @{ Text = 'Sigue igual que antes.'; Undo = @{ Id = 'red.eee'; Text = 'No se nota mejora con el ajuste.' } } }
+        # This one cuts the network when it is undone, and it is said before.
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('3', 's', 'n', '0') | Should -BeLike '*Sigue igual que antes.*No se nota mejora con el ajuste.*Internet se va a cortar unos segundos.*'
+        $MenuPrompts[2] | Should -Be '¿Lo deshago? (S/N)'
+        $MenuLog | Should -Not -Contain 'Deshace red.eee'
+        [void](Invoke-MenuScreen 'Show-JuicerHomeNet' @('3', 's', 's', '0'))
+        $MenuLog | Should -Contain 'Deshace red.eee'
+    }
+
+    It 'las ciudades, y la más cercana sirve para la siguiente medida' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        Mock -ModuleName WinJuicer Invoke-JuicerCityTest {
+            @{ Rows = @(@{ Id = 'a'; City = 'París'; Ms = 27.0; Text = 'París · 27 ms' }, @{ Id = 'b'; City = 'Tokio'; Ms = $null; Text = 'Tokio · sin medir' }); Nearest = 27.0; Warning = 'Un aviso.'; Note = 'Una nota.'; Game = 'De tu juego.'; Cancelled = $false }
+        }
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('5', 's', '5', 'n', '3', 's', '0')
+        $text | Should -BeLike '*centros de datos de Amazon*Un aviso.*París · 27 ms*Tokio · sin medir*Una nota.*De tu juego.*'
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerCityTest -Times 1 -Exactly
+        $MenuLog | Should -Contain 'carga False, mía False, medidos False, «», ciudad 27'
+    }
+
+    It 'vigilar: hasta que se pulsa una tecla, y luego cuenta cada parón' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        # Ten minutes of an answer every half second, with a pause of two seconds in both places.
+        $near = New-Object 'double[]' 1200
+        $far = New-Object 'double[]' 1200
+        for ($i = 0; $i -lt 1200; $i++) { $near[$i] = 3; $far[$i] = 15 }
+        for ($i = 300; $i -lt 304; $i++) { $near[$i] = 300; $far[$i] = 320 }
+        $M.Backend.State.Watch = @{ Running = $false; Started = [datetime]'2026-03-12T22:00:00'; IntervalMs = 500; ElapsedMs = 600000; Addresses = @('192.168.1.1', '1.1.1.1'); Series = @{ '192.168.1.1' = $near; '1.1.1.1' = $far }; Bytes = @{ Ms = [long[]]@(); In = [long[]]@(); Out = [long[]]@() }; Scans = [long[]]@(); ScansHeard = $true }
+        [void](Invoke-MenuScreen 'Show-JuicerHomeNet' @('6', '0', '0'))
+        @($M.Backend.State.Calls | Where-Object { $_ -like 'watch*' }).Count | Should -Be 0
+        # Without a keyboard to look at, Intro stops it.
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('6', '', '', '0')
+        $text | Should -BeLike '*En 10 minutos ha habido 1 parón*22:02*'
+        $MenuPrompts[2] | Should -Be 'Vigilando. Pulsa Intro para pararla'
+        $M.Backend.State.WatchOn | Should -BeFalse
+        # With one, any key: the first look only empties what was typed before.
+        Mock -ModuleName WinJuicer Test-JuicerKeyboard { $true }
+        $script:MenuLooks = 0
+        Mock -ModuleName WinJuicer Test-JuicerKeyPressed { $script:MenuLooks++; $script:MenuLooks -ge 4 }
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('6', '', '0')
+        $text | Should -BeLike '*Vigilando: 10:00. Pulsa cualquier tecla para pararla.*En 10 minutos ha habido 1 parón*'
+        $script:MenuLooks | Should -Be 4
+        $M.Backend.State.WatchOn | Should -BeFalse
+        $text | Should -Not -BeLike '*No se ha guardado para comparar otro día.*'
+        # What cannot be kept is said: it will not be there to compare.
+        $script:MenuLooks = 0
+        $M.Backend.State.GatewayMacs.Clear()
+        Invoke-MenuScreen 'Show-JuicerNetWatch' @('') | Should -BeLike '*En 10 minutos ha habido 1 parón*No se ha guardado para comparar otro día.*'
+        # With no way out to the internet it does not start, and says why.
+        $M.Backend.State.Route = $null
+        Invoke-MenuScreen 'Show-JuicerNetWatch' @('') | Should -BeLike '*no tiene por dónde salir a internet.*'
+    }
+
+    It 'los ajustes que puedes probar: sólo los de tu red, y el que corta internet lo pregunta' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('8', '0') | Should -BeLike '*8 Ajustes que puedes probar ahora mismo, ninguno para tu red*Ahora mismo no hay ninguno para tu red*'
+        Add-MenuForcedNic $M
+        Mock -ModuleName WinJuicer Invoke-JuicerNetTrial { [void]$script:MenuLog.Add("Prueba $Id"); @{ Kept = $true; Title = 'x'; Detail = 'Hecho: se queda.' } }
+        $text = Invoke-MenuScreen 'Show-JuicerHomeNet' @('8', '1', 'n', '0')
+        $text | Should -BeLike '*para tu red, ahora: 1*1. Devolver la tarjeta de red a la velocidad automática*Internet se va a cortar unos segundos. No lo hagas en mitad de una partida. Si la red no vuelve en 20 segundos, se deja como estaba.*'
+        $MenuPrompts[2] | Should -Be '¿Seguir? (S/N)'
+        $MenuLog.Count | Should -Be 0
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('8', '1', 's', '0') | Should -BeLike '*Hecho: se queda.*'
+        @($MenuLog) | Should -Be @('Prueba reparar.tarjetared', 'Espera')
+    }
+
+    It 'los que se prueban midiendo dicen cuánto duran, y uno que ahora no se puede dice por qué' {
+        Mock -ModuleName WinJuicer Invoke-JuicerNetTrial { [void]$script:MenuLog.Add("Prueba $Id, se puede parar $([bool]$ShouldStop)"); @{ Kept = $false; Title = 'x'; Detail = 'No se nota: se queda como estaba.' } }
+        $offers = @(@{ Id = 'red.wifiahorro'; Title = 'El ahorro del wifi'; Why = 'Por esto.'; Trial = $true; Skip = '' }, @{ Id = 'red.eee'; Title = 'El ahorro del cable'; Why = 'Por lo otro.'; Trial = $false; Skip = 'Estás conectado a distancia.' })
+        Invoke-MenuScreen 'Show-JuicerNetOffers' @('1', 's') @{ Offers = $offers } | Should -BeLike '*Dura unos dos minutos.*Para dejarlo a medias, pulsa cualquier tecla*No se nota: se queda como estaba.*'
+        $MenuLog[0] | Should -Be 'Prueba red.wifiahorro, se puede parar True'
+        [void](Invoke-MenuScreen 'Show-JuicerNetOffers' @('2') @{ Offers = $offers })
+        @($MenuLog) | Should -Be @('Espera')
+        Mock -ModuleName WinJuicer Invoke-JuicerNetTrial { throw 'La red ha cambiado a mitad.' }
+        Invoke-MenuScreen 'Show-JuicerNetOffers' @('1', 's') @{ Offers = $offers } | Should -BeLike '*La red ha cambiado a mitad.*'
+    }
+
+    It 'la página del router y olvidar esta red dicen lo que ha pasado' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Repetidor')
+        Mock -ModuleName WinJuicer Open-JuicerRouterPage { $true }
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('9', '0') | Should -BeLike '*La página de tu router se abre en tu navegador.*'
+        Mock -ModuleName WinJuicer Open-JuicerRouterPage { $false }
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('9', '0') | Should -BeLike '*No se ha encontrado la página de tu router*'
+        [void](Invoke-MenuScreen 'Show-JuicerHomeNet' @('10', 'n', '0'))
+        (Get-JuicerHomeNetState).Setup | Should -Be 'Repetidor'
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('10', 's', '0') | Should -BeLike '*Olvidada: de esta red ya no hay nada guardado.*'
+        (Get-JuicerHomeNetState).Asked | Should -BeFalse
+    }
+}
+
+Describe 'El corte de la red se pregunta antes' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Add-MenuForcedNic $M
+        Clear-MenuJournal
+        Reset-MenuState
+        Set-MenuMocks
+        Mock -ModuleName WinJuicer Start-Sleep { $null = $Milliseconds }
+        $script:MenuNic = $M.Backend.State.Nics[0].Props['*SpeedDuplex']
+    }
+    AfterEach { Clear-MenuJournal }
+
+    It 'en la ficha del ajuste, al aplicarlo y al deshacerlo' {
+        $with = @{ Tweak = (Find-JuicerTweak 'reparar.tarjetared') }
+        $text = Invoke-MenuScreen 'Show-JuicerTweakScreen' @('A', 'n', '') $with
+        $text | Should -BeLike '*Internet se va a cortar unos segundos.*se deja como estaba.*'
+        $MenuNic.Value | Should -Be '3'
+        [void](Invoke-MenuScreen 'Show-JuicerTweakScreen' @('A', 's', 'D', 'n', '') $with)
+        $MenuNic.Value | Should -Be '0'
+        [void](Invoke-MenuScreen 'Show-JuicerTweakScreen' @('D', 's', '') $with)
+        $MenuNic.Value | Should -Be '3'
+    }
+
+    It 'al deshacer por número: con un no se deshace lo demás' {
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'reparar.tarjetared'))
+        Mock -ModuleName WinJuicer Undo-JuicerEntry { [void]$script:MenuLog.Add($Id); New-MenuResult 'Algo' 'Deshecho' }
+        [void](Invoke-MenuScreen 'Show-JuicerUndo' @('1,2', 'n', ''))
+        $MenuLog | Should -Contain 'juegos.modo'
+        $MenuLog | Should -Not -Contain 'reparar.tarjetared'
+        [void](Invoke-MenuScreen 'Show-JuicerUndo' @('1,2', 's', ''))
+        $MenuLog | Should -Contain 'reparar.tarjetared'
+        # All at once: said with the list, and one question for everything.
+        Invoke-MenuScreen 'Show-JuicerUndo' @('T', 'n', '') | Should -BeLike '*Internet se va a cortar unos segundos. No lo hagas en mitad de una partida.*'
+        $MenuPrompts.Count | Should -Be 3
+    }
+
+    It 'al aplicar varios: no se pregunta si no hay nada que cambiar' {
+        $t = @((Find-JuicerTweak 'reparar.tarjetared'))
+        $r = @(Get-MenuReturn 'Invoke-JuicerTweakSet' @('n') @{ Tweaks = $t; NoRestorePoint = $true })
+        $r[-1].Outcome | Should -Be 'NoAplica'
+        $r[-1].Message | Should -BeLike 'Saltado:*'
+        $MenuNic.Value | Should -Be '3'
+        # Already as it should be: the network does not notice.
+        $MenuNic.Value = '0'
+        [void](Get-MenuReturn 'Invoke-JuicerTweakSet' @() @{ Tweaks = $t; NoRestorePoint = $true })
+        $MenuPrompts.Count | Should -Be 0
+    }
+}
+
 Describe 'Protección contra contenido adulto en la consola' {
     BeforeEach {
         $script:M = New-FakeMachine
@@ -750,6 +1112,46 @@ Describe 'Protección contra contenido adulto en la consola' {
         Mock -ModuleName WinJuicer Get-JuicerShieldLevel { 2 }
         Mock -ModuleName WinJuicer Write-JuicerShieldState { return }
         Mock -ModuleName WinJuicer Invoke-JuicerShieldCli { 0 }
+    }
+
+    It 'más webs, comprobar y ayuda: cada número hace lo suyo, y lo abierto sale después de comprobar' {
+        Mock -ModuleName WinJuicer Write-JuicerShieldCheck { [void]$script:MenuLog.Add('Comprueba') }
+        Mock -ModuleName WinJuicer Get-JuicerShieldGaps {
+            @{ Ok = $null; Title = 'Tienes instalado UnaVpn'; Detail = 'Una VPN puede saltarse el filtro.'; Key = 'Abierto'; Tweak = '' }
+            @{ Ok = $null; Title = 'Tienes activado Hyper-V'; Detail = 'Desactívalo.'; Key = 'Abierto'; Tweak = 'comp.hyperv' }
+        }
+        $text = Invoke-MenuScreen 'Show-JuicerShield' @('2', '3', '')
+        $text | Should -BeLike '*2? Bloquear más webs para siempre: X, Reddit, Discord*3? Comprobar que funciona*4? Necesito ayuda ahora*0? Volver*'
+        $text | Should -BeLike '*Lo que hemos encontrado abierto en este PC*· Tienes instalado UnaVpn. Una VPN puede saltarse el filtro.*Hyper-V.*Está en «Ajustes uno a uno»: comp.hyperv.*'
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerShieldCli -Times 1 -Exactly -ParameterFilter { $What -eq 'Bloquear' }
+        @($MenuLog) | Should -Be @('Espera', 'Comprueba', 'Espera')
+        # With nothing open there is no list, and no praise either.
+        Mock -ModuleName WinJuicer Get-JuicerShieldGaps { return }
+        Invoke-MenuScreen 'Show-JuicerShield' @('3', '') | Should -Not -BeLike '*encontrado abierto*'
+    }
+
+    It 'la ayuda se lee entera, sin apuntar en ningún sitio que se ha leído' {
+        Mock -ModuleName WinJuicer Write-JuicerLog { throw 'no se apunta' }
+        $text = Invoke-MenuScreen 'Show-JuicerShield' @('4', '')
+        $text | Should -BeLike '*Ahora mismo*próximos 10 minutos*Con quién hablar*024*Línea 024: https://www.sanidad.gob.es/linea024/home.htm*Que alguien de confianza guarde la contraseña*El móvil y los demás aparatos*'
+    }
+
+    It 'los sitios bloqueados con una versión anterior: se ofrece cerrarlos enteros, y hay que escribirlo' {
+        Mock -ModuleName WinJuicer Add-JuicerShieldWholeSites { $Sites }
+        Invoke-MenuScreen 'Show-JuicerShield' @('5', '') | Should -BeLike '*Opción no válida: 5*'
+        Mock -ModuleName WinJuicer Get-JuicerShieldNarrowSites { 'ejemplo.com' }
+        $text = Invoke-MenuScreen 'Show-JuicerShield' @('5', 'bloquear', '')
+        $text | Should -BeLike '*5? Bloquear también el resto de direcciones de estos sitios*Son: ejemplo.com.*terminan en .ejemplo.com*No se ha bloqueado nada más.*'
+        Should -Invoke -ModuleName WinJuicer Add-JuicerShieldWholeSites -Times 0 -Exactly
+        Invoke-MenuScreen 'Show-JuicerShield' @('5', 'BLOQUEAR', '') | Should -BeLike '*Ahora enteras en los navegadores: ejemplo.com.*'
+        Should -Invoke -ModuleName WinJuicer Add-JuicerShieldWholeSites -Times 1 -Exactly
+    }
+
+    It 'lo que vino con la estricta se dice, para que nadie se lo encuentre sin saber por qué' {
+        $said = @(Format-JuicerShieldBlocked @{ Presets = @('X'); Sites = @('ejemplo.com'); WithLevel = @('qwant.com', 'mojeek.com') })
+        $said[-1] | Should -Be 'qwant.com y mojeek.com (vienen con la estricta)'
+        $said | Should -Contain 'ejemplo.com'
+        @(Format-JuicerShieldBlocked @{ Presets = @(); Sites = @('ejemplo.com'); WithLevel = @() }) | Should -Be @('ejemplo.com')
     }
 
     It 'en la estricta, «1» no es una opción y se dice' {

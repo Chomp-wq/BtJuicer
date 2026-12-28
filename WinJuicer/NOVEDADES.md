@@ -2,6 +2,23 @@
 
 Qué ha cambiado en cada versión, la más nueva primero.
 
+## 28 de diciembre de 2026 (tercera versión)
+
+- Nueva pestaña «Mi red»: mide tu conexión en calma y con la línea ocupada, te dice dónde falla y qué hacer primero, empezando por lo gratis. Antes de medir dice cuántos datos gasta.
+- En los juegos con Reflex o con su propio límite de FPS, si eso los deja por debajo de tu ritmo, Win Juicer lo dice: ya no culpa a tu PC ni propone bajarlo cada vez que calibras.
+- Puedes empezar a medir pulsando Ctrl+Mayús+F10 dentro del juego: un pitido al empezar y dos al terminar. Si el juego no deja pasar la tecla, hay una cuenta atrás.
+- Nuevo «Necesito ayuda ahora», en la protección contra contenido adulto: qué hacer en un mal momento, con quién hablar y cómo proteger el móvil. Sirve también sin activarla y no guarda nada.
+- Antes de activar la protección, Win Juicer mira si tu red deja usar el filtro y te avisa si ahí podrías quedarte sin webs.
+- Al bloquear una web para siempre, Chrome, Edge, Brave y Firefox la cierran entera, con todas sus direcciones. Y hay más para elegir, como Discord, Bluesky o Telegram en la web: antes te dice qué pierdes con cada una.
+- La protección dice cuántos días lleva puesta, y esa cuenta no se pone a cero. «Comprobar» te dice además qué conviene cerrar en tu PC.
+- «Mi red» te pregunta una vez a qué aparato te conectas. Si tu cable llega a un repetidor, por ejemplo, los tirones suelen estar entre el repetidor y el router, y los consejos son otros.
+- «Mi red» recuerda tus medidas y te dice si un cambio ha servido o puede ser casualidad.
+- «Vigilar mientras juego» apunta a qué hora hubo parones en tu conexión y si vinieron de tu casa o de fuera. Y «Ping a otras ciudades» te ayuda a elegir la región de un juego.
+- Hay ajustes nuevos para el wifi y el cable, que sólo se ofrecen si pueden hacerle falta a tu PC. Dos se prueban midiendo: el ahorro de energía del wifi sólo se quita si se nota, y el cable sólo pasa delante del wifi si va igual o mejor.
+- Si mides un juego con y sin el frame pacer, Win Juicer te dice si con él va mejor, igual o peor. También cuánto tarda en verse un clic, y si los tirones vinieron de la gráfica o del procesador.
+- Una calibración se puede verificar otro día, durante dos semanas, y cada juego dice si la suya está verificada.
+- «Probar mi conexión» tarda unos 10 segundos y ya no culpa a un router que sólo contesta despacio a la prueba. Y un cable a 100 Mb/s hacia un repetidor ya no sale como avería: muchos no dan más.
+
 ## 28 de diciembre de 2026 (segunda versión)
 
 - El ajuste de los reinicios ahora sí funciona: Windows no reinicia solo entre las 8:00 y las 2:00. Si ya lo tenías, Win Juicer te ofrece completarlo; en Windows Home te dice dónde ponerlo a mano.

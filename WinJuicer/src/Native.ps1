@@ -235,6 +235,29 @@ namespace WinJuicer {
             if (r != 0) throw new Win32Exception((int)r);
         }
 
+        [DllImport("powrprof.dll")]
+        static extern uint PowerReadACValueIndex(IntPtr root, ref Guid scheme, ref Guid subgroup, ref Guid setting, out uint index);
+
+        [DllImport("powrprof.dll")]
+        static extern uint PowerReadDCValueIndex(IntPtr root, ref Guid scheme, ref Guid subgroup, ref Guid setting, out uint index);
+
+        // The number a setting of a power plan has, plugged in or on battery; -1 when it cannot be read.
+        // powercfg would give it too, but in text that changes with the language of Windows.
+        public static int ReadPowerIndex(string scheme, string subgroup, string setting, bool pluggedIn) {
+            Guid p = new Guid(scheme);
+            Guid g = new Guid(subgroup);
+            Guid s = new Guid(setting);
+            uint index;
+            uint r = pluggedIn ? PowerReadACValueIndex(IntPtr.Zero, ref p, ref g, ref s, out index) : PowerReadDCValueIndex(IntPtr.Zero, ref p, ref g, ref s, out index);
+            return r == 0 ? (int)index : -1;
+        }
+
+        [DllImport("user32.dll")]
+        static extern int GetSystemMetrics(int index);
+
+        // SM_REMOTESESSION: this session is seen from another PC.
+        public static bool IsRemote() { return GetSystemMetrics(0x1000) != 0; }
+
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool GetSystemCpuSetInformation(IntPtr info, uint length, out uint returned, IntPtr process, uint flags);
 

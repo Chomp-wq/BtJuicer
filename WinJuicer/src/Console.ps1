@@ -179,6 +179,27 @@ function Confirm-JuicerCost {
     Confirm-JuicerAction '¿Lo activo?'
 }
 
+# The two tweaks that restart the wired card: the network goes away for some seconds, both when they are put and
+# when they are taken away. Whoever applies, re-applies or undoes one of them says it first.
+$script:NetCutTweaks = 'reparar.tarjetared', 'red.eee'
+
+function Get-JuicerNetCutNotice {
+    param([switch]$Undo)
+    $text = 'Internet se va a cortar unos segundos. No lo hagas en mitad de una partida.'
+    if ($Undo) { return $text }
+    "$text Si la red no vuelve en 20 segundos, se deja como estaba."
+}
+
+# With nobody there (-Si), having asked for it was the yes.
+function Confirm-JuicerNetCut {
+    param([string]$Title, [switch]$Undo)
+    if (-not $script:Interactive) { return $true }
+    Write-Host ''
+    if ($Title) { Write-Host "  $Title" -ForegroundColor White }
+    Write-JuicerWrapped (Get-JuicerNetCutNotice -Undo:$Undo) $(if ($Title) { 4 } else { 2 }) 'Yellow'
+    Confirm-JuicerAction '¿Seguir?'
+}
+
 function Wait-JuicerKey {
     if (-not $script:Screen) { return }
     Write-Host ''
@@ -401,6 +422,11 @@ function Invoke-JuicerTweakSet {
         }
         if ($t.Ask -and -not $Simulate -and -not (Confirm-JuicerCost $t)) {
             $results += New-JuicerResult $t 'NoAplica' 'Saltado: has elegido no activarlo.'
+            continue
+        }
+        # Only when there is something to change: put already, or not for this PC, the network does not notice.
+        if ($t.Id -in $script:NetCutTweaks -and -not $Simulate -and (Get-JuicerTweakState $t).State -notin 'Aplicado', 'NoAplica' -and -not (Confirm-JuicerNetCut $t.Title)) {
+            $results += New-JuicerResult $t 'NoAplica' 'Saltado: has elegido no cortar ahora la red.'
             continue
         }
         $toApply += $t
@@ -795,10 +821,12 @@ function Show-JuicerTweakScreen {
         if ($c2 -match '^[aA]$' -and $s.State -in 'Pendiente', 'Parcial') {
             if ($t.Level -ge 3 -and -not (Confirm-JuicerRisk $t)) { continue }
             if ($t.Ask -and -not (Confirm-JuicerCost $t)) { continue }
+            if ($t.Id -in $script:NetCutTweaks -and -not (Confirm-JuicerNetCut)) { continue }
             $r = if ($t.Off) { @(Set-JuicerToggle $t $true) } else { @(Invoke-JuicerTweak $t) }
             Show-JuicerResults $r
             Wait-JuicerKey
         } elseif ($c2 -match '^[dD]$' -and $s.Undoable) {
+            if ($t.Id -in $script:NetCutTweaks -and -not (Confirm-JuicerNetCut -Undo)) { continue }
             Show-JuicerResults @(Undo-JuicerTweak $t.Id)
             Wait-JuicerKey
         } elseif ($c2 -match '^[xX]$' -and $inverse -and $inverse.State -in 'Pendiente', 'Parcial') {
@@ -1034,6 +1062,16 @@ function Write-JuicerGamePacerInfo {
         # Under the rate: why that number.
         Write-JuicerWrapped "¿Por qué este número? $($auto.Why)" 6 'DarkGray'
     }
+    # Whether the calibrated rate has been checked in the game, or is still waiting for it.
+    $verify = $null
+    try {
+        $verify = Get-JuicerPendingVerify $exe $Monitor
+        $pacer = Read-JuicerPacer
+        $cal = Select-JuicerCalibration $pacer.Calibrated[$exe] $Monitor
+        if ((Get-JuicerCalibrationState $exe $cal $Monitor $pacer) -eq 'Activa') { Write-JuicerWrapped (Format-JuicerCalibrationCheck $cal $verify) 6 'DarkGray' }
+    } catch {
+        Write-JuicerLog "Sin saber si ${exe} está verificado: $_"
+    }
     $manual = Get-JuicerPacerFps $exe
     if ($manual -gt 0) { Write-JuicerWrapped "Ritmo elegido por ti: $manual FPS." 4 'Gray' }
     $pacerState = $null
@@ -1048,13 +1086,26 @@ function Write-JuicerGamePacerInfo {
     if ($applied) { Write-Host ''; Write-JuicerWrapped $applied 4 'Gray' }
     if (Test-JuicerPacerMinimal $exe) { Write-JuicerWrapped 'Modo prudente activado: sólo el límite de FPS.' 4 'Gray' }
     Write-JuicerGameTrend $exe
+    # Whether it helps, from this person's own runs with and without it.
+    $proof = $null
+    try { $proof = Get-JuicerPacerProof @(Read-JuicerFrameHistory) $exe } catch { Write-JuicerLog "Sin comparar ${exe} con y sin frame pacer: $_" }
+    if ($proof) {
+        Write-Host ''
+        Write-JuicerWrapped "$($proof.Title)." 4 $script:SeverityColors[$proof.Severity]
+        Write-JuicerWrapped $proof.Detail 6 'DarkGray'
+    }
+    $raw = Get-JuicerRawCapture
+    if ($raw -and $raw.Application -eq $exe) { Write-JuicerWrapped "Los datos de su última medida, fotograma a fotograma, están en $($raw.Path)." 4 'DarkGray' }
+    if ($verify -and $script:Interactive -and (Confirm-JuicerAction '¿Verificar ahora si lo sostiene (45 s de juego)?')) { Invoke-JuicerVerifyLater $exe $Monitor }
     # Never measured: say how, and offer it.
     if (-not (Get-JuicerPreviousFrameResult $exe)) {
         Write-JuicerWrapped 'Todavía no has medido este juego: medirlo dice si tu PC sostiene el ritmo y qué lo limita.' 4 'DarkGray'
         if ($script:Interactive -and (Confirm-JuicerAction '¿Medir este juego ahora?')) {
             Write-JuicerWrapped $script:CalibrateAdvice 2 'Gray'
+            Write-JuicerMeasureNotes $exe
+            $start = Read-JuicerMeasureStart $exe
             try {
-                $f = @(Invoke-JuicerFrameCapture -Seconds 60 -Delay 10 -Process $exe -OnStatus ${function:Write-JuicerStatusLine})
+                $f = @(Invoke-JuicerFrameCapture -Seconds 60 -Process $exe @start -OnStatus ${function:Write-JuicerStatusLine})
                 Write-Host ''
                 Write-JuicerFindings $f
             } catch {
@@ -1126,6 +1177,8 @@ function Show-JuicerLimiter {
         $otherLimiters = $null
         try { $otherLimiters = & (Get-JuicerBackend).PacerState } catch { Write-JuicerLog "Sin el estado de otros limitadores: $_" }
         $gpuVendor = Get-JuicerMainGpuVendor
+        # The games whose calibrated rate nobody has checked yet.
+        $verify = @()
         Write-Host ''
         $n = 0
         foreach ($g in $limits) {
@@ -1141,6 +1194,12 @@ function Show-JuicerLimiter {
             $calText = if ($age) { " ($($age.Text))" } elseif ($calState -eq 'OtroMonitor') { ' (calibración de otro monitor o modo)' } elseif ($calState -eq 'Activa') { ' (calibrado)' } else { '' }
             Write-Host ('  {0,2}. {1}: {2}{3}{4}' -f $n, $g.Exe, $fps, $calText, $(if ((Get-JuicerPacerPriority $g.Exe) -eq 'Latencia') { ' [latencia]' } else { '' }))
             if ($age -and $age.Stale) { Write-JuicerWrapped $age.Hint 6 'DarkGray' }
+            if ($calState -eq 'Activa') {
+                $check = $null
+                try { $check = Get-JuicerPendingVerify $g.Exe $m -Limits $limits } catch { Write-JuicerLog "Sin saber si $($g.Exe) está verificado: $_" }
+                if ($check) { $verify += $g.Exe }
+                Write-JuicerWrapped (Format-JuicerCalibrationCheck $cal $check) 6 'DarkGray'
+            }
             # What the game really gets, when something sits under what is asked.
             if ($g.Fps) {
                 $eff = $null
@@ -1152,10 +1211,13 @@ function Show-JuicerLimiter {
         $conflicts = @(Get-JuicerPacerConflictsHere)
         if ($conflicts.Count -gt 0) { Write-Host ''; Write-JuicerFindings $conflicts }
         Write-Host ''
+        $verifyRow = $null
+        if ($verify.Count -gt 0) { $verifyRow = @('V', 'Verificar un juego', 'mide 45 s con el ritmo calibrado y comprueba que lo sostiene') }
         Write-JuicerMenu @(
             @('A', 'Añadir un juego', 'por nombre del .exe, con el ritmo recomendado o el tuyo'),
             @('M', 'Añadir los juegos medidos', (@(Get-JuicerUnlimitedGames) -join ', ')),
             @('C', 'Calibrar un juego', 'lo mide 60, 90 o 120 s con su ritmo, te propone otro y, si aceptas, lo ajusta'),
+            $verifyRow,
             @('P', 'Prioridad de un juego', 'fluidez, o latencia mínima (por encima de los Hz al calibrar)'),
             @('Q', 'Quitar el frame pacer a un juego', 'por número'),
             @('U', 'Cómo usas tu monitor', 'VRR, ELMB/DyAc u otro estroboscopio, o frecuencia fija'),
@@ -1181,9 +1243,11 @@ function Show-JuicerLimiter {
                 if (-not $q) { continue }
                 $calExe = $limits[$q - 1].Exe
                 Write-JuicerWrapped $script:CalibrateAdvice 2 'Gray'
+                Write-JuicerMeasureNotes $calExe
                 $secs = Read-JuicerCalibrateSeconds
+                $start = Read-JuicerMeasureStart $calExe
                 try {
-                    $f = @(Invoke-JuicerPacerCalibration -Exe $calExe -Seconds $secs -OnStatus ${function:Write-JuicerStatusLine} -Monitor $m)
+                    $f = @(Invoke-JuicerPacerCalibration -Exe $calExe -Seconds $secs @start -OnStatus ${function:Write-JuicerStatusLine} -Monitor $m)
                     Write-Host ''
                     Write-JuicerFindings $f
                     $proposal = Get-JuicerCalibrationProposal $f
@@ -1192,6 +1256,18 @@ function Show-JuicerLimiter {
                     Write-Host ''
                     Write-JuicerWrapped "No se pudo calibrar: $_" 2 'Yellow'
                 }
+                Wait-JuicerKey
+            }
+            'V' {
+                if ($verify.Count -eq 0) { Write-JuicerInvalidChoice $_; continue }
+                # With only one waiting there is nothing to choose.
+                $one = $verify[0]
+                if ($verify.Count -gt 1) {
+                    $q = Read-JuicerListNumber $limits.Count
+                    if (-not $q) { continue }
+                    $one = $limits[$q - 1].Exe
+                }
+                Invoke-JuicerVerifyLater $one $m
                 Wait-JuicerKey
             }
             'P' {
@@ -1281,8 +1357,42 @@ function Show-JuicerLimiter {
     }
 }
 
-# What to do before a calibration or a measurement starts, said wherever one starts.
-$script:CalibrateAdvice = 'Abre el juego y elige tu escena más exigente y habitual (no un menú), sin Alt-Tab, durante toda la medida. Tienes 10 segundos para volver al juego; juega con normalidad hasta que acabe.'
+# What to do before a calibration or a measurement starts, said wherever one starts. How it starts is said
+# apart: here it is asked (Read-JuicerMeasureStart), and the command line always counts ten seconds down.
+$script:CalibrateAdvice = 'Abre el juego y elige tu escena más exigente y habitual (no un menú), sin Alt-Tab, durante toda la medida. Juega con normalidad hasta que acabe.'
+$script:CliStartAdvice = 'Tienes 10 segundos para volver al juego.'
+
+# How a measurement of the menus starts, to splat: @{ WaitKey } or @{ Delay }. With the game full screen a
+# countdown is a race, so the key goes first, unless this game did not let it through the last time.
+function Read-JuicerMeasureStart {
+    param([string]$Exe = '')
+    $noKey = $false
+    if ($Exe) { try { $noKey = Test-JuicerGameNoKey $Exe } catch { Write-JuicerLog "Sin saber si $Exe deja pasar la tecla: $_" } }
+    if ($noKey) {
+        Write-JuicerWrapped 'Este juego no dejó pasar la tecla la última vez: mejor la cuenta atrás.' 2 'Gray'
+        $useKey = (Read-JuicerChoice "Cómo empezar: Intro = cuenta atrás de 20 s, T = al pulsar $script:HotKeyName en el juego") -eq 'T'
+    } else {
+        $useKey = (Read-JuicerChoice "Cómo empezar: Intro = al pulsar $script:HotKeyName en el juego, C = cuenta atrás de 20 s") -ne 'C'
+    }
+    # Nobody there to press it either.
+    if (-not $useKey -or $script:InputClosed) { return @{ Delay = 20 } }
+    Write-JuicerWrapped "Ve al juego y, en tu escena, pulsa $script:HotKeyName. Un pitido dice que empieza a medir y dos que ha acabado. Pulsarla otra vez mientras mide lo cancela; si no la pulsas, se para sola a los 5 minutos." 2 'Gray'
+    @{ WaitKey = $true }
+}
+
+# A driver or Windows changed since the last run: the first games prepare their shaders again, and measuring now
+# would blame the pace for it. It stops nothing.
+function Write-JuicerShaderNote {
+    param([Parameter(Mandatory)][string]$Exe)
+    try { Write-JuicerWrapped (Get-JuicerShaderWarning $Exe) 2 'Yellow' } catch { Write-JuicerLog "Sin mirar si han cambiado los sombreadores de ${Exe}: $_" }
+}
+
+# Before measuring a known game: that, and whether it brings a test of its own, which repeats the same scene.
+function Write-JuicerMeasureNotes {
+    param([Parameter(Mandatory)][string]$Exe)
+    Write-JuicerShaderNote $Exe
+    Write-JuicerWrapped (Get-JuicerBenchNote $Exe) 2 'DarkGray'
+}
 
 # 60, 90 or 120 seconds: more is steadier (a longer scene, more spikes seen).
 function Read-JuicerCalibrateSeconds {
@@ -1304,13 +1414,38 @@ function Invoke-JuicerConsoleCalibration {
         Write-Host ''
         Write-JuicerFindings $applied
         if (-not $script:Interactive) { return }
-        $a = Read-JuicerChoice 'Verificar (45 s): con el juego ya arrancado con el ritmo nuevo (si estaba abierto, ciérralo y ábrelo), escribe V; Intro para dejarlo así'
+        $a = Read-JuicerChoice 'Verificar (45 s): con el juego ya arrancado con el ritmo nuevo (si estaba abierto, ciérralo y ábrelo), escribe V; Intro para dejarlo así, o hazlo otro día desde el menú «Frame pacer»: se recuerda dos semanas'
         if ($a.ToUpperInvariant() -ne 'V') { return }
-        $v = Invoke-JuicerPacerVerify $p -OnStatus ${function:Write-JuicerStatusLine} -Monitor $Monitor
-        Write-Host ''
-        Write-JuicerFindings @($v.Findings)
-        $p = $v.NextProposal
+        $p = Invoke-JuicerConsoleVerify $p $Monitor
     }
+}
+
+# 45 seconds of the game at its calibrated rate: whether it holds it. Returns the lower rate to propose when it
+# does not, or nothing.
+function Invoke-JuicerConsoleVerify {
+    param([Parameter(Mandatory)][hashtable]$Proposal, [hashtable]$Monitor)
+    $start = Read-JuicerMeasureStart $Proposal.Exe
+    $v = $null
+    try {
+        $v = Invoke-JuicerPacerVerify $Proposal @start -OnStatus ${function:Write-JuicerStatusLine} -Monitor $Monitor
+    } catch {
+        Write-Host ''
+        Write-JuicerWrapped "No se pudo verificar: $_" 2 'Yellow'
+        return
+    }
+    Write-Host ''
+    Write-JuicerFindings @($v.Findings)
+    $v.NextProposal
+}
+
+# The same another day, from the list of the frame pacer or the screen of a game.
+function Invoke-JuicerVerifyLater {
+    param([Parameter(Mandatory)][string]$Exe, [hashtable]$Monitor)
+    $p = Get-JuicerPendingVerify $Exe $Monitor
+    if (-not $p) { Write-JuicerWrapped "$Exe no tiene ningún ritmo por verificar." 2 'Gray'; return }
+    Write-JuicerWrapped "Se comprueba si $($p.Exe) sostiene sus $($p.New) FPS. El juego tiene que haber arrancado con ese ritmo: si estaba abierto cuando se puso, ciérralo y ábrelo." 2 'Gray'
+    $next = Invoke-JuicerConsoleVerify $p $Monitor
+    if ($next) { Invoke-JuicerConsoleCalibration $next $Monitor }
 }
 
 # One line that rewrites itself: a countdown, not a scrolling list.
@@ -1328,8 +1463,9 @@ function Show-JuicerFrameMeasure {
     # Four digits at most: a longer one is no number of seconds, and [int] would end the menu with an error.
     if ($s -match '^\d{1,4}$' -and [int]$s -ge 10 -and [int]$s -le 600) { $secs = [int]$s }
     elseif ($s) { Write-JuicerWrapped "Tiene que ser un número de 10 a 600: se medirán $secs segundos." 2 'Yellow' }
+    $start = Read-JuicerMeasureStart
     try {
-        $f = @(Invoke-JuicerFrameCapture -Seconds $secs -Delay 10 -OnStatus ${function:Write-JuicerStatusLine})
+        $f = @(Invoke-JuicerFrameCapture -Seconds $secs @start -OnStatus ${function:Write-JuicerStatusLine})
         Write-Host ''
         Write-JuicerFindings $f
     } catch {
@@ -1707,6 +1843,7 @@ function Show-JuicerUndo {
         if ($c -eq 'T') {
             Write-Host ''
             Write-JuicerWrapped (Format-JuicerUndoAllConfirm $journal -NoQuestion -ActiveTasks @(Get-JuicerActiveTasks)) 2 'Gray'
+            Write-JuicerUndoCut $journal
             if (Confirm-JuicerAction (Get-JuicerUndoQuestion $journal.Count)) {
                 $results = @(Undo-JuicerAll)
                 Show-JuicerResults $results
@@ -1718,6 +1855,7 @@ function Show-JuicerUndo {
         }
         $ids = @(Get-JuicerNumbers $c $journal.Count | ForEach-Object { [string]$journal[$_ - 1].Id })
         Write-JuicerInvalidNumbers $c $journal.Count
+        if (@($ids | Where-Object { $_ -in $script:NetCutTweaks }).Count -gt 0 -and -not (Confirm-JuicerNetCut -Undo)) { $ids = @($ids | Where-Object { $_ -notin $script:NetCutTweaks }) }
         if ($ids.Count -eq 0) { continue }
         # A frame pacer whose game is open waits for it to close, as in «Deshacer todo».
         $results = @($ids | ForEach-Object { Undo-JuicerEntry $_ })
@@ -1725,6 +1863,15 @@ function Show-JuicerUndo {
         Invoke-JuicerGoneApps $results
         Wait-JuicerKey
     }
+}
+
+# Under the list of what «Deshacer todo» or an uninstall takes away, before its question: that one is the answer
+# to this too.
+function Write-JuicerUndoCut {
+    param([object[]]$Entries)
+    if (@($Entries | Where-Object { $_ -and $_.Id -in $script:NetCutTweaks }).Count -eq 0) { return }
+    Write-Host ''
+    Write-JuicerWrapped (Get-JuicerNetCutNotice -Undo) 2 'Yellow'
 }
 
 function Get-JuicerUndoQuestion {
@@ -1959,20 +2106,21 @@ function Write-JuicerShieldState {
         Write-JuicerWrapped 'Protección contra contenido adulto: no activada.' 2 'Gray'
         return
     }
-    $since = ''
-    try { $since = ' desde el ' + ([datetime]$i.Since).ToString('d') } catch { Write-Verbose "Fecha ilegible: $($i.Since)" }
-    Write-JuicerWrapped "Protección contra contenido adulto: ACTIVA$since, $($i.LevelTitle.ToLowerInvariant()), con $($i.ProviderTitle). No se puede desactivar." 2 'Green'
+    Write-JuicerWrapped "Protección contra contenido adulto. $(Get-JuicerShieldSince -Info $i) $($i.LevelTitle), con $($i.ProviderTitle). No se puede desactivar." 2 'Green'
     $blocked = @(Format-JuicerShieldBlocked $i.Blocked)
     if ($blocked.Count -gt 0) { Write-JuicerWrapped ('Bloqueadas para siempre: ' + ($blocked -join ', ') + '.') 2 'Gray' }
     if ($i.Firewall -eq 'Otro') { Write-JuicerWrapped 'El cortafuegos lo lleva otro programa: los bloqueos del de Windows no se aplican, el filtro sí.' 2 'Yellow' }
 }
 
-# The list of blocked sites, said briefly: X, Reddit and Tumblr by name.
+# The list of blocked sites, said briefly: the ones of the list by name. The ones that came with the strict
+# level say so, or whoever did not block them would find them there unexplained.
 function Format-JuicerShieldBlocked {
     param($Blocked)
     if (-not $Blocked) { return }
-    foreach ($p in @($Blocked.Presets)) { $script:ShieldPresets[$p].Title }
-    @($Blocked.Sites)
+    foreach ($p in @($Blocked.Presets | Where-Object { $_ })) { $script:ShieldPresets[$p].Title }
+    @($Blocked.Sites | Where-Object { $_ })
+    $level = @($Blocked.WithLevel | Where-Object { $_ })
+    if ($level.Count -gt 0) { "$(Join-JuicerShieldNames $level) ($(if ($level.Count -eq 1) { 'viene' } else { 'vienen' }) con la estricta)" }
 }
 
 # The check, line by line: what works, what does not and why, and a last word. Returns the verdict
@@ -1994,6 +2142,57 @@ function Write-JuicerShieldCheck {
     $verdict
 }
 
+# What this PC already has that can go around the protection: only after the check somebody asked for, apart
+# from its points and without its marks, because it is not a fault of it. It changes neither the last word nor
+# the exit code, and it is written down nowhere.
+function Write-JuicerShieldGaps {
+    $gaps = @()
+    try { $gaps = @(Get-JuicerShieldGaps) } catch { Write-Verbose "Sin mirar lo que hay abierto: $_" }
+    if ($gaps.Count -eq 0) { return }
+    Write-Host ''
+    Write-Host '  Lo que hemos encontrado abierto en este PC' -ForegroundColor White
+    foreach ($g in $gaps) {
+        Write-JuicerWrapped "· $(([string]$g.Title).TrimEnd('.'))." 2 'Gray'
+        Write-JuicerWrapped $g.Detail 4 'DarkGray'
+        if ($g.Tweak) { Write-JuicerWrapped "Está en «Ajustes uno a uno»: $($g.Tweak)." 4 'DarkGray' }
+    }
+}
+
+# «Necesito ayuda ahora» and -ProteccionAdultos Ayuda: the same texts, with the protection off too. Nobody
+# writes down that they were read, not even the log.
+function Write-JuicerShieldHelp {
+    foreach ($s in @(Get-JuicerShieldHelp)) {
+        Write-Host ''
+        Write-Host "  $($s.Title)" -ForegroundColor White
+        foreach ($l in @($s.Lines)) { Write-JuicerWrapped $l 4 'Gray' }
+        foreach ($l in @($s.Links | Where-Object { $_ })) { Write-JuicerWrapped "$($l.Text): $($l.Url)" 4 'Cyan' }
+    }
+}
+
+# What cannot be undone looks at the network first: on one that does not let the filter's DNS out, no page
+# would open any more. Returns whether it can go on; if it cannot, not with -Si either.
+function Test-JuicerConsolePreflight {
+    param([int]$Level)
+    Write-Host '  Comprobando si esta red deja usar el filtro…' -ForegroundColor DarkGray
+    $p = Get-JuicerShieldPreflight -Level $Level
+    foreach ($i in @($p.Items | Where-Object { $_ })) { Write-JuicerWrapped $i.Text 2 'Yellow' }
+    if (@($p.Items | Where-Object { $_ }).Count -gt 0) { Write-Host '' }
+    -not $p.Stop
+}
+
+# The sites that can be blocked by their number, with what each one costs; none is chosen beforehand. Returns
+# their ids, in the order of the numbers.
+function Write-JuicerShieldPresets {
+    $n = 0
+    foreach ($p in @(Get-JuicerShieldPresets)) {
+        $n++
+        Write-Host ('  {0,2}  {1}' -f $n, $p.Title) -NoNewline
+        Write-Host $(if ($p.Done) { '  (ya bloqueado)' } else { '' }) -ForegroundColor DarkGray
+        Write-JuicerWrapped $p.Cost 6 $(if ($p.Strong) { 'Yellow' } else { 'DarkGray' })
+        $p.Id
+    }
+}
+
 function Write-JuicerShieldFixed {
     param($Fixed)
     foreach ($x in @($Fixed)) { Write-Host "  [ok] $x" -ForegroundColor Green }
@@ -2001,18 +2200,21 @@ function Write-JuicerShieldFixed {
 
 # -ProteccionAdultos: Activar (at -NivelProteccion Estricto, the default, or
 # Equilibrado; the user types ACTIVAR, or -Si), Subir (to estricta), Bloquear
-# (-BloquearWeb, for good), Mantener (what its task runs) or Estado. There is
-# no way to turn it off or lower it. What needs a typed answer and gets none
-# because nobody is there does nothing, says so and returns 2.
+# (-BloquearWeb, for good), Mantener (what its task runs), Comprobar, Estado or
+# Ayuda. There is no way to turn it off or lower it. What needs a typed answer
+# and gets none because nobody is there does nothing, says so and returns 2.
 function Invoke-JuicerShieldCli {
     param([string]$What, [switch]$Yes, [string]$Level = '', [string[]]$Sites = @())
     switch ($What) {
-        'Mantener' { [void](Repair-JuicerShield); return 0 }
+        'Mantener' { [void](Invoke-JuicerShieldUpkeep); return 0 }
         'Estado' { Write-JuicerShieldState; return 0 }
+        'Ayuda' { Write-JuicerShieldHelp; return 0 }
         'Comprobar' {
             if (-not (Test-JuicerShield)) { Write-JuicerWrapped 'La protección no está activada: -ProteccionAdultos Activar.' 2 'Yellow'; return 1 }
+            $verdict = Write-JuicerShieldCheck
+            Write-JuicerShieldGaps
             # Not being able to tell is not a 0 either.
-            if ((Write-JuicerShieldCheck).Ok -eq $true) { return 0 }
+            if ($verdict.Ok -eq $true) { return 0 }
             return 1
         }
         'Activar' {
@@ -2025,7 +2227,11 @@ function Invoke-JuicerShieldCli {
             if ($Level -eq 'Equilibrado') { $n = 1 }
             elseif (-not $Level -and -not $Yes) {
                 Write-JuicerWrapped 'Dos niveles. Estricta (la recomendada si es para dejar el porno): además de las webs para adultos cierra proxies, VPN y Reddit, quita las ventanas privadas y deja el DNS sólo al filtro. Equilibrada: las webs para adultos y los atajos más comunes; Reddit, las VPN y las ventanas privadas siguen. Se puede subir de equilibrada a estricta, nunca bajar.' 2 'Gray'
-                $c = Read-JuicerChoice 'E = estricta (recomendada), Q = equilibrada, Intro para no activarla'
+                while ($true) {
+                    $c = Read-JuicerChoice 'E = estricta (recomendada), Q = equilibrada, A = necesito ayuda ahora, Intro para no activarla'
+                    if ($c -ne 'A') { break }
+                    Write-JuicerShieldHelp
+                }
                 if ($c -eq 'Q' -or $c -eq 'q') { $n = 1 } elseif ($c -ne 'E' -and $c -ne 'e') {
                     Write-Host '  No se ha activado.'
                     if ($script:InputClosed) { Write-JuicerNobodyThere; return 2 }
@@ -2033,6 +2239,7 @@ function Invoke-JuicerShieldCli {
                 }
             }
             Write-Host ''
+            if (-not (Test-JuicerConsolePreflight $n)) { Write-Host '  No se ha activado.'; return 1 }
             foreach ($l in (Get-JuicerShieldExplanation $n)) { Write-JuicerWrapped $l 2 'Gray'; Write-Host '' }
             # Typed, not a key that slips.
             if (-not $Yes -and (Read-JuicerChoice 'Escribe ACTIVAR para activarla para siempre (Intro para no hacerlo)') -cne 'ACTIVAR') {
@@ -2051,6 +2258,7 @@ function Invoke-JuicerShieldCli {
         'Subir' {
             if (-not (Test-JuicerShield)) { Write-JuicerWrapped 'La protección no está activada: -ProteccionAdultos Activar.' 2 'Yellow'; return 1 }
             if ((Get-JuicerShieldLevel) -ge 2) { Write-JuicerShieldState; return 0 }
+            if (-not (Test-JuicerConsolePreflight 2)) { Write-Host '  Sigue en la equilibrada.'; return 1 }
             foreach ($l in (Get-JuicerShieldExplanation 2)) { Write-JuicerWrapped $l 2 'Gray'; Write-Host '' }
             if (-not $Yes -and (Read-JuicerChoice 'Escribe SUBIR para pasar a la estricta para siempre (Intro para no hacerlo)') -cne 'SUBIR') {
                 Write-Host '  Sigue en la equilibrada.'
@@ -2065,8 +2273,10 @@ function Invoke-JuicerShieldCli {
             if (-not (Test-JuicerShield)) { Write-JuicerWrapped 'La protección no está activada: -ProteccionAdultos Activar.' 2 'Yellow'; return 1 }
             $list = @($Sites | Where-Object { $_ })
             if ($list.Count -eq 0) {
-                if ($Yes) { Write-JuicerWrapped 'Di qué webs con -BloquearWeb: X, Reddit, Tumblr o ejemplo.com, separadas por comas.' 2 'Yellow'; return 2 }
-                $list = @((Read-JuicerChoice 'Web que bloquear (ejemplo.com), o X, Reddit o Tumblr; Intro para volver') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                if ($Yes) { Write-JuicerWrapped "Di qué webs con -BloquearWeb: $(@($script:ShieldPresets.Keys) -join ', ') o ejemplo.com, separadas por comas." 2 'Yellow'; return 2 }
+                $ids = @(Write-JuicerShieldPresets)
+                $list = @((Read-JuicerChoice 'Números de la lista, o la web (ejemplo.com); varias, con comas. Intro para volver') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } |
+                        ForEach-Object { if ($_ -match '^\d{1,2}$' -and [int]$_ -ge 1 -and [int]$_ -le $ids.Count) { $ids[[int]$_ - 1] } else { $_ } })
                 if ($list.Count -eq 0) {
                     if ($script:InputClosed) { Write-JuicerNobodyThere; return 2 }
                     return 0
@@ -2074,20 +2284,51 @@ function Invoke-JuicerShieldCli {
             }
             $bad = @($list | Where-Object { $s = $_; -not @($script:ShieldPresets.Keys | Where-Object { $_ -eq $s }) -and @(ConvertTo-JuicerBlockHosts $s).Count -eq 0 })
             if ($bad.Count -gt 0) { Write-JuicerWrapped ('No parece una web: ' + ($bad -join ', ') + '. Escríbela como ejemplo.com.') 2 'Yellow'; return 2 }
-            Write-JuicerWrapped ('Se bloquearán para siempre en todo el equipo: ' + ($list -join ', ') + '. No se podrán desbloquear desde Win Juicer.') 2 'Gray'
-            Write-JuicerWrapped (Get-JuicerShieldBlockNotice $list) 2 'Gray'
+            $strong = $false
+            $names = @(foreach ($s in $list) {
+                    $known = @($script:ShieldPresets.Keys | Where-Object { $_ -eq $s })
+                    if ($known.Count -eq 0) { $s; continue }
+                    $script:ShieldPresets[$known[0]].Title
+                    if ($script:ShieldPresets[$known[0]].Strong) { $strong = $true }
+                })
+            Write-JuicerWrapped ('Se bloquearán para siempre en todo el equipo: ' + ($names -join ', ') + '. No se podrán desbloquear desde Win Juicer.') 2 'Gray'
+            # What takes away more than a page (Discord: the app and the voices of your friends) does not go in grey.
+            Write-JuicerWrapped (Get-JuicerShieldBlockNotice $list) 2 $(if ($strong) { 'Yellow' } else { 'Gray' })
             if (-not $Yes -and (Read-JuicerChoice 'Escribe BLOQUEAR para hacerlo (Intro para no hacerlo)') -cne 'BLOQUEAR') {
                 Write-Host '  No se ha bloqueado nada.'
                 if ($script:InputClosed) { Write-JuicerNobodyThere; return 2 }
                 return 0
             }
             $added = @(Add-JuicerShieldBlock $list)
-            if ($added.Count -eq 0) { Write-Host '  Ya estaban bloqueadas.' } else { Write-Host "  [ok] Bloqueadas para siempre ($($added.Count) nombres)." -ForegroundColor Green }
+            if ($added.Count -eq 0) {
+                Write-Host '  Ya estaban bloqueadas.'
+            } elseif (([string]$added[0]).StartsWith('*.')) {
+                # Blocked before by their names; what is new is the rest of the site.
+                Write-JuicerWrapped "[ok] Ahora enteras en los navegadores: $(Join-JuicerShieldNames @($added | ForEach-Object { ([string]$_).Substring(2) }))." 2 'Green'
+            } else {
+                Write-Host "  [ok] Bloqueadas para siempre ($($added.Count) nombres)." -ForegroundColor Green
+            }
             Write-JuicerShieldState
             return 0
         }
     }
     2
+}
+
+# The sites typed with an earlier version, closed whole in the browsers. Typed, like everything here that is for
+# good; never done by itself.
+function Invoke-JuicerConsoleWholeSites {
+    param([string[]]$Sites)
+    Write-Host ''
+    Write-JuicerWrapped "Son: $(Join-JuicerShieldNames $Sites)." 2 'Gray'
+    Write-JuicerWrapped (Get-JuicerShieldWholeNotice $Sites) 2 'Gray'
+    if ((Read-JuicerChoice 'Escribe BLOQUEAR para hacerlo (Intro para no hacerlo)') -cne 'BLOQUEAR') { Write-Host '  No se ha bloqueado nada más.'; return }
+    try {
+        $closed = @(Add-JuicerShieldWholeSites $Sites)
+        if ($closed.Count -eq 0) { Write-Host '  Ya estaban enteras.' } else { Write-JuicerWrapped "[ok] Ahora enteras en los navegadores: $(Join-JuicerShieldNames $closed)." 2 'Green' }
+    } catch {
+        Write-JuicerWrapped "$_" 2 'Yellow'
+    }
 }
 
 function Show-JuicerShield {
@@ -2100,10 +2341,14 @@ function Show-JuicerShield {
         }
         Write-JuicerShieldState
         $up = (Get-JuicerShieldLevel) -lt 2
+        # Typed by hand with an earlier version: their name is closed, and the rest of the site is not.
+        $narrow = @(Get-JuicerShieldNarrowSites)
         Write-Host ''
         if ($up) { Write-Host '  [1] Pasar a la estricta (para siempre)' }
-        Write-Host '  [2] Bloquear una web para siempre: X, Reddit, Tumblr o la que digas'
+        Write-Host '  [2] Bloquear más webs para siempre: X, Reddit, Discord… o la que digas'
         Write-Host '  [3] Comprobar que funciona en este PC'
+        Write-Host '  [4] Necesito ayuda ahora'
+        if ($narrow.Count -gt 0) { Write-Host '  [5] Bloquear también el resto de direcciones de estos sitios' }
         Write-Host '  [0] Volver'
         switch (Read-JuicerChoice) {
             '1' { if ($up) { [void](Invoke-JuicerShieldCli 'Subir'); Wait-JuicerKey } else { Write-JuicerInvalidChoice $_ } }
@@ -2111,7 +2356,9 @@ function Show-JuicerShield {
                 try { [void](Invoke-JuicerShieldCli 'Bloquear') } catch { Write-Host "  $_" -ForegroundColor Yellow }
                 Wait-JuicerKey
             }
-            '3' { [void](Write-JuicerShieldCheck); Wait-JuicerKey }
+            '3' { [void](Write-JuicerShieldCheck); Write-JuicerShieldGaps; Wait-JuicerKey }
+            '4' { Write-JuicerShieldHelp; Wait-JuicerKey }
+            '5' { if ($narrow.Count -gt 0) { Invoke-JuicerConsoleWholeSites $narrow; Wait-JuicerKey } else { Write-JuicerInvalidChoice $_ } }
             '0' { return }
             '' { return }
             default { Write-JuicerInvalidChoice $_ }
@@ -2139,7 +2386,7 @@ function Show-JuicerReady {
     Wait-JuicerKey
 }
 
-# «Probar mi conexión» and -Conexion: what it contacts said first, the test, and what it means. It
+# The quick test of «Mi red» and -Conexion: what it contacts said first, the test, and what it means. It
 # changes nothing and keeps no file. Returns the exit code.
 function Show-JuicerConnection {
     param([switch]$Simulate)
@@ -2161,6 +2408,435 @@ function Show-JuicerConnection {
     }
     Wait-JuicerKey
     $code
+}
+
+# --- Mi red -------------------------------------------------------------------
+
+# Whether the keys can be read one by one. Not when the input comes from a pipe, nor in the hosts without a real
+# console: there, Intro is asked for instead.
+function Test-JuicerKeyboard {
+    try { [void][Console]::KeyAvailable; return $true } catch { Write-Verbose "Sin teclado que leer: $_" }
+    $false
+}
+
+# Whether a key has been pressed since the last time, without waiting for one.
+function Test-JuicerKeyPressed {
+    $pressed = $false
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); $pressed = $true } } catch { Write-Verbose "Sin teclado que leer: $_" }
+    $pressed
+}
+
+# How this PC is connected and what Windows tells of it: the top of «Mi red» and of -MiRed.
+function Write-JuicerHomeNetState {
+    param([Parameter(Mandatory)][hashtable]$State)
+    if ($State.Line) { Write-JuicerWrapped "$($State.Line)." 2 'White' }
+    Write-JuicerWrapped $State.SetupLine 2 'Gray'
+    Write-JuicerWrapped $State.Note 2 'Yellow'
+    if ($State.Hint) { Write-JuicerWrapped $State.Hint.Text 2 'Cyan' }
+    if ($State.Watches) { Write-JuicerWrapped "Al vigilar tu wifi: $($State.Watches.Text)" 2 'Gray' }
+    $findings = @($State.Findings | Where-Object { $_ })
+    if ($findings.Count -gt 0) { Write-Host ''; Write-JuicerFindings $findings }
+}
+
+# What the PC is connected to, which nobody but the person knows. Keeps the answer and returns its id, or '' when
+# it was left for another time.
+function Read-JuicerNetSetup {
+    param([Parameter(Mandatory)][hashtable]$Question, [switch]$Again)
+    Write-Host ''
+    Write-Host "  $($Question.Text)" -ForegroundColor White
+    Write-JuicerWrapped $Question.Under 2 'DarkGray'
+    $choices = @($Question.Choices)
+    for ($i = 0; $i -lt $choices.Count; $i++) {
+        $mark = if ($choices[$i].Id -ne $Question.Preselect) { '' } elseif ($Again) { '  (lo que dijiste)' } else { '  (parece que es esto)' }
+        Write-Host ('  {0,2}  {1}' -f ($i + 1), $choices[$i].Text) -NoNewline
+        Write-Host $mark -ForegroundColor DarkGray
+    }
+    $q = Read-JuicerListNumber $choices.Count 'Número, o Intro para dejarlo'
+    if (-not $q) { return '' }
+    $id = [string]$choices[$q - 1].Id
+    $kept = Set-JuicerHomeNetSetup -Setup $id
+    # It counts for this visit anyway.
+    if (-not $kept.Saved) { $script:MenuNotice = "No se ha podido guardar para otro día: $($kept.Why)" }
+    $id
+}
+
+# The advice of a measurement, numbered from Start + 1. Menu: with the option of «Mi red» where each thing is done.
+function Write-JuicerNetAdvice {
+    param([object[]]$Advice, [int]$Start = 0, [switch]$Menu)
+    $price = @{ 1 = '  (un cable)'; 2 = '  (hay que comprar algo)' }
+    $n = $Start
+    foreach ($a in $Advice) {
+        $n++
+        Write-Host ('  {0,2}. {1}' -f $n, $a.Title) -ForegroundColor White -NoNewline
+        Write-Host "$($price[[int]$a.Cost])" -ForegroundColor DarkGray
+        Write-JuicerWrapped $a.Why 6 'DarkGray'
+        Write-JuicerWrapped $a.How 6 'Gray'
+        if ($a.Fix) { Write-JuicerWrapped $(if ($Menu) { 'Aquí es la opción 8: ajustes que puedes probar.' } else { 'Se hace desde «Mi red», en la ventana o en el menú (-Consola).' }) 6 'Cyan' }
+        if ($a.Url -eq 'router') { if ($Menu) { Write-JuicerWrapped 'La página de tu router se abre con la opción 9.' 6 'Cyan' } } elseif ($a.Url) { Write-JuicerWrapped "Se abre con Windows+R, escribiendo $($a.Url)" 6 'Cyan' }
+    }
+}
+
+# What a measurement says: first what happens and where, then the figures, and what to do in order. Menu: three
+# things to do and the rest if it is asked for, and the offer to undo what did not help.
+function Write-JuicerHomeNetResult {
+    param([Parameter(Mandatory)][hashtable]$Result, [switch]$Menu)
+    $v = $Result.Verdict
+    Write-Host ''
+    if (-not $v) { Write-JuicerWrapped 'Lo has parado a medias: no se ha guardado nada.' 2 'Gray'; return }
+    Write-JuicerWrapped $v.Title 2 $script:SeverityColors[$v.Severity]
+    Write-JuicerWrapped $v.Detail 2 'Gray'
+    Write-JuicerWrapped $v.Why 2 'DarkGray'
+    Write-JuicerWrapped $v.Explain 2 'Gray'
+    if ($v.Second) {
+        Write-Host ''
+        Write-JuicerWrapped "Además: $($v.Second.Title)" 2 $script:SeverityColors[$v.Second.Severity]
+        Write-JuicerWrapped $v.Second.Detail 2 'Gray'
+    }
+    Write-Host ''
+    foreach ($l in @($Result.Lines | Where-Object { $_ })) { Write-JuicerWrapped $l 2 'Gray' }
+    if ($Result.LoadNote) {
+        Write-JuicerWrapped $Result.LoadNote 2 'Yellow'
+        if ($Result.OfferOwn) { Write-JuicerWrapped $(if ($Menu) { 'Puedes ocuparla tú: opción 4, medir con una descarga mía.' } else { 'Puedes ocuparla tú con una descarga: en «Mi red», en la ventana o en el menú (-Consola).' }) 2 'Gray' }
+    }
+    $findings = @($Result.Findings | Where-Object { $_ })
+    if ($findings.Count -gt 0) { Write-Host ''; Write-JuicerFindings $findings }
+    if ($Result.Hint) {
+        Write-Host ''
+        Write-JuicerWrapped $Result.Hint.Text 2 'Cyan'
+        # Not to whoever has just said it, when it could not be kept.
+        if (-not $Result.Setup) { Write-JuicerWrapped "$(if ($Menu) { 'Dilo en la opción 7' } else { 'Dilo con -ConectadoPor' }): los consejos cambian según a qué aparato llegue tu cable." 2 'Gray' }
+    }
+    $advice = @($Result.Advice | Where-Object { $_ })
+    $rest = @()
+    if ($advice.Count -gt 0) {
+        Write-Host ''
+        Write-Host '  Qué hacer, por orden' -ForegroundColor White
+        $first = @(if ($Menu) { $advice | Select-Object -First 3 } else { $advice })
+        Write-JuicerNetAdvice $first -Menu:$Menu
+        $rest = @($advice | Select-Object -Skip $first.Count)
+    }
+    if ($Result.Compare) {
+        Write-Host ''
+        Write-JuicerWrapped $Result.Compare.Text 2 'Cyan'
+    }
+    Write-JuicerWrapped $Result.SavedWhy 2 'DarkGray'
+    if ($rest.Count -gt 0 -and (Read-JuicerChoice "V para ver el resto ($($rest.Count) más), Intro para seguir") -eq 'V') {
+        Write-Host ''
+        Write-JuicerNetAdvice $rest -Start $first.Count -Menu:$Menu
+    }
+    if ($Result.Compare -and $Result.Compare.Undo) { Invoke-JuicerNetUndoOffer $Result.Compare.Undo.Id $Result.Compare.Undo.Text -Menu:$Menu }
+}
+
+# A tweak that was tried and did not help: said, and undone if they want. From the command line, only said.
+function Invoke-JuicerNetUndoOffer {
+    param([Parameter(Mandatory)][string]$Id, [string]$Text, [switch]$Menu)
+    Write-Host ''
+    Write-JuicerWrapped $Text 2 'Yellow'
+    if (-not $Menu) { Write-JuicerWrapped "Para deshacerlo: -Deshacer $Id" 2 'Gray'; return }
+    Write-JuicerUndoCut @(@{ Id = $Id })
+    if (Confirm-JuicerAction '¿Lo deshago?') { Show-JuicerResults @(Undo-JuicerEntry $Id) }
+}
+
+# Options 2, 3 and 4 of «Mi red». What it does and what it spends is said before, and nothing starts without a yes.
+function Invoke-JuicerConsoleHomeNet {
+    param([Parameter(Mandatory)][hashtable]$State, [Parameter(Mandatory)][ValidateSet('Ocupada', 'Calma', 'Mia')][string]$How, [string]$Setup = '', $CityMs)
+    $title = @{ Ocupada = 'Medir también con la línea ocupada'; Calma = 'Medir sin ocupar la línea'; Mia = 'Medir con una descarga mía' }
+    Write-JuicerHeader $title[$How]
+    Write-JuicerWrapped (Get-JuicerHomeNetNotice -Load:($How -eq 'Ocupada') -OwnLoad:($How -eq 'Mia') -Metered $State.Metered) 2 'Gray'
+    if (-not (Confirm-JuicerAction '¿Empezar?')) { return }
+    $go = @{ Setup = $Setup; CityMs = $CityMs }
+    if ($How -eq 'Ocupada') {
+        $go.Load = $true
+        # The notice has said that it spends of their data, and they have said yes.
+        if ($State.Metered -eq $true) { $go.AllowMetered = $true }
+    } elseif ($How -eq 'Mia') {
+        $go.OwnLoad = $true
+        # It waits for their download to begin: that is theirs to give up.
+        Write-JuicerWrapped 'Para dejarlo a medias, pulsa cualquier tecla.' 2 'DarkGray'
+        [void](Test-JuicerKeyPressed)
+        $go.ShouldStop = { Test-JuicerKeyPressed }
+    }
+    Write-Host ''
+    try {
+        $r = Invoke-JuicerHomeNet @go -OnStatus { param($t) Write-JuicerWrapped $t 2 'DarkGray' }
+        Write-JuicerHomeNetResult $r -Menu
+    } catch {
+        Write-Host ''
+        Write-JuicerWrapped "No se ha podido medir: $_" 2 'Yellow'
+    }
+    Wait-JuicerKey
+}
+
+# Option 5. Returns the ms of the nearest city, which the next measurement uses to tell distance from a fault.
+function Show-JuicerCityTest {
+    Write-JuicerHeader 'Ping a otras ciudades'
+    Write-JuicerWrapped (Get-JuicerCityNotice) 2 'Gray'
+    if (-not (Confirm-JuicerAction '¿Empezar?')) { return }
+    Write-Host ''
+    try {
+        $r = Invoke-JuicerCityTest -OnStatus ${function:Write-JuicerStatusLine}
+        Write-Host ''
+        Write-Host ''
+        Write-JuicerWrapped $r.Warning 2 'Yellow'
+        foreach ($c in @($r.Rows)) { Write-Host "  $($c.Text)" -ForegroundColor $(if ($null -eq $c.Ms) { 'DarkGray' } else { 'Gray' }) }
+        Write-Host ''
+        Write-JuicerWrapped $r.Note 2 'DarkGray'
+        Write-JuicerWrapped $r.Game 2 'Gray'
+        $r.Nearest
+    } catch {
+        Write-Host ''
+        Write-JuicerWrapped "No se pudo hacer la prueba: $_" 2 'Yellow'
+    }
+    Wait-JuicerKey
+}
+
+# Option 6: asks the router and internet while they play in the other window, until a key is pressed here, and
+# then tells the pauses one by one.
+function Show-JuicerNetWatch {
+    Write-JuicerHeader 'Vigilar mientras juego'
+    Write-JuicerWrapped 'Mientras juegas, pregunta a tu router y a 1.1.1.1 (Cloudflare) dos veces por segundo, y al pararla te dice a qué hora ha habido parones y de qué lado vinieron. Un tirón muy corto puede no verse.' 2 'Gray'
+    Write-JuicerWrapped 'Deja esta ventana abierta y juega como siempre, al menos 10 minutos para poder comparar. Para sola a las 3 horas; si cierras Win Juicer antes de pararla, no se guarda.' 2 'Gray'
+    if ((Read-JuicerChoice 'Intro para empezar, 0 para volver') -eq '0' -or $script:InputClosed) { return }
+    $w = $null
+    try { $w = Start-JuicerNetWatch } catch { Write-JuicerLog "Vigilar la red: no empieza: $_" }
+    if (-not $w -or -not $w.Running) {
+        Write-JuicerWrapped $(if ($w -and $w.Why) { $w.Why } else { 'No se ha podido empezar a vigilar.' }) 2 'Yellow'
+        Wait-JuicerKey
+        return
+    }
+    Write-Host ''
+    try {
+        if (Test-JuicerKeyboard) {
+            [void](Test-JuicerKeyPressed)
+            while ($w.Running -and -not (Test-JuicerKeyPressed)) {
+                Write-JuicerStatusLine ('Vigilando: {0}:{1:00}. Pulsa cualquier tecla para pararla.' -f [Math]::Floor([int]$w.Seconds / 60), ([int]$w.Seconds % 60))
+                Start-Sleep -Milliseconds 500
+                $w = Get-JuicerNetWatch -Quick
+            }
+        } else {
+            [void](Read-JuicerChoice 'Vigilando. Pulsa Intro para pararla')
+        }
+    } finally {
+        # Also when they leave with Ctrl+C: it never goes on by itself.
+        $w = Stop-JuicerNetWatch
+    }
+    Write-Host ''
+    Write-Host ''
+    Write-JuicerWrapped $w.Summary 2 'White'
+    foreach ($x in @($w.Moments | Where-Object { $_ })) { Write-JuicerWrapped $x.Text 4 'Gray' }
+    if ($w.Minutes -lt 1) { Write-JuicerWrapped 'Ha durado menos de un minuto: no se guarda.' 2 'DarkGray' } elseif (-not $w.Saved) { Write-JuicerWrapped 'No se ha guardado para comparar otro día.' 2 'DarkGray' }
+    if ($w.Compare) {
+        if ($w.Compare.Undo) { Invoke-JuicerNetUndoOffer $w.Compare.Undo $w.Compare.Text -Menu } else { Write-Host ''; Write-JuicerWrapped $w.Compare.Text 2 'Cyan' }
+    }
+    Wait-JuicerKey
+}
+
+# What each trial of the network asks of whoever tries it. The two that cut it have their own question.
+$script:NetTrialNotices = @{
+    'red.wifiahorro'   = 'Dura unos dos minutos. No uses internet mientras tanto. Se queda puesto sólo si se nota.'
+    'red.cableprimero' = 'Dura menos de un minuto. No uses internet mientras tanto. Se queda puesto sólo si por el cable va igual o mejor.'
+}
+
+# Option 8: only what this PC could use, tried or put one at a time.
+function Show-JuicerNetOffers {
+    param([object[]]$Offers)
+    Write-JuicerHeader 'Ajustes que puedes probar'
+    $list = @($Offers | Where-Object { $_ })
+    if ($list.Count -eq 0) {
+        Write-JuicerWrapped 'Ahora mismo no hay ninguno para tu red: sólo aparecen cuando a tu PC le hacen falta. Los que ya has puesto se quitan en «Deshacer» (11).' 2 'Gray'
+        Wait-JuicerKey
+        return
+    }
+    $n = 0
+    foreach ($o in $list) {
+        $n++
+        Write-Host ('  {0,2}. {1}' -f $n, $o.Title) -ForegroundColor White
+        Write-JuicerWrapped $o.Why 6 'Gray'
+        Write-JuicerWrapped $o.Skip 6 'DarkGray'
+    }
+    $q = Read-JuicerListNumber $list.Count 'Número del que quieras probar, Intro para volver'
+    if (-not $q) { return }
+    $o = $list[$q - 1]
+    if ($o.Skip) { Write-JuicerWrapped $o.Skip 2 'Yellow'; Wait-JuicerKey; return }
+    $go = @{ Id = $o.Id }
+    if ($o.Id -in $script:NetCutTweaks) {
+        if (-not (Confirm-JuicerNetCut $o.Title)) { return }
+    } elseif ($script:NetTrialNotices.ContainsKey([string]$o.Id)) {
+        Write-Host ''
+        Write-JuicerWrapped $script:NetTrialNotices[[string]$o.Id] 2 'Yellow'
+        if (-not (Confirm-JuicerAction '¿Empezar?')) { return }
+        # Only these two can be left half way: they undo what was started.
+        Write-JuicerWrapped 'Para dejarlo a medias, pulsa cualquier tecla: puede tardar unos 10 segundos en parar.' 2 'DarkGray'
+        [void](Test-JuicerKeyPressed)
+        $go.ShouldStop = { Test-JuicerKeyPressed }
+    }
+    Write-Host ''
+    try {
+        $r = Invoke-JuicerNetTrial @go -OnStatus { param($t) Write-JuicerWrapped $t 2 'DarkGray' }
+        Write-Host ''
+        Write-JuicerWrapped $r.Detail 2 $(if ($r.Kept) { 'Green' } else { 'Gray' })
+    } catch {
+        Write-Host ''
+        Write-JuicerWrapped "$_" 2 'Yellow'
+    }
+    Wait-JuicerKey
+}
+
+# «Mi red»: how this PC is connected, where it fails and what to do first.
+function Show-JuicerHomeNet {
+    $asked = $false
+    # What was answered in this visit and could not be kept, and the network and the medium it was said of: the cable
+    # may go to a repeater where the wifi goes to the router.
+    $setup = ''
+    $place = ''
+    $nearest = $null
+    while ($true) {
+        Write-JuicerHeader 'Mi red' -Loading
+        Write-Host '  Mirando cómo estás conectado…' -ForegroundColor DarkGray
+        $s = $null
+        try {
+            $s = Get-JuicerHomeNetState
+        } catch {
+            Write-JuicerWrapped "No se ha podido mirar tu red: $_" 2 'Yellow'
+            Wait-JuicerKey
+            return
+        }
+        $now = if ($s.Link) { "$($s.Link.Guid)|$(if ($s.Route) { $s.Route.Gateway })" } else { '' }
+        if ($now -and $now -ne $place) { $place = $now; $setup = ''; $asked = $false }
+        # Once it is kept, the engine reads it itself, for the network there is by then.
+        if ($s.Asked -and $s.Setup -eq $setup) { $setup = '' }
+        Write-JuicerHeader 'Mi red'
+        Write-JuicerHomeNetState $s
+        # Asked once in each visit and for each way of connecting; the advice depends on it.
+        if (-not $s.Asked -and -not $asked -and $s.Question) {
+            $setup = Read-JuicerNetSetup $s.Question
+            # A number that is not there is asked again, and with the answer everything is looked at again.
+            if ($setup -or -not $script:MenuNotice) { $asked = $true }
+            if ($setup -or $script:MenuNotice) { continue }
+        }
+        $ready = @($s.Offers | Where-Object { $_ }).Count
+        Write-Host ''
+        Write-JuicerMenu @(
+            @('1', 'Prueba rápida', 'latencia, variación y cortes hasta tu router y hasta internet'),
+            @('2', 'Medir también con la línea ocupada', 'medio minuto: cuando alguien descarga es cuando se estropean las partidas'),
+            @('3', 'Medir sin ocupar la línea', 'unos 10 segundos, y casi no gasta datos'),
+            @('4', 'Medir con una descarga mía', 'la empiezas tú cuando te lo pida'),
+            @('5', 'Ping a otras ciudades', 'para elegir el servidor más cercano'),
+            @('6', 'Vigilar mientras juego', 'a qué hora hay parones, y si vienen de tu casa o de fuera'),
+            @('7', 'Cambiar cómo estoy conectado', 'router, repetidor, mesh, PLC o móvil'),
+            @('8', 'Ajustes que puedes probar', $(if ($ready -gt 0) { "para tu red, ahora: $ready" } else { 'ahora mismo, ninguno para tu red' })),
+            @('9', 'Abrir la página de tu router', 'en tu navegador'),
+            @('10', 'Olvidar esta red', 'borra lo que Win Juicer guarda de ella: medidas y vigilancias'),
+            @('0', 'Volver', '')
+        )
+        switch (Read-JuicerChoice 'Elige, Intro para volver') {
+            '1' { [void](Show-JuicerConnection) }
+            '2' { Invoke-JuicerConsoleHomeNet $s 'Ocupada' $setup $nearest }
+            '3' { Invoke-JuicerConsoleHomeNet $s 'Calma' $setup $nearest }
+            '4' { Invoke-JuicerConsoleHomeNet $s 'Mia' $setup $nearest }
+            '5' {
+                $ms = Show-JuicerCityTest
+                if ($null -ne $ms) { $nearest = $ms }
+            }
+            '6' { Show-JuicerNetWatch }
+            '7' {
+                if ($s.Question) {
+                    $said = Read-JuicerNetSetup $s.Question -Again:$s.Asked
+                    if ($said) { $setup = $said; $asked = $true }
+                } else {
+                    $script:MenuNotice = 'Sin saber por dónde sale tu PC a internet no se puede decir.'
+                }
+            }
+            '8' { Show-JuicerNetOffers @($s.Offers) }
+            '9' {
+                $opened = $false
+                try { $opened = Open-JuicerRouterPage } catch { Write-JuicerLog "No se abrió la página del router: $_" }
+                $script:MenuNotice = if ($opened) { 'La página de tu router se abre en tu navegador. Si pide una clave, suele estar en la pegatina del propio router.' } else { 'No se ha encontrado la página de tu router: ahora mismo no sales a internet por uno de casa.' }
+            }
+            '10' {
+                if (Confirm-JuicerAction '¿Olvidar esta red: a qué aparato te conectas, sus medidas y sus vigilancias?') {
+                    try {
+                        $script:MenuNotice = if (Remove-JuicerHomeNet) { 'Olvidada: de esta red ya no hay nada guardado.' } else { 'No había nada guardado de esta red.' }
+                        $setup = ''
+                        # Not to be asked for the same thing at once: it is for the next visit.
+                        $asked = $true
+                    } catch {
+                        $script:MenuNotice = "No se ha podido olvidar: $_"
+                    }
+                }
+            }
+            '0' { return }
+            '' { return }
+            default { Write-JuicerInvalidChoice $_ }
+        }
+    }
+}
+
+# -MiRed: the state, what could be tried, the measurement and what to do, in order. It tries nothing by itself:
+# two of the tweaks cut the network. 0 when it has measured, 1 when it could not, 2 when it had to ask before
+# occupying the line and nobody was there.
+function Invoke-JuicerHomeNetCli {
+    param([switch]$NoLoad, [string]$Setup = '', [switch]$Simulate)
+    Write-JuicerHeader 'Mi red — medir no cambia nada en tu PC'
+    if ($Simulate) { Write-JuicerWrapped (Get-JuicerHomeNetNotice -Load:(-not $NoLoad)) 2 'Gray'; return 0 }
+    Write-Host '  Mirando cómo estás conectado…' -ForegroundColor DarkGray
+    $s = $null
+    try {
+        if ($Setup) {
+            $kept = Set-JuicerHomeNetSetup -Setup $Setup
+            if (-not $kept.Saved) { Write-JuicerWrapped "Vale para esta medida, pero no se ha podido guardar: $($kept.Why)" 2 'Yellow' }
+        }
+        $s = Get-JuicerHomeNetState
+    } catch {
+        Write-JuicerWrapped "No se ha podido mirar tu red: $_" 2 'Yellow'
+        return 1
+    }
+    Write-Host ''
+    Write-JuicerHomeNetState $s
+    $offers = @($s.Offers | Where-Object { $_ })
+    if ($offers.Count -gt 0) {
+        Write-Host ''
+        Write-Host '  Ajustes que puedes probar' -ForegroundColor White
+        foreach ($o in $offers) {
+            Write-JuicerWrapped "$($o.Id): $($o.Title). $($o.Why)" 4 'Gray'
+            Write-JuicerWrapped $o.Skip 6 'DarkGray'
+        }
+        Write-JuicerWrapped 'Se prueban desde «Mi red», en la ventana o en el menú (-Consola).' 4 'DarkGray'
+    }
+    Write-Host ''
+    $go = @{ Setup = $Setup }
+    # Through a VPN the line is never occupied (what would be measured is not theirs): there is nothing to ask.
+    if ($NoLoad -or $s.Vpn) {
+        Write-JuicerWrapped (Get-JuicerHomeNetNotice) 2 'Gray'
+    } else {
+        # With -Si, a line that is paid by what it is used is not going to be occupied: it is not said that it will.
+        $calm = $s.Metered -eq $true -and -not $script:Interactive
+        Write-JuicerWrapped (Get-JuicerHomeNetNotice -Load:(-not $calm) -Metered $s.Metered) 2 'Gray'
+        $go.Load = $true
+        if ($script:Interactive) {
+            if (Confirm-JuicerAction '¿Ocupar la línea para medirla?') {
+                # Somebody has read that it spends of their data and has said yes; -Si is not enough for that.
+                if ($s.Metered -eq $true) { $go.AllowMetered = $true }
+            } elseif ($script:InputClosed) {
+                Write-JuicerWrapped 'No hay nadie para contestar: añade -SinCarga para medir sin ocupar la línea, o -Si para ocuparla sin preguntar.' 2 'Yellow'
+                return 2
+            } else {
+                $go.Remove('Load')
+                Write-JuicerWrapped 'Se mide sin ocuparla.' 2 'Gray'
+            }
+        }
+    }
+    Write-Host ''
+    $r = $null
+    try {
+        $r = Invoke-JuicerHomeNet @go -OnStatus { param($t) Write-JuicerWrapped $t 2 'DarkGray' }
+    } catch {
+        Write-JuicerWrapped "No se ha podido medir: $_" 2 'Yellow'
+        return 1
+    }
+    Write-JuicerHomeNetResult $r
+    if (-not $r.Verdict -or $r.Verdict.Id -eq 'nadie') { return 1 }
+    0
 }
 
 function Show-JuicerNews {
@@ -2186,6 +2862,7 @@ function Invoke-JuicerConsoleUninstall {
     }
     Write-Host ''
     Write-JuicerWrapped (Format-JuicerUninstallConfirm $plan -NoQuestion) 2 'Gray'
+    Write-JuicerUndoCut @($plan.Entries)
     if ($Simulate) { return @{ Code = 0; Done = $false } }
     if (-not (Confirm-JuicerAction '¿Quitar Win Juicer de este PC?')) {
         if ($script:InputClosed) { Write-JuicerNobodyThere; return @{ Code = 2; Done = $false } }
@@ -2232,7 +2909,7 @@ function Show-JuicerMainMenu {
             @('14', 'Ajuste fino', 'undervolt de CPU y overclock de GPU para tus componentes, y vigilarlos'),
             @('15', 'Protección contra contenido adulto', 'opcional y para siempre: bloquea el porno y sus atajos'),
             @('16', 'Listo para jugar', 'Modo juego, HAGS, Resizable BAR, energía, monitor: de un vistazo'),
-            @('17', 'Probar mi conexión', 'latencia, variación y cortes hasta tu router y hasta internet'),
+            @('17', 'Mi red', 'medir y mejorar la conexión: en calma, con la línea ocupada y mientras juegas'),
             @('18', 'Novedades', 'qué trae de nuevo cada versión'),
             @('19', 'Quitar Win Juicer de este PC', 'deshace tus cambios y se borra; antes enseña qué se va y qué se queda'),
             @('0', 'Salir', '')
@@ -2276,7 +2953,7 @@ function Show-JuicerMainMenu {
             '14' { Show-JuicerFineTune }
             '15' { Show-JuicerShield }
             '16' { Show-JuicerReady }
-            '17' { [void](Show-JuicerConnection) }
+            '17' { Show-JuicerHomeNet }
             '18' { Show-JuicerNews }
             '19' {
                 Write-JuicerHeader 'Quitar Win Juicer de este PC'
@@ -2459,7 +3136,7 @@ function Start-Juicer {
         [switch]$OptimizarJuegos,
         [switch]$Mantener,
         [ValidateSet('', 'Activar', 'Desactivar')][string]$MantenerJuegos = '',
-        [ValidateSet('', 'Activar', 'Subir', 'Bloquear', 'Mantener', 'Estado', 'Comprobar')][string]$ProteccionAdultos = '',
+        [ValidateSet('', 'Activar', 'Subir', 'Bloquear', 'Mantener', 'Estado', 'Comprobar', 'Ayuda')][string]$ProteccionAdultos = '',
         [ValidateSet('', 'Equilibrado', 'Estricto')][string]$NivelProteccion = '',
         [string[]]$BloquearWeb = @(),
         [int]$Fps,
@@ -2470,6 +3147,9 @@ function Start-Juicer {
         [switch]$RestaurarDiario,
         [switch]$Estado,
         [switch]$Conexion,
+        [switch]$MiRed,
+        [switch]$SinCarga,
+        [ValidateSet('', 'Router', 'Repetidor', 'Mesh', 'Plc', 'Movil', 'NoSe')][string]$ConectadoPor = '',
         [switch]$Novedades,
         [switch]$Recomendado,
         [string]$Perfil,
@@ -2515,15 +3195,17 @@ function Start-Juicer {
         OptimizarJuegos = [bool]$OptimizarJuegos; MotorPacer = [bool]$MotorPacer; ModoPrudente = [bool]$ModoPrudente; CalibrarJuego = [bool]$CalibrarJuego
         LimitarFps = ($LimitarFps.Count -gt 0); MedirJuego = ([bool]$MedirJuego -and -not $CalibrarJuego); OlvidarAjuste = [bool]$OlvidarAjuste; ApuntarAjuste = [bool]$ApuntarAjuste
         Medir = [bool]$Medir; NuevaMedida = [bool]$NuevaMedida; Exportar = [bool]$Exportar; Equipo = [bool]$Equipo; Instalar = ($Instalar.Count -gt 0)
-        Conexion = [bool]$Conexion; Novedades = [bool]$Novedades; Desinstalar = [bool]$Desinstalar
+        Conexion = [bool]$Conexion; MiRed = [bool]$MiRed; Novedades = [bool]$Novedades; Desinstalar = [bool]$Desinstalar
     }
     $asked = @($given.Keys | Where-Object { $given[$_] })
     $cli = $asked.Count -gt 0
     $problem = Test-JuicerCliArguments -Asked $asked -Given @($PSBoundParameters.Keys) -Simulate:$Simular
-    if (-not $problem -and $BloquearWeb.Count -gt 0 -and $ProteccionAdultos -in 'Mantener', 'Estado', 'Comprobar') {
+    if (-not $problem -and $BloquearWeb.Count -gt 0 -and $ProteccionAdultos -in 'Mantener', 'Estado', 'Comprobar', 'Ayuda') {
         $problem = "-BloquearWeb no va junto a -ProteccionAdultos ${ProteccionAdultos}: ejecútalos por separado, uno detrás de otro."
     }
     if (-not $problem -and $Prioridad -and $LimitarFps.Count -eq 0 -and -not $CalibrarJuego) { $problem = '-Prioridad va con -LimitarFps o -CalibrarJuego.' }
+    # Beside another order they would be ignored without a word; alone, this says better what they go with.
+    if (-not $MiRed -and ($SinCarga -or $ConectadoPor)) { $problem = "-$(if ($SinCarga) { 'SinCarga' } else { 'ConectadoPor' }) va con -MiRed." }
     if ($problem) { Write-Host "  $problem" -ForegroundColor Yellow; return 2 }
     # Ranges checked once, before any action uses them: -OptimizarJuegos -Fps 14 would cap every game at 14.
     if ($Fps -and ($Fps -lt 20 -or $Fps -gt 1000)) { Write-Host '  -Fps va de 20 a 1000.' -ForegroundColor Yellow; return 2 }
@@ -2572,6 +3254,7 @@ function Start-Juicer {
     }
     if ($Novedades) { Show-JuicerNews; return 0 }
     if ($Conexion) { return (Show-JuicerConnection -Simulate:$Simular) }
+    if ($MiRed) { return (Invoke-JuicerHomeNetCli -NoLoad:$SinCarga -Setup $ConectadoPor -Simulate:$Simular) }
     if ($Desinstalar) { return (Invoke-JuicerConsoleUninstall -Simulate:$Simular).Code }
     # Before anything reads the journal: a corrupt one is what this is for.
     if ($RestaurarDiario) {
@@ -2664,7 +3347,8 @@ function Start-Juicer {
         try {
             $fgWarn = Get-JuicerFrameGenMeasureWarning (ConvertTo-JuicerExeName $CalibrarJuego)
             if ($fgWarn) { Write-JuicerWrapped $fgWarn 2 'Yellow'; Write-Host '' }
-            Write-JuicerWrapped $script:CalibrateAdvice 2 'Gray'
+            Write-JuicerShaderNote (ConvertTo-JuicerExeName $CalibrarJuego)
+            Write-JuicerWrapped "$script:CalibrateAdvice $script:CliStartAdvice" 2 'Gray'
             $f = @(Invoke-JuicerPacerCalibration -Exe $CalibrarJuego -Seconds $(if ($MedirJuego) { $MedirJuego } else { 60 }) -OnStatus ${function:Write-JuicerStatusLine} -Monitor $monitor -NoFrameGenWarning)
             Write-Host ''
             Write-JuicerFindings $f
@@ -2701,6 +3385,7 @@ function Start-Juicer {
         try {
             $fgWarn = if ($Juego) { Get-JuicerFrameGenMeasureWarning (ConvertTo-JuicerExeName $Juego) } else { $null }
             if ($fgWarn) { Write-JuicerWrapped $fgWarn 2 'Yellow'; Write-Host '' }
+            if ($Juego) { Write-JuicerShaderNote (ConvertTo-JuicerExeName $Juego) }
             $f = @(Invoke-JuicerFrameCapture -Seconds $MedirJuego -Delay 10 -Process $Juego -OnStatus ${function:Write-JuicerStatusLine} -NoFrameGenWarning)
             Write-Host ''
             Write-JuicerFindings $f
@@ -2749,16 +3434,19 @@ function Start-Juicer {
         $going = @(if ($DeshacerTodo) { $journal } else { $picked })
         if ($Simular) {
             # Only say what would go back; the journal and the machine stay as they are.
-            if ($going.Count -gt 0) { Write-JuicerWrapped (Format-JuicerUndoAllConfirm $going -NoQuestion) 2 'Gray' }
+            if ($going.Count -gt 0) { Write-JuicerWrapped (Format-JuicerUndoAllConfirm $going -NoQuestion) 2 'Gray'; Write-JuicerUndoCut $going }
         } else {
             $go = $true
             # One change named by its id says it all; everything, or several, is listed and asked first.
             if ($script:Interactive -and $going.Count -gt $(if ($DeshacerTodo) { 0 } else { 1 })) {
                 Write-Host ''
                 Write-JuicerWrapped (Format-JuicerUndoAllConfirm $going -NoQuestion -ActiveTasks @(if ($DeshacerTodo) { Get-JuicerActiveTasks })) 2 'Gray'
+                Write-JuicerUndoCut $going
                 $go = Confirm-JuicerAction (Get-JuicerUndoQuestion $going.Count)
-                if (-not $go -and $script:InputClosed) { Write-JuicerNobodyThere; return 2 }
+            } elseif ($going.Count -eq 1 -and $going[0].Id -in $script:NetCutTweaks) {
+                $go = Confirm-JuicerNetCut $going[0].Title -Undo
             }
+            if (-not $go -and $script:InputClosed) { Write-JuicerNobodyThere; return 2 }
             if ($go) {
                 if ($DeshacerTodo) { $results += @(Undo-JuicerAll); $undone = $true }
                 foreach ($id in $Deshacer) { $results += Undo-JuicerEntry $id }

@@ -196,6 +196,8 @@ Describe 'Parámetros: WinJuicer.ps1, Start-Juicer y el README no se separan' {
         $j = $script:Readme.IndexOf('## Recomendado para este equipo')
         $script:Cli = $script:Readme.Substring($i, $j - $i)
         $script:StartParams = @((Get-Command Start-Juicer).Parameters.Keys)
+        # As it is read: without the marks of its links, bullets and bold, and wherever each line is folded.
+        $script:ReadmePlain = ((($script:Readme -replace '\[([^\]]+)\]\([^)]+\)', '$1') -replace '(?m)^\s*- ', '') -replace '[`*]', '') -replace '\s+', ' '
     }
 
     It 'WinJuicer.ps1 tiene parámetros' {
@@ -263,6 +265,54 @@ Describe 'Parámetros: WinJuicer.ps1, Start-Juicer y el README no se separan' {
         $links = @([regex]::Matches($text, '\]\(#([^)]+)\)') | ForEach-Object { $_.Groups[1].Value })
         $links.Count | Should -BeGreaterThan 20
         @($links | Where-Object { $titles -cnotcontains $_ }) | Should -BeNullOrEmpty
+    }
+
+    It 'lo que admiten -ConectadoPor y -BloquearWeb sale en la línea de órdenes del README' {
+        $set = @((Get-Command Start-Juicer).Parameters['ConectadoPor'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] })[0]
+        $words = @($set.ValidValues) + @(& (Get-Module WinJuicer) { $script:ShieldPresets.Keys })
+        $words.Count | Should -BeGreaterThan 12
+        @($words | Where-Object { $script:Cli -cnotmatch ('(?<!\w)' + [regex]::Escape($_) + '(?!\w)') }) | Should -BeNullOrEmpty
+    }
+
+    It 'cada archivo de datos de Win Juicer sale en el README' {
+        $names = @(foreach ($f in Get-ChildItem -LiteralPath (Join-Path $script:Root 'src') -Filter '*.ps1') {
+                [regex]::Matches([IO.File]::ReadAllText($f.FullName), "Join-Path \(Get-JuicerHome\) '([^']+\.(?:json|csv))'") | ForEach-Object { $_.Groups[1].Value }
+            })
+        $names | Should -Contain 'conexion.json'
+        $names | Should -Contain 'ultima-medida.csv'
+        @($names | Where-Object { -not $script:Readme.Contains('`' + $_ + '`') }) | Should -BeNullOrEmpty
+    }
+
+    It 'cada archivo de pruebas sale en «Pruebas» del README' {
+        $part = $script:Readme.Substring($script:Readme.LastIndexOf('## Pruebas', [StringComparison]::Ordinal))
+        $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.Tests.ps1' | ForEach-Object { $_.Name -replace '\.Tests\.ps1$', '' })
+        $files.Count | Should -BeGreaterThan 20
+        @($files | Where-Object { -not ($part.Contains('`' + $_ + '`') -or $part.Contains('`' + $_ + '.Tests.ps1`')) }) | Should -BeNullOrEmpty
+    }
+
+    It 'los niveles de «Mi red» del README son los que usa el programa' {
+        $n = & (Get-Module WinJuicer) { @{ Some = $script:NetAddedSome; Play = $script:NetAddedPlay; Broken = $script:NetAddedBroken } }
+        $text = 'menos de {0} ms, «{1}»; desde {0}, «{2}»; desde {3}, «{4}»; desde {5}, «{6}»' -f $n.Some, (Get-JuicerAddedWord 0), (Get-JuicerAddedWord $n.Some), $n.Play, (Get-JuicerAddedWord $n.Play), $n.Broken, (Get-JuicerAddedWord $n.Broken)
+        $script:ReadmePlain.Contains($text) | Should -BeTrue -Because $text
+    }
+
+    It 'el README lleva entera «Necesito ayuda ahora», para leerla desde un móvil' {
+        Mock -ModuleName WinJuicer Test-JuicerShield { $false }
+        # With an administrator and another one already there, it is the one that has every step.
+        $help = @(Get-JuicerShieldHelp -Accounts @{ IsAdmin = $true; OtherAdmins = 1; Note = '' })
+        $help.Count | Should -BeGreaterThan 3
+        # A line that only opens a list («Los pasos:») may be said in other words.
+        $lines = @($help | ForEach-Object { $_.Title; $_.Lines } | Where-Object { $_ -and $_ -notlike '*:' } | ForEach-Object { ($_ -replace '^- ', '') -replace '\s+', ' ' })
+        $lines.Count | Should -BeGreaterThan 20
+        @($lines | Where-Object { -not $script:ReadmePlain.Contains($_) }) | Should -BeNullOrEmpty
+        # Where those ideas come from is said beside them.
+        $script:ReadmePlain | Should -BeLike '*estudios sobre dejar de fumar; para la pornografía hay menos pruebas.*'
+    }
+
+    It 'el README y el programa dicen lo mismo de la búsqueda segura en Firefox' {
+        $text = 'la búsqueda segura de Google y Bing la pone el filtro de CleanBrowsing, no una regla del navegador'
+        (@(Get-JuicerShieldExplanation 1) -join ' ').Contains($text) | Should -BeTrue
+        $script:ReadmePlain.Contains($text) | Should -BeTrue
     }
 }
 
@@ -355,10 +405,10 @@ Describe 'Órdenes que no van juntas' {
             OptimizarJuegos = @{ OptimizarJuegos = $true }; MotorPacer = @{ MotorPacer = 'Auto' }; ModoPrudente = @{ ModoPrudente = 'Activar' }; CalibrarJuego = @{ CalibrarJuego = 'cs2.exe' }
             LimitarFps = @{ LimitarFps = 'cs2.exe' }; MedirJuego = @{ MedirJuego = 30 }; OlvidarAjuste = @{ OlvidarAjuste = $true }; ApuntarAjuste = @{ ApuntarAjuste = $true }
             Medir = @{ Medir = $true }; NuevaMedida = @{ NuevaMedida = $true }; Exportar = @{ Exportar = 'no.json' }; Equipo = @{ Equipo = $true }; Instalar = @{ Instalar = 'Valve.Steam' }
-            Conexion = @{ Conexion = $true }; Novedades = @{ Novedades = $true }; Desinstalar = @{ Desinstalar = $true }
+            Conexion = @{ Conexion = $true }; MiRed = @{ MiRed = $true }; Novedades = @{ Novedades = $true }; Desinstalar = @{ Desinstalar = $true }
         }
         # What goes with an order and is not one.
-        $script:CliModifiers = 'AjusteCpu', 'AjusteGpu', 'HerramientaGpu', 'Juego', 'Prioridad', 'NivelProteccion', 'BloquearWeb', 'Fps', 'Simular', 'Si', 'AceptoRiesgos', 'SinPuntoDeRestauracion', 'Consola'
+        $script:CliModifiers = 'AjusteCpu', 'AjusteGpu', 'HerramientaGpu', 'Juego', 'Prioridad', 'NivelProteccion', 'BloquearWeb', 'Fps', 'Simular', 'Si', 'AceptoRiesgos', 'SinPuntoDeRestauracion', 'Consola', 'SinCarga', 'ConectadoPor'
         $script:CliChanges = 'Perfil', 'Recomendado', 'Aplicar', 'Deshacer', 'DeshacerTodo', 'QuitarApps', 'Dns', 'Importar'
         $script:CliSetup = 'PantallaOled', 'ModoMonitor', 'MotorPacer'
         $script:CliPace = 'LimitarFps', 'CalibrarJuego', 'OptimizarJuegos'
@@ -426,6 +476,19 @@ Describe 'Órdenes que no van juntas' {
         Should -Invoke -ModuleName WinJuicer Set-JuicerPacerEngine -Times 0 -Exactly
     }
 
+    It '-SinCarga y -ConectadoPor son de -MiRed: solos, o con otra orden, se dice y no se hace nada' {
+        Mock -ModuleName WinJuicer Show-JuicerConnection { throw 'no debería probar nada' }
+        Mock -ModuleName WinJuicer Invoke-JuicerHomeNet { throw 'no debería medir nada' }
+        $out = @(Start-Juicer -SinCarga 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*-SinCarga va con -MiRed.*'
+        $out = @(Start-Juicer -ConectadoPor 'Router' -Conexion 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*-ConectadoPor va con -MiRed.*'
+        # What -MiRed does with -Simular is told, not refused.
+        Test-JuicerCliArguments -Asked @('MiRed') -Given @('MiRed', 'SinCarga', 'ConectadoPor', 'Simular') -Simulate | Should -BeNullOrEmpty
+    }
+
     It 'cómo usas el monitor, el motor y todos los juegos, en una sola orden' {
         Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { @{ Name = 'Monitor de prueba' } }
         Mock -ModuleName WinJuicer Format-JuicerMonitor { 'Monitor de prueba' }
@@ -453,7 +516,9 @@ Describe 'Órdenes que no van juntas' {
         @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>$null)[-1] | Should -Be 0
         @($CliShield) | Should -Be @('Bloquear')
         $CliShield.Clear()
-        @(Start-Juicer -ProteccionAdultos Estado -BloquearWeb 'ejemplo.com' -Si 6>$null)[-1] | Should -Be 2
+        foreach ($what in 'Estado', 'Comprobar', 'Mantener', 'Ayuda') {
+            @(Start-Juicer -ProteccionAdultos $what -BloquearWeb 'ejemplo.com' -Si 6>$null)[-1] | Should -Be 2 -Because $what
+        }
         $CliShield.Count | Should -Be 0
     }
 }
@@ -693,6 +758,20 @@ Describe 'Códigos de salida y avisos de la línea de órdenes' {
         }
     }
 
+    It 'calibrar y medir un juego: avisa si han cambiado los sombreadores, y siempre empieza a los 10 segundos' {
+        Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $null }
+        Mock -ModuleName WinJuicer Get-JuicerFrameGenMeasureWarning { '' }
+        Mock -ModuleName WinJuicer Get-JuicerShaderWarning { "Ha cambiado el driver para $Exe." }
+        Mock -ModuleName WinJuicer Get-JuicerCalibrationProposal { $null }
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerCalibration { New-JuicerFinding 'Juego: a.exe' 'Info' 'medida' }
+        Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { New-JuicerFinding 'Juego: a.exe' 'Info' 'medida' }
+        (Get-CliText @(Start-Juicer -CalibrarJuego 'a.exe' 6>&1)) | Should -BeLike '*Ha cambiado el driver para a.exe.*Tienes 10 segundos para volver al juego.*'
+        (Get-CliText @(Start-Juicer -MedirJuego 30 -Juego 'a.exe' 6>&1)) | Should -BeLike '*Ha cambiado el driver para a.exe.*'
+        (Get-CliText @(Start-Juicer -MedirJuego 30 6>&1)) | Should -Not -BeLike '*Ha cambiado el driver*'
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerFrameCapture -Times 2 -Exactly -ParameterFilter { -not $WaitKey -and $Delay -eq 10 }
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerPacerCalibration -Times 1 -Exactly -ParameterFilter { -not $WaitKey }
+    }
+
     It 'la carpeta de datos apartada se cuenta en la primera orden' {
         [IO.File]::WriteAllText((Join-Path (Get-JuicerHome) 'carpeta-apartada.txt'), 'C:\ProgramData\WinJuicer.apartada')
         (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -BeLike '*La carpeta de datos de Win Juicer la había creado otra cuenta*'
@@ -814,10 +893,311 @@ Describe 'La protección, por línea de órdenes: el código dice lo que se ha c
         Should -Invoke -ModuleName WinJuicer Add-JuicerShieldBlock -Times 1 -Exactly
     }
 
+    It 'lo que hay abierto en el PC sale después de comprobar, y no cambia el código' {
+        $script:CliActive = $true
+        $script:CliChecks = @(@{ Key = 'Prueba'; Ok = $true; Title = 'La prueba'; Detail = '' })
+        Mock -ModuleName WinJuicer Get-JuicerShieldGaps { @{ Ok = $null; Title = 'Tienes instalado UnaVpn'; Detail = 'Una VPN puede saltarse el filtro.'; Key = 'Abierto'; Tweak = '' } }
+        $out = @(Start-Juicer -ProteccionAdultos Comprobar 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*La protección funciona.*Lo que hemos encontrado abierto en este PC*Tienes instalado UnaVpn.*'
+        # Not when it is turned on: that is no moment for a list of ways around it.
+        $script:CliActive = $false
+        $out = @(Start-Juicer -ProteccionAdultos Activar -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -Not -BeLike '*encontrado abierto*'
+    }
+
+    It 'Mantener hace la revisión de la tarea, y sale con 0' {
+        Mock -ModuleName WinJuicer Invoke-JuicerShieldUpkeep { 'Dns' }
+        # Its result is not the exit code: nothing else may come out of it.
+        $out = @(Start-Juicer -ProteccionAdultos Mantener -Si 6>$null)
+        $out | Should -Be @(0)
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerShieldUpkeep -Times 1 -Exactly
+    }
+
+    It 'Ayuda: los mismos textos que la ventana, también sin activar, y no pregunta ni cambia nada' {
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+        $before = Get-MachineSnapshot $M
+        foreach ($on in $false, $true) {
+            $script:CliActive = $on
+            $out = @(Start-Juicer -ProteccionAdultos Ayuda 6>&1)
+            $out[-1] | Should -Be 0
+            $text = Get-CliText $out
+            foreach ($s in @(Get-JuicerShieldHelp)) { $text.Contains([string]$s.Title) | Should -BeTrue -Because $s.Title }
+            $text | Should -BeLike '*024*800 911 2000*'
+        }
+        Get-MachineSnapshot $M | Should -Be $before
+        Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 0 -Exactly
+    }
+
+    It 'al ir a activarla, la ayuda está a una letra, y después se vuelve a preguntar el nivel' {
+        $script:CliAnswers = New-Object System.Collections.Queue
+        foreach ($a in 'a', 'Q', '') { $script:CliAnswers.Enqueue($a) }
+        Mock -ModuleName WinJuicer Read-Host { $script:CliAnswers.Dequeue() }
+        $out = @(Start-Juicer -ProteccionAdultos Activar 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*A = necesito ayuda ahora*Con quién hablar*Escribe ACTIVAR*No se ha activado.*'
+        $CliAnswers.Count | Should -Be 0
+        $CliActive | Should -BeFalse
+        & (Get-Module WinJuicer) { $script:InputClosed = $false }
+    }
+
+    It 'Activar y Subir miran antes la red: si no deja salir al filtro, no, tampoco con -Si' {
+        foreach ($ip in @(& (Get-Module WinJuicer) { $script:ShieldDns.Values | ForEach-Object { $_.V4 } })) { [void]$M.Backend.State.DnsDown.Add($ip) }
+        $M.Backend.State.Resolve['www.msftconnecttest.com|'] = @('13.107.4.52')
+        $out = @(Start-Juicer -ProteccionAdultos Activar -Si 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*Esta red no deja salir al DNS del filtro.*Prueba en otra red.*No se ha activado.*'
+        $CliActive | Should -BeFalse
+        # Nor is a word asked for when it is not going to be done.
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+        @(Start-Juicer -ProteccionAdultos Activar -NivelProteccion Equilibrado 6>$null)[-1] | Should -Be 1
+        $script:CliActive = $true
+        Mock -ModuleName WinJuicer Get-JuicerShieldLevel { 1 }
+        $out = @(Start-Juicer -ProteccionAdultos Subir -Si 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*Prueba en otra red.*Sigue en la equilibrada.*'
+        Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 0 -Exactly
+        # What cannot be told is said, and does not stop it.
+        $M.Backend.State.Resolve.Clear()
+        $out = @(Start-Juicer -ProteccionAdultos Subir -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*No hay conexión: no se puede comprobar*'
+        Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 1 -Exactly -ParameterFilter { $Level -eq 2 }
+    }
+
+    It 'Bloquear sin decir qué: una lista con lo que cuesta cada una, y se eligen por su número' {
+        $script:CliActive = $true
+        $script:CliAnswers = New-Object System.Collections.Queue
+        foreach ($a in '5, ejemplo.com', 'BLOQUEAR') { $script:CliAnswers.Enqueue($a) }
+        Mock -ModuleName WinJuicer Read-Host { $script:CliAnswers.Dequeue() }
+        $script:CliBlocked = @()
+        Mock -ModuleName WinJuicer Add-JuicerShieldBlock { $script:CliBlocked = @($Sites); 'discord.com' }
+        $out = @(Start-Juicer -ProteccionAdultos Bloquear 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '* 1 X (Twitter)*5 Discord*también te quita la app de Discord*6 Bluesky*Se bloquearán para siempre en todo el equipo: Discord, ejemplo.com.*'
+        $CliBlocked | Should -Be @('Discord', 'ejemplo.com')
+        # With -Si and nothing said, the names that can be used.
+        $out = @(Start-Juicer -ProteccionAdultos Bloquear -Si 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*-BloquearWeb: X, Reddit, Tumblr, Telegram, Discord, Bluesky, IA, Buscadores o ejemplo.com*'
+    }
+
+    It 'una web que ya estaba y ahora se cierra entera se dice así, y no como si fuera nueva' {
+        $script:CliActive = $true
+        Mock -ModuleName WinJuicer Add-JuicerShieldBlock { '*.ejemplo.com' }
+        (Get-CliText @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>&1)) | Should -BeLike '*Ahora enteras en los navegadores: ejemplo.com.*'
+        Mock -ModuleName WinJuicer Add-JuicerShieldBlock { return }
+        (Get-CliText @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>&1)) | Should -BeLike '*Ya estaban bloqueadas.*'
+    }
+
     It 'Bloquear dice qué nombres se bloquean' {
         $script:CliActive = $true
         (Get-CliText @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>&1)) | Should -BeLike '*Se bloquean ejemplo.com y www.ejemplo.com.*m.ejemplo.com*'
         (Get-CliText @(Start-Juicer -BloquearWeb 'X' -Si 6>&1)) | Should -Not -BeLike '*añádelas*'
+    }
+}
+
+Describe 'El corte de la red, por línea de órdenes' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Clear-CliJournal
+        Mock -ModuleName WinJuicer Get-JuicerActiveTasks { @() }
+        Mock -ModuleName WinJuicer Start-Sleep { $null = $Milliseconds }
+        # A wired card whose speed somebody left fixed.
+        [void]$M.Backend.State.Nics.Add(@{ Guid = (New-FakeLink).Guid; Description = 'Realtek PCIe GbE Family Controller'; Props = @{ '*SpeedDuplex' = @{ Value = '3'; Valid = @('0', '1', '2', '3', '4', '6'); Default = '0' } } })
+        $script:CliNic = $M.Backend.State.Nics[0].Props['*SpeedDuplex']
+        $script:CliReply = $null
+        Mock -ModuleName WinJuicer Read-Host { $script:CliReply }
+        $script:CliCut = '*Internet se va a cortar unos segundos. No lo hagas en mitad de una partida.*'
+    }
+    AfterEach {
+        Clear-CliJournal
+        & (Get-Module WinJuicer) { $script:InputClosed = $false; $script:Interactive = $true }
+    }
+
+    It '-Aplicar: pregunta antes; sin nadie sale con 2, y con -Si sigue' {
+        # «Yes» to applying it, and then nobody, a no or a yes to the cut.
+        Mock -ModuleName WinJuicer Read-Host { $script:CliAsked++; if ($script:CliAsked -eq 1) { 's' } else { $script:CliReply } }
+        $script:CliAsked = 0
+        $out = @(Start-Juicer -Aplicar 'reparar.tarjetared' -SinPuntoDeRestauracion 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike $CliCut
+        $CliNic.Value | Should -Be '3'
+        $script:CliReply = 'n'
+        $script:CliAsked = 0
+        $out = @(Start-Juicer -Aplicar 'reparar.tarjetared' -SinPuntoDeRestauracion 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Saltado: has elegido no cortar ahora la red.*'
+        $CliNic.Value | Should -Be '3'
+        # Only looking at what it would do cuts nothing.
+        (Get-CliText @(Start-Juicer -Aplicar 'reparar.tarjetared' -Simular 6>&1)) | Should -Not -BeLike $CliCut
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+        @(Start-Juicer -Aplicar 'reparar.tarjetared' -SinPuntoDeRestauracion -Si 6>$null)[-1] | Should -Be 0
+        $CliNic.Value | Should -Be '0'
+        # Somebody fixes it again: -Revisar -Si puts it back without asking either.
+        $CliNic.Value = '4'
+        @(Start-Juicer -Revisar -Si -SinPuntoDeRestauracion 6>$null)[-1] | Should -Be 0
+        $CliNic.Value | Should -Be '0'
+    }
+
+    It '-Deshacer también, aunque sea uno solo; y con la lista, en la misma pregunta' {
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'reparar.tarjetared'))
+        $out = @(Start-Juicer -Deshacer 'reparar.tarjetared' 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike $CliCut
+        $CliNic.Value | Should -Be '0'
+        $script:CliAsked = 0
+        Mock -ModuleName WinJuicer Read-Host { $script:CliAsked++; 'n' }
+        @(Start-Juicer -Deshacer 'reparar.tarjetared' 6>$null)[-1] | Should -Be 0
+        $CliNic.Value | Should -Be '0'
+        $CliAsked | Should -Be 1
+        $out = @(Start-Juicer -DeshacerTodo 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike $CliCut
+        $CliAsked | Should -Be 2
+        (Get-CliText @(Start-Juicer -DeshacerTodo -Simular 6>&1)) | Should -BeLike $CliCut
+        (Get-CliText @(Start-Juicer -Desinstalar -Simular 6>&1)) | Should -BeLike $CliCut
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+        @(Start-Juicer -Deshacer 'reparar.tarjetared' -Si 6>$null)[-1] | Should -Be 0
+        $CliNic.Value | Should -Be '3'
+    }
+}
+
+Describe '-MiRed' {
+    BeforeAll {
+        $script:CliNetFile = Join-Path (Get-JuicerHome) 'conexion.json'
+
+        # The questions put to the network, by their beginning.
+        function Get-CliNetCalls {
+            param([string]$Like)
+            @($script:M.Backend.State.Calls | Where-Object { $_ -like $Like })
+        }
+
+        function Clear-CliNet {
+            Remove-Item -LiteralPath $script:CliNetFile -Force -ErrorAction SilentlyContinue
+            $script:M.Backend.State.Calls.Clear()
+        }
+    }
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Set-FakeNetwork $M @(New-FakeLink)
+        $s = $M.Backend.State
+        $s.GatewayMacs['192.168.1.1'] = 'AA-BB-CC-11-22-33'
+        $s.Ping['192.168.1.1'] = @(1..40 | ForEach-Object { 2 })
+        $s.Ping['1.1.1.1'] = @(1..40 | ForEach-Object { 14 })
+        # A hundred megabits a second in each direction, and a router that takes its time while it is busy.
+        foreach ($kind in 'Down', 'Up') {
+            $s.Load[$kind] = @{ Bytes = @([int64]1000, [int64]25000000, [int64]37500000, [int64]50000000, [int64]62500000, [int64]75000000); Source = 'Cloudflare'; Error = '' }
+            $s.PingLoad[$kind] = @{ '192.168.1.1' = @(1..10 | ForEach-Object { 130 }); '1.1.1.1' = @(1..10 | ForEach-Object { 145 }) }
+        }
+        Clear-CliJournal
+        Clear-CliNet
+        Mock -ModuleName WinJuicer Get-JuicerEvents { return , @() }
+        Mock -ModuleName WinJuicer Start-Sleep { $null = $Milliseconds }
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+    }
+    AfterEach {
+        Clear-CliJournal
+        Clear-CliNet
+        & (Get-Module WinJuicer) { $script:InputClosed = $false; $script:Interactive = $true }
+    }
+
+    It '-SinCarga: mide en calma sin preguntar, lo guarda y no cambia ningún ajuste' {
+        $out = @(Start-Juicer -MiRed -SinCarga 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Por cable, a 1 Gb/s.*No ocupa la línea ni envía datos tuyos.*Midiendo en calma*'
+        (Get-CliNetCalls 'load*').Count | Should -Be 0
+        (Get-CliNetCalls 'ping 1.1.1.1').Count | Should -BeGreaterThan 0
+        Test-Path -LiteralPath $CliNetFile | Should -BeTrue
+        Get-CliJournalText | Should -Be ''
+    }
+
+    It 'con -Simular sólo dice qué haría y con quién contactaría' {
+        $out = @(Start-Juicer -MiRed -Simular -ConectadoPor 'Repetidor' 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Nunca más de 1 GB.*Contacta con tu router, Cloudflare y, si hace falta, OVHcloud.*'
+        (Get-CliText @(Start-Juicer -MiRed -Simular -SinCarga 6>&1)) | Should -BeLike '*No ocupa la línea ni envía datos tuyos.*'
+        foreach ($like in 'ping*', 'load*', 'tcp*') { (Get-CliNetCalls $like).Count | Should -Be 0 }
+        Test-Path -LiteralPath $CliNetFile | Should -BeFalse
+    }
+
+    It 'antes de ocupar la línea pregunta: sin nadie no mide y sale con 2; con un no, mide sin ocuparla' {
+        Mock -ModuleName WinJuicer Read-Host { $null }
+        $out = @(Start-Juicer -MiRed 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*¿Ocupar la línea para medirla?*No hay nadie para contestar: añade -SinCarga*, o -Si *'
+        (Get-CliNetCalls 'ping*').Count | Should -Be 0
+        Mock -ModuleName WinJuicer Read-Host { 'n' }
+        $out = @(Start-Juicer -MiRed 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Se mide sin ocuparla.*'
+        (Get-CliNetCalls 'load*').Count | Should -Be 0
+        Mock -ModuleName WinJuicer Read-Host { 's' }
+        @(Start-Juicer -MiRed 6>$null)[-1] | Should -Be 0
+        (Get-CliNetCalls 'load Down*').Count | Should -Be 1
+    }
+
+    It '-Si la ocupa sin preguntar; de uso medido no basta, y hace falta un sí escrito' {
+        $out = @(Start-Juicer -MiRed -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliNetCalls 'load Down*').Count | Should -Be 1
+        (Get-CliNetCalls 'load Up*').Count | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*Qué hacer, por orden*1. *'
+        Clear-CliNet
+        $M.Backend.State.Metered = $true
+        $out = @(Start-Juicer -MiRed -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliNetCalls 'load*').Count | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*uso medido: no se ha ocupado la línea, para no gastar tus datos.*'
+        (Get-CliText $out) | Should -Not -BeLike '*esto gasta de tus datos*'
+        Mock -ModuleName WinJuicer Read-Host { 's' }
+        $out = @(Start-Juicer -MiRed 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*uso medido: esto gasta de tus datos.*'
+        (Get-CliNetCalls 'load Down*').Count | Should -Be 1
+    }
+
+    It '-ConectadoPor se recuerda, y si no se puede guardar vale para esta medida' {
+        $out = @(Start-Juicer -MiRed -SinCarga -ConectadoPor 'Repetidor' 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Tu PC va por cable a un repetidor.*'
+        (Get-CliText @(Start-Juicer -MiRed -SinCarga 6>&1)) | Should -BeLike '*Tu PC va por cable a un repetidor.*'
+        $M.Backend.State.GatewayMacs.Clear()
+        Mock -ModuleName WinJuicer Invoke-JuicerHomeNet { $script:CliConnected = $Setup; throw 'hasta aquí' }
+        $out = @(Start-Juicer -MiRed -SinCarga -ConectadoPor 'Plc' 6>&1)
+        (Get-CliText $out) | Should -BeLike '*Vale para esta medida, pero no se ha podido guardar: Windows no dice cuál es tu router*'
+        $CliConnected | Should -Be 'Plc'
+    }
+
+    It 'con una VPN no pregunta si puede ocupar la línea, porque no la va a ocupar' {
+        $M.Backend.State.Route.Virtual = $true
+        $out = @(Start-Juicer -MiRed 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*una VPN o un adaptador virtual.*No ocupa la línea ni envía datos tuyos.*'
+        (Get-CliText $out) | Should -Not -BeLike '*¿Ocupar la línea*'
+        (Get-CliNetCalls 'load*').Count | Should -Be 0
+    }
+
+    It 'lo que podrías probar sale con su nombre, y no se prueba solo' {
+        [void]$M.Backend.State.Nics.Add(@{ Guid = (New-FakeLink).Guid; Description = 'Realtek PCIe GbE Family Controller'; Props = @{ '*SpeedDuplex' = @{ Value = '3'; Valid = @('0', '1', '2', '3', '4', '6'); Default = '0' } } })
+        $out = @(Start-Juicer -MiRed -SinCarga 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Ajustes que puedes probar*reparar.tarjetared: Devolver la tarjeta de red a la velocidad automática.*Se prueban desde «Mi red»*'
+        $M.Backend.State.Nics[0].Props['*SpeedDuplex'].Value | Should -Be '3'
+    }
+
+    It 'si no contesta nadie, o no se puede medir, es un 1' {
+        $M.Backend.State.Ping.Clear()
+        $out = @(Start-Juicer -MiRed -Si 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliNetCalls 'load*').Count | Should -Be 0
+        Mock -ModuleName WinJuicer Invoke-JuicerHomeNet { throw 'Tienes un juego abierto: ciérralo y mide después.' }
+        $out = @(Start-Juicer -MiRed -SinCarga 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*No se ha podido medir: Tienes un juego abierto*'
+        Mock -ModuleName WinJuicer Get-JuicerHomeNetState { throw 'roto' }
+        @(Start-Juicer -MiRed -SinCarga 6>$null)[-1] | Should -Be 1
     }
 }
 

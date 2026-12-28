@@ -409,6 +409,7 @@ $script:KnownSoftware = @(
     @{ P = 'Razer Synapse'; Sev = 'Bajo'; T = 'Razer Synapse'; D = 'Varios servicios residentes. Guarda la configuración en el ratón y quítalo de Programas de inicio si no la cambias.' }
     @{ P = 'MSI Center|Dragon Center'; Sev = 'Bajo'; T = 'MSI Center'; D = 'Instala módulos y servicios que no siempre necesitas. Quita los que no uses desde el propio programa.' }
     @{ P = 'Wallpaper Engine'; Sev = 'Info'; T = 'Wallpaper Engine'; D = 'Gasta GPU con el escritorio a la vista; configúralo para pausarse con una aplicación en pantalla completa.' }
+    @{ P = 'SmartByte'; Sev = 'Bajo'; T = 'SmartByte (reparte la red en equipos Dell)'; D = 'Muchos usuarios de Dell recuperaron velocidad de descarga al quitarlo. Desinstálalo desde Aplicaciones y prueba; si vuelve solo, lo reinstala Dell Update.' }
 )
 
 function Get-JuicerSoftwareFindings {
@@ -424,22 +425,52 @@ function Get-JuicerSoftwareFindings {
     $out
 }
 
+# The tab of the window where the network is looked at and put right, for the Go of these findings.
+$script:HomeNetTab = 'TabRed'
+
+# Adapters: what the backend's NetLinks gives (NetAdapters' will do, but it knows less). Route is the way out
+# (DnsRoute); Setup, what the person said this PC is connected to (Get-JuicerSavedSetup); and Metered, whether
+# Windows counts what this connection uses, only where a test is about to use the line.
 function Get-JuicerNetworkFindings {
-    param([object[]]$Adapters = @())
+    param([AllowNull()][object[]]$Adapters = @(), [AllowNull()][hashtable]$Route, [string]$Setup = '', $Metered)
     $area = 'Red'
     $out = @()
-    $wired = @($Adapters | Where-Object { -not $_.Wireless })
-    $wifi = @($Adapters | Where-Object { $_.Wireless })
+    $known = @($Adapters | Where-Object { $_ })
+    # A phone by USB is no network cable.
+    $wired = @($known | Where-Object { -not $_.Wireless -and -not $_.Mobile })
+    $way = Get-JuicerRouteLink $Route $known
+    $idle = @(Get-JuicerDualLinkFindings $Route $known)
+    $out += $idle
     foreach ($a in $wired) {
-        if ($a.LinkSpeed -gt 0 -and $a.LinkSpeed -le 100000000) {
-            $out += New-JuicerFinding $area 'Medio' "$($a.Name) está conectada a 100 Mb/s" 'Un puerto gigabit que enlaza a 100 Mb/s suele ser un cable dañado o de cuatro hilos: las descargas de Steam no pasan de unos 11 MB/s. Prueba otro cable (Cat 5e o mejor) u otro puerto del router.'
-        } elseif ($a.LinkSpeed -gt 0) {
-            $out += New-JuicerFinding $area 'Ok' ('{0}: por cable a {1:N1} Gb/s' -f $a.Name, ($a.LinkSpeed / 1e9))
+        # A low speed fixed by hand is told by the tweak that puts it right (reparar.tarjetared), and once is enough.
+        if ($a.SpeedForced -ge 1 -and $a.SpeedForced -le 5) { continue }
+        if ($null -ne $a.FullDuplex -and -not $a.FullDuplex) {
+            $out += New-JuicerFinding $area 'Medio' "$($a.Name) está enlazada a medias (semidúplex)" 'El PC no puede enviar y recibir a la vez, y eso da retraso y pérdidas. Suele pasar cuando un lado tiene la velocidad fijada a mano y el otro no: mira la configuración del aparato al que llega el cable.'
+            continue
+        }
+        if ($a.LinkSpeed -le 0) { continue }
+        $device = if (-not $way -or $way.Guid -eq $a.Guid) { switch ($Setup) { 'Repetidor' { 'repetidor' } 'Mesh' { 'aparato mesh' } 'Plc' { 'PLC' } } } else { '' }
+        if ($a.LinkSpeed -le 100000000) {
+            $speed = Format-JuicerLinkSpeed $a.LinkSpeed
+            $files = [int][Math]::Max(1, [Math]::Floor($a.LinkSpeed / 8e6 * 0.9))
+            if ($a.MaxLinkMbps -gt 0 -and $a.MaxLinkMbps * 1000000 -le $a.LinkSpeed) {
+                $out += New-JuicerFinding $area 'Info' "$($a.Name) va a $speed, lo máximo de su puerto" "No es un fallo. Las descargas no pasarán de unos $files MB/s."
+            } elseif ($device) {
+                $out += New-JuicerFinding $area 'Info' "El cable a tu $device va a $speed" "Muchos no dan más: no es una avería. Las descargas no pasarán de unos $files MB/s; para jugar sobra."
+            } else {
+                $out += New-JuicerFinding $area 'Bajo' "$($a.Name) está conectada a $speed" "Si el cable va a un repetidor o a un PLC, suele ser lo normal: muchos sólo llegan a eso. Si va directo al router, prueba otro cable (Cat 5e o mejor) u otro puerto: puede que falle un hilo. Limita las descargas a unos $files MB/s; para jugar sobra."
+            }
+        } elseif ($device -and $device -ne 'PLC') {
+            $out += New-JuicerFinding $area 'Info' "Por cable hasta el $device; de ahí al router, normalmente por wifi" 'El cable sólo une tu PC con ese aparato. Si notas tirones, mide en «Mi red»: suelen estar en el otro tramo.' -Go $script:HomeNetTab
+        } else {
+            # With the traffic leaving by the wifi, a good cable is no good news.
+            $out += New-JuicerFinding $area $(if ($idle.Count -gt 0) { 'Info' } else { 'Ok' }) ('{0}: por cable a {1:N1} Gb/s' -f $a.Name, ($a.LinkSpeed / 1e9))
         }
     }
-    if ($wired.Count -eq 0 -and $wifi.Count -gt 0) {
-        $out += New-JuicerFinding $area 'Bajo' 'Conectado sólo por wifi' 'Para jugar online, un cable quita los picos de latencia (jitter) y las pérdidas que ningún ajuste de Windows arregla. Si no puedes cablear, mejor wifi 6 en 5 o 6 GHz cerca del router que en 2,4 GHz.'
+    if ($known.Count -gt 0 -and @($known | Where-Object { -not $_.Wireless }).Count -eq 0) {
+        $out += New-JuicerFinding $area 'Bajo' 'Conectado sólo por wifi' 'Para jugar online, un cable quita los picos de latencia (jitter) y las pérdidas que ningún ajuste de Windows arregla. Si no puedes cablear, mejor la red de 5 GHz cerca del router que la de 2,4 GHz.' -Go $script:HomeNetTab
     }
+    if ($Metered -eq $true) { $out += New-JuicerFinding $area 'Info' 'Tu conexión está marcada como de uso medido' 'No se ocupará la línea si no lo pides.' }
     $out
 }
 
@@ -606,22 +637,42 @@ function Get-JuicerStabilityAudit {
     Get-JuicerStabilityFindings -Whea $whea -Bugchecks $codes -Unexpected $unexpected -Tdr $resets.Count -LastTdr $last -Throttle $throttle -MemoryOc $memOc -Incomplete $incomplete
 }
 
+# Only what Windows already knows: nothing is asked to the network.
 function Get-JuicerNetworkAudit {
-    Get-JuicerNetworkFindings @((Get-JuicerHardwareProfile).Adapters)
+    $b = Get-JuicerBackend
+    $links = $null
+    $route = $null
+    try {
+        $links = & $b.NetLinks
+        $route = & $b.DnsRoute
+    } catch {
+        Write-JuicerLog "Diagnóstico: sin los detalles de la red: $_"
+    }
+    $links = @($links | Where-Object { $_ })
+    # The profile knows less about each adapter, but enough for the main thing.
+    if ($links.Count -eq 0) { $links = @((Get-JuicerHardwareProfile).Adapters | Where-Object { $_ }) }
+    Get-JuicerNetworkFindings -Adapters $links -Route $route -Setup (Get-JuicerSavedSetup $route $links)
+    if (@($links | Where-Object { -not $_.Wireless -and -not $_.Mobile }).Count -gt 0) {
+        $drops = Read-JuicerLinkDrops
+        Get-JuicerLinkDropFindings $drops $links
+    }
+    Get-JuicerEeeFollowUp
 }
 
 # --- Connection test --------------------------------------------------------------
 #
 # Only when asked for: it is the one part of the diagnosis that talks to the internet. It asks the router
-# and a server of Cloudflare for an answer, some thirty times each, and looks at how long they take, how
-# much that changes and how many get lost: that tells a problem at home from one further on. The
-# questions carry nothing about the user or the PC.
+# and a server of Cloudflare for an answer, some forty times each, and looks at how long they take, how
+# much that changes and how many get lost. Both are asked at the same instants: a moment that is bad in
+# both is what tells a problem at home from one further on, because a router often answers these questions
+# late while what goes through it goes well. The questions carry nothing about the user or the PC.
 
 $script:ConnectionTarget = '1.1.1.1'
+$script:NetPairLateMs = 15.0         # our own choice: an answer this much over the median of its series is a bad one
 
 # What it is going to do, to be shown before it starts.
 function Get-JuicerConnectionNotice {
-    "La prueba dura unos 15 segundos (algo más si la conexión falla) y sólo contacta con dos direcciones: tu router y $script:ConnectionTarget, un servidor público de Cloudflare. No envía ningún dato tuyo. Hazla sin descargas ni vídeos en marcha."
+    "La prueba dura unos 10 segundos (algo más si la conexión falla o si vas por wifi) y sólo contacta con dos direcciones: tu router y $script:ConnectionTarget, un servidor público de Cloudflare. No envía ningún dato tuyo. Hazla sin descargas ni vídeos en marcha: lo que hagan otros aparatos de casa no se puede ver desde aquí."
 }
 
 # A series of answers (ms, $null for a lost one) in figures: @{ Sent; Received; Lost; LossPct; Median; Jitter; Max }.
@@ -636,86 +687,237 @@ function Get-JuicerPingStats {
     @{
         Sent = $all.Count; Received = $ok.Count; Lost = $all.Count - $ok.Count
         LossPct = $(if ($all.Count -gt 0) { [int][Math]::Round(100 * ($all.Count - $ok.Count) / $all.Count) } else { 0 })
-        Median = $(if ($ok.Count -gt 0) { Get-JuicerMedian $ok }); Max = $(if ($ok.Count -gt 0) { [int]($ok | Measure-Object -Maximum).Maximum })
+        Median = $(if ($ok.Count -gt 0) { [Math]::Round((Get-JuicerExactMedian $ok), 1) }); Max = $(if ($ok.Count -gt 0) { [int]($ok | Measure-Object -Maximum).Maximum })
         Jitter = $(if ($steps.Count -gt 0) { [Math]::Round(($steps | Measure-Object -Average).Average, 1) } elseif ($ok.Count -gt 0) { 0.0 })
     }
+}
+
+# «2,3», «14»: tenths only where they tell something.
+function Format-JuicerMs {
+    param([double]$Ms)
+    Format-JuicerNetNumber $Ms $(if ($Ms -lt 10) { 1 } else { 0 })
 }
 
 # «14 ms, varía 2,3 ms, sin pérdidas»
 function Format-JuicerPingStats {
     param([hashtable]$Stats)
     $lost = if ($Stats.Lost -eq 0) { 'sin pérdidas' } else { "$($Stats.Lost) de $($Stats.Sent) perdidos" }
-    '{0} ms, varía {1} ms, {2}' -f $Stats.Median, $Stats.Jitter, $lost
+    '{0} ms, varía {1} ms, {2}' -f (Format-JuicerMs $Stats.Median), (Format-JuicerMs $Stats.Jitter), $lost
+}
+
+# Two series taken at the same instants (ms, $null for a lost one): in how many of them the answer was bad (lost, or
+# NetPairLateMs over the median) in both, only in Near or only in Far. $null when one of them never answered.
+function Get-JuicerPingPairs {
+    param([AllowNull()][object[]]$Near, [AllowNull()][object[]]$Far)
+    $a = Get-JuicerExactMedian $Near
+    $b = Get-JuicerExactMedian $Far
+    if ($null -eq $a -or $null -eq $b) { return $null }
+    $r = @{ Both = 0; NearOnly = 0; FarOnly = 0 }
+    for ($i = 0; $i -lt [Math]::Min($Near.Count, $Far.Count); $i++) {
+        $n = $null -eq $Near[$i] -or [double]$Near[$i] -gt $a + $script:NetPairLateMs
+        $f = $null -eq $Far[$i] -or [double]$Far[$i] -gt $b + $script:NetPairLateMs
+        if ($n -and $f) { $r.Both++ } elseif ($n) { $r.NearOnly++ } elseif ($f) { $r.FarOnly++ }
+    }
+    $r
+}
+
+# What a quiet line says: @{ Id; Late; Slow }. Router and Internet are Get-JuicerPingStats, or null when that part was
+# not measured; Pairs, Get-JuicerPingPairs.
+#   Id    'Nadie' (nobody answered), 'SinInternet' (only the router did), 'Casa' (bad between the PC and the router),
+#         'Fuera' (bad from there on), 'NoSeSabe' (bad, and the router does not answer), 'Lento' (steady, but the
+#         router is far for a router) or 'Bien'
+#   Late  the router answers this test late while what goes through it goes well: it is no fault
+#   Slow  the router takes long, whatever else happens
+# One lost answer in forty can be chance, so it takes two; the router should answer in one or two ms by cable
+# and in a few by wifi. The limits are ours.
+function Get-JuicerCalmVerdict {
+    param([AllowNull()][hashtable]$Router, [AllowNull()][hashtable]$Internet, [AllowNull()][hashtable]$Pairs)
+    $near = $Router -and $Router.Received -gt 0
+    $far = $Internet -and $Internet.Received -gt 0
+    $v = @{ Id = 'Bien'; Late = $false; Slow = $false }
+    if (-not $far) {
+        $v.Id = if ($near) { 'SinInternet' } else { 'Nadie' }
+        return $v
+    }
+    $farBad = $Internet.Lost -ge 2 -or $Internet.Jitter -ge 10
+    if (-not $near) {
+        if ($farBad) { $v.Id = 'NoSeSabe' }
+        return $v
+    }
+    if (-not $Pairs) {
+        # Not taken at the same instants: only the totals can be compared.
+        if ($Router.Lost -ge 2 -or $Router.Jitter -ge 5 -or $Router.Median -ge 15) { $v.Id = 'Casa' } elseif ($farBad) { $v.Id = 'Fuera' }
+        return $v
+    }
+    $bad = $Pairs.Both + $Pairs.FarOnly
+    $inside = $Pairs.Both -ge 2 -and $Pairs.Both * 2 -ge $bad
+    # A connection that shakes all the time has no answer that stands out: then the two are compared by how much they vary.
+    if (-not $inside -and $farBad -and $bad -lt 2) { $inside = $Router.Jitter -ge 5 -and $Router.Jitter * 2 -ge $Internet.Jitter }
+    # Nothing goes past the router sooner than it gets to it: if internet answers first, the router was in no hurry.
+    $lazy = [double]$Router.Median - [double]$Internet.Median -ge 1
+    $v.Late = -not $inside -and ($Pairs.NearOnly -ge 2 -or $lazy)
+    $v.Slow = $Router.Median -ge 15 -and -not $lazy
+    if ($inside) { $v.Id = 'Casa' } elseif ($farBad) { $v.Id = 'Fuera' } elseif ($v.Slow) { $v.Id = 'Lento' }
+    $v
+}
+
+# What has to be said about a router that does not answer, or answers late, so that nobody takes it for a fault.
+function Get-JuicerRouterNotes {
+    param([AllowNull()][hashtable]$Router, [AllowNull()][hashtable]$Internet, [hashtable]$Calm, [bool]$Vpn)
+    $area = 'Conexión'
+    if ($Vpn -or -not $Internet -or $Internet.Received -eq 0) { return }
+    if (-not $Router) {
+        New-JuicerFinding $area 'Info' 'No se ha podido medir hasta tu router' 'Windows no ha dado su dirección. Sólo quiere decir que no se puede separar lo que pasa dentro de casa de lo que pasa fuera.'
+    } elseif ($Router.Received -eq 0) {
+        New-JuicerFinding $area 'Info' 'Tu router no responde a esta prueba' 'Muchos la ignoran a propósito: no es un fallo ni una pérdida. Sólo quiere decir que no se puede separar lo que pasa dentro de casa de lo que pasa fuera.'
+    } elseif ($Calm.Late) {
+        New-JuicerFinding $area 'Info' 'Tu router contesta tarde o a ratos a esta prueba, pero lo que pasa por él va bien' 'No es un fallo: muchos dejan estas respuestas para el final.'
+    }
+}
+
+# What to do when it fails between the PC and the router. Setup: what the person said this PC is connected to,
+# '' when it was never asked. Band: the wifi's, '' when it is not known. Quiet: this PC was seen not using the line.
+function Get-JuicerHomeFix {
+    param($Wireless, [string]$Setup = '', [string]$Band = '', [bool]$Quiet)
+    $others = if ($Quiet) { ' Este PC no estaba descargando nada; mira los demás aparatos de casa.' } else { ' Mira que nadie esté descargando o viendo vídeo en casa.' }
+    $more = ' En «Mi red» tienes qué hacer, por orden.'
+    if ($Setup -eq 'Movil') { return 'Internet te llega por un móvil, y su red varía por sí sola: ponlo junto a una ventana y, si vas por su wifi, únelo por USB.' + $more }
+    if ($Setup -eq 'Repetidor') {
+        if ($Wireless) { return 'Vas por un repetidor: prueba a conectarte al wifi del router, aunque veas menos rayas, y repite la prueba.' + $more }
+        return 'Tu cable sólo llega al repetidor: de ahí al router se va por wifi, y ahí suele estar el fallo, no en el cable.' + $more
+    }
+    if ($Setup -eq 'Mesh') { return 'Vas por un aparato mesh: el tramo entre él y el router suele ir por wifi, y ahí suele estar el fallo.' + $more }
+    if ($Setup -eq 'Plc') { return 'Vas por un PLC, que depende de la instalación eléctrica: enchúfalo a la pared, sin regleta.' + $more }
+    if ($null -eq $Wireless) { return 'Si vas por wifi, prueba con un cable; si ya vas por cable, prueba otro cable y otro puerto del router.' + $others }
+    if ($Wireless) {
+        $closer = if (-not $Band) { ', acércate al router y usa la red de 5 GHz en vez de la de 2,4' } else { ', acércate al router' }
+        return "Estás por wifi: prueba con un cable. Si no puedes$closer.$others"
+    }
+    if ($Setup -eq 'Router') { return "Estás por cable: prueba otro cable y otro puerto del router.$others" }
+    "Estás por cable. Si ese cable llega a un repetidor, a un PLC o a un aparato mesh, lo normal es que falle el tramo entre ese aparato y el router, no tu cable: dilo en «Mi red» y te dice qué hacer. Si va directo al router, prueba otro cable y otro puerto.$others"
+}
+
+# «85 Mb/s de bajada, 3,2 Mb/s de subida»
+function Format-JuicerLineUse {
+    param([hashtable]$Use)
+    "$(Format-JuicerMbps $Use.DownMbps) de bajada, $(Format-JuicerMbps $Use.UpMbps) de subida"
 }
 
 # Router and Internet are Get-JuicerPingStats, or null when that part was not measured. Route is the way
 # out (the backend's DnsRoute). Wireless: whether that adapter is a wifi, or null when it is not known.
-# One lost answer in thirty can be chance, so it takes two; the router should answer in one or two ms
-# by cable and in a few by wifi.
+# Pairs, Get-JuicerPingPairs. Setup and Band, as in Get-JuicerHomeFix. Use, how much this PC was using the line
+# meanwhile (Get-JuicerLineUse), and Windows, whether it was Windows that was downloading.
 function Get-JuicerConnectionFindings {
-    param($Router, $Internet, $Route, $Wireless)
+    param($Router, $Internet, $Route, $Wireless, $Pairs, [string]$Setup = '', [string]$Band = '', $Use, $Windows)
     $area = 'Conexión'
     $out = @()
-    $vpn = $Route -and $Route.Virtual
-    $far = $Internet -and $Internet.Received -gt 0
+    $vpn = [bool]($Route -and $Route.Virtual)
+    $calm = Get-JuicerCalmVerdict $Router $Internet $Pairs
     $near = $Router -and $Router.Received -gt 0
     if ($vpn) {
         $out += New-JuicerFinding $area 'Info' "Tu conexión sale por «$($Route.Name)», una VPN o un adaptador virtual" 'Lo que se ha medido incluye ese rodeo. Para saber cómo va tu línea, desconecta la VPN y repite la prueba.'
     }
     if ($near) { $out += New-JuicerFinding $area 'Info' "Hasta tu router: $(Format-JuicerPingStats $Router)" }
-    if ($far) { $out += New-JuicerFinding $area 'Info' "Hasta internet ($script:ConnectionTarget): $(Format-JuicerPingStats $Internet)" 'No es el servidor de tu juego, que puede estar más lejos: el tiempo que te marque el juego será otro.' }
-    if (-not $near -and -not $vpn -and $far) {
-        $blind = 'Sólo quiere decir que no se puede separar lo que pasa dentro de casa de lo que pasa fuera.'
-        if ($Router) { $out += New-JuicerFinding $area 'Info' 'Tu router no responde a esta prueba' "Muchos la ignoran a propósito: no es un fallo ni una pérdida. $blind" }
-        else { $out += New-JuicerFinding $area 'Info' 'No se ha podido medir hasta tu router' "Windows no ha dado su dirección. $blind" }
-    }
-    if (-not $far) {
-        if ($near) {
-            $out += New-JuicerFinding $area 'Medio' "Internet ($script:ConnectionTarget) no ha respondido, y tu router sí" 'Si tampoco se abren las páginas web, el corte está de tu router hacia fuera: reinícialo y, si sigue, llama a tu operador. Si las páginas se abren, algo bloquea esta prueba (el operador, la VPN o un cortafuegos) y no hay nada que arreglar.'
-        } else {
-            $out += New-JuicerFinding $area 'Medio' 'No ha respondido nadie a la prueba' 'O no hay conexión, o algo la bloquea (un cortafuegos o una VPN). Si las páginas web se abren, es lo segundo: no se ha podido medir nada.'
-        }
+    if ($calm.Id -eq 'SinInternet') {
+        $out += New-JuicerFinding $area 'Medio' "Internet ($script:ConnectionTarget) no ha respondido, y tu router sí" 'Si tampoco se abren las páginas web, el corte está de tu router hacia fuera: reinícialo y, si sigue, llama a tu operador. Si las páginas se abren, algo bloquea esta prueba (el operador, la VPN o un cortafuegos) y no hay nada que arreglar.'
         return $out
     }
-    $homeBad = $near -and ($Router.Lost -ge 2 -or $Router.Jitter -ge 5 -or $Router.Median -ge 15)
-    $farBad = $Internet.Lost -ge 2 -or $Internet.Jitter -ge 10
-    if ($homeBad) {
-        $how = if ($null -eq $Wireless) { 'Si vas por wifi, prueba con un cable; si ya vas por cable, prueba otro cable y otro puerto del router.' } elseif ($Wireless) { 'Estás por wifi: prueba con un cable. Si no puedes, acércate al router y usa la red de 5 o 6 GHz en vez de la de 2,4.' } else { 'Estás por cable: prueba otro cable y otro puerto del router, y mira que nadie esté descargando o viendo vídeo en casa.' }
-        $out += New-JuicerFinding $area 'Medio' 'El problema empieza dentro de casa, entre el PC y el router' $how
-    } elseif ($farBad) {
-        $where = if ($near) { 'Hasta tu router va bien: está de ahí hacia fuera.' } else { 'No se sabe si es dentro o fuera de casa.' }
-        $out += New-JuicerFinding $area 'Medio' 'La conexión a internet es irregular' "$where Repite la prueba sin descargas, vídeos ni copias en la nube en ningún aparato de casa. Si sigue igual a distintas horas, es cosa de la línea o del operador: enséñale estas cifras."
+    if ($calm.Id -eq 'Nadie') {
+        $out += New-JuicerFinding $area 'Medio' 'No ha respondido nadie a la prueba' 'O no hay conexión, o algo la bloquea (un cortafuegos o una VPN). Si las páginas web se abren, es lo segundo: no se ha podido medir nada.'
+        return $out
+    }
+    $out += New-JuicerFinding $area 'Info' "Hasta internet ($script:ConnectionTarget): $(Format-JuicerPingStats $Internet)" 'No es el servidor de tu juego, que puede estar más lejos: el tiempo que te marque el juego será otro.'
+    $out += @(Get-JuicerRouterNotes $Router $Internet $calm $vpn)
+
+    $busy = [bool]($Use -and $Use.Busy)
+    $quiet = [bool]($Use -and -not $Use.Busy)
+    if ($busy -and $calm.Id -ne 'Bien') {
+        # Nobody else can be blamed while this PC itself was filling the line.
+        $out += New-JuicerFinding $area 'Medio' "Este PC estaba usando internet durante la prueba ($(Format-JuicerLineUse $Use))" "Eso solo ya puede dar retraso. Para la descarga, el vídeo o la copia en la nube y repite la prueba: si entonces va bien, ya sabes qué era. $(Get-JuicerLineUseHint $Windows)"
+    } elseif ($calm.Id -eq 'Casa') {
+        $out += New-JuicerFinding $area 'Medio' 'El problema empieza dentro de casa, entre el PC y el router' (Get-JuicerHomeFix $Wireless $Setup $Band $quiet) -Go $script:HomeNetTab
+    } elseif ($calm.Id -eq 'Lento') {
+        $out += New-JuicerFinding $area 'Bajo' "Tu router tarda $(Format-JuicerMs $Router.Median) ms en contestar" 'Por cable directo suele ser menos de 2 y por wifi, unos pocos. Puede ser el wifi, un repetidor o un PLC de por medio.' -Go $script:HomeNetTab
+    } elseif ($calm.Id -ne 'Bien') {
+        $where = if ($calm.Id -eq 'NoSeSabe') { 'No se sabe si es dentro o fuera de casa.' } elseif ($Pairs) { 'En esos momentos tu router iba bien: está de ahí hacia fuera.' } else { 'Hasta tu router va bien: está de ahí hacia fuera.' }
+        $again = if ($quiet) { 'Este PC no estaba descargando nada; mira los demás aparatos de casa y repite la prueba con todos parados.' } else { 'Repite la prueba sin descargas, vídeos ni copias en la nube en ningún aparato de casa.' }
+        $out += New-JuicerFinding $area 'Medio' 'La conexión a internet es irregular' "$where $again Si sigue igual a distintas horas, es cosa de la línea o del operador: enséñale estas cifras."
     } else {
         $out += New-JuicerFinding $area 'Ok' 'Tu conexión va estable' 'Si aun así notas retraso en un juego, mira la región del servidor que tienes elegida, o si el fallo es del propio servidor.'
+        if ($busy) { $out += New-JuicerFinding $area 'Info' "Y eso que este PC estaba usando internet ($(Format-JuicerLineUse $Use))" }
     }
     $out
 }
 
-# Runs the test: @{ Route; Router; Internet; Findings }. OnStatus is told what it is doing. Each part stops at
-# nine seconds (Invoke-WinPingSeries), so the whole takes some twenty at most.
+# The router's address, to ask it: '' through a VPN, where the way out is the tunnel and not the router, and on a
+# line with only IPv6, whose router has no address this can ask.
+function Get-JuicerRouterAddress {
+    param([AllowNull()][hashtable]$Route)
+    if (-not $Route -or $Route.Virtual) { return '' }
+    $ip = [string]$Route.Gateway
+    if ($ip -match '^\d+(?:\.\d+){3}$' -and $ip -ne '0.0.0.0') { return $ip }
+    ''
+}
+
+# The router and internet at the same instants, five times a second, and how much this PC used the line meanwhile:
+# @{ Router; Internet; Pairs; Use; Before; After }. Router is null when there is no address to ask.
+function Measure-JuicerCalm {
+    param([string]$RouterIp, [string]$Guid, [int]$Count = 40)
+    $b = Get-JuicerBackend
+    $before = & $b.NetBytes $Guid
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $pings = & $b.PingPair @(@($RouterIp, $script:ConnectionTarget) | Where-Object { $_ }) $Count 200 ($Count * 200 + 1000)
+    # Never less than the pings take: a fake that answers at once would make any traffic look huge.
+    $seconds = [Math]::Max($Count * 0.2, $clock.Elapsed.TotalSeconds)
+    $after = & $b.NetBytes $Guid
+    $r = @{ Router = $null; Internet = $null; Pairs = $null; Use = (Get-JuicerLineUse $before $after $seconds); Before = $before; After = $after }
+    $far = $pings[$script:ConnectionTarget]
+    $r.Internet = Get-JuicerPingStats $far
+    if ($RouterIp) {
+        $near = $pings[$RouterIp]
+        $r.Router = Get-JuicerPingStats $near
+        $r.Pairs = Get-JuicerPingPairs $near $far
+    }
+    $r
+}
+
+# Runs the test: @{ Route; Router; Internet; Pairs; Use; Findings }. OnStatus is told what it is doing. The pings stop at
+# nine seconds; by wifi, looking at its driver takes a few more.
 function Invoke-JuicerConnectionTest {
-    param([scriptblock]$OnStatus, [int]$Count = 30)
+    param([scriptblock]$OnStatus, [int]$Count = 40)
     $b = Get-JuicerBackend
     $route = $null
     try { $route = & $b.DnsRoute } catch { Write-JuicerLog "Prueba de conexión: sin la ruta de salida: $_" }
-    $wireless = $null
-    try {
-        $cards = & $b.NetAdapters
-        $card = @($cards | Where-Object { $_ -and $route -and $_.Name -eq $route.Name })
-        if ($card.Count -gt 0) { $wireless = [bool]$card[0].Wireless }
-    } catch { Write-Verbose "Sin adaptadores: $_" }
-    # Through a VPN the way out is the tunnel, not the router; and the router of an IPv6-only line has no
-    # address this can ask.
-    $router = $null
-    if ($route -and -not $route.Virtual -and [string]$route.Gateway -match '^\d+(?:\.\d+){3}$' -and $route.Gateway -ne '0.0.0.0') {
-        if ($OnStatus) { & $OnStatus "Midiendo hasta tu router ($($route.Gateway))…" }
-        $times = & $b.PingSeries $route.Gateway $Count
-        $router = Get-JuicerPingStats $times
+    $links = $null
+    try { $links = & $b.NetLinks } catch { Write-Verbose "Sin adaptadores: $_" }
+    $link = Get-JuicerRouteLink $route $links
+    $wireless = if ($link) { [bool]$link.Wireless } else { $null }
+    if (-not $link) {
+        try {
+            $cards = & $b.NetAdapters
+            $card = @($cards | Where-Object { $_ -and $route -and $_.Name -eq $route.Name })
+            if ($card.Count -gt 0) { $wireless = [bool]$card[0].Wireless }
+        } catch { Write-Verbose "Sin adaptadores: $_" }
     }
-    if ($OnStatus) { & $OnStatus "Midiendo hasta internet ($script:ConnectionTarget)…" }
-    $times = & $b.PingSeries $script:ConnectionTarget $Count
-    $internet = Get-JuicerPingStats $times
-    @{ Route = $route; Router = $router; Internet = $internet; Findings = @(Get-JuicerConnectionFindings $router $internet $route $wireless) }
+    $router = Get-JuicerRouterAddress $route
+    if ($OnStatus) { & $OnStatus $(if ($router) { "Midiendo a la vez hasta tu router ($router) y hasta internet ($script:ConnectionTarget)…" } else { "Midiendo hasta internet ($script:ConnectionTarget)…" }) }
+    $m = Measure-JuicerCalm $router ([string]$(if ($route) { $route.Guid })) $Count
+    $wlan = $null
+    if ($wireless) {
+        if ($OnStatus) { & $OnStatus 'Mirando tu wifi…' }
+        $wlan = & $b.WlanInfo ([string]$route.Guid)
+    }
+    $windows = $null
+    if ($m.Use -and $m.Use.Busy -and (Get-JuicerCalmVerdict $m.Router $m.Internet $m.Pairs).Id -ne 'Bien') { $windows = & $b.Downloading }
+    $say = @{
+        Router = $m.Router; Internet = $m.Internet; Route = $route; Wireless = $wireless; Pairs = $m.Pairs; Use = $m.Use; Windows = $windows
+        Setup = Get-JuicerSavedSetup $route $links; Band = $(if ($wlan) { [string]$wlan.Band } else { '' })
+    }
+    $f = @(Get-JuicerConnectionFindings @say)
+    if ($wireless) { $f += @(Get-JuicerWifiFindings $wlan -Usb ([bool]($link -and $link.Usb)) -Drivers (Get-JuicerPnpDrivers)) }
+    elseif ($link) { $f += @(Get-JuicerCableErrorFindings $m.Before $m.After) }
+    $f += @(Get-JuicerNetworkSuiteFindings (Get-JuicerInstalledPrograms))
+    @{ Route = $route; Router = $m.Router; Internet = $m.Internet; Pairs = $m.Pairs; Use = $m.Use; Findings = @($f | Where-Object { $_ }) }
 }
 
 function Get-JuicerSoftwareAudit {

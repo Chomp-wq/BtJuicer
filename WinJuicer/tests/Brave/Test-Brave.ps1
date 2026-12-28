@@ -8,7 +8,11 @@
 # fault is told apart: no internet or an installer that does not come down is
 # tried again and then ends with code 3; what the protection does wrong, with
 # 1. Only the network is tried again: a site that opened once when it had to
-# be blocked is a failure, whatever the next try says.
+# be blocked is a failure, whatever the next try says. And what only the
+# runner's DNS can answer for (a name that gets no answer) is a warning.
+#
+# In this order, since it only goes up: balanced, a site blocked for good, and,
+# last of all, strict.
 
 param(
     [switch]$IKnowThisIsPermanent,
@@ -72,6 +76,28 @@ try {
                 $r = try { @(Resolve-DnsName @p | ForEach-Object { if ($_.Type -eq 'A') { [string]$_.IPAddress } elseif ($_.Type -eq 'CNAME') { "CNAME $($_.NameHost)" } }) -join ', ' } catch { "ERROR $($_.Exception.Message)" }
                 Write-Host ('  {0,-8} {1,-28} vía {2,-16} {3}' -f $When, $n, $(if ($srv) { $srv } else { 'Windows' }), $r)
             }
+        }
+    }
+    # The addresses of a name, asked again: one lost question must not be the end of it. Empty without an answer.
+    function Get-Address([string]$Name, [string[]]$Servers = @(''), [int]$Tries = 3) {
+        for ($try = 1; $try -le $Tries; $try++) {
+            foreach ($srv in $Servers) {
+                $p = @{ Name = $Name; Type = 'A'; DnsOnly = $true; QuickTimeout = $true; ErrorAction = 'Stop' }
+                if ($srv) { $p.Server = $srv }
+                try {
+                    $ips = @(Resolve-DnsName @p | Where-Object { $_.Type -eq 'A' } | ForEach-Object { [string]$_.IPAddress } | Sort-Object -Unique)
+                    if ($ips.Count -gt 0) { return $ips }
+                } catch {
+                    Write-Host "  ($Name vía $(if ($srv) { $srv } else { 'Windows' }), intento ${try}: $($_.Exception.Message))"
+                }
+            }
+        }
+    }
+    # Each rule, listed by Brave and taken: «Status OK».
+    function Get-RuleFault([string]$Policy, [string[]]$Names) {
+        foreach ($p in $Names) {
+            if ($Policy -notmatch "\b$p\b") { "Brave no muestra la regla $p."; continue }
+            if ($Policy -notmatch "\b$p\b.{0,200}?Status OK") { "Brave no acepta la regla $p." }
         }
     }
     Write-Host '--- DNS de Brave Search antes ---'
@@ -154,24 +180,28 @@ try {
     # Searching from Brave must work: Brave Search, through its forced SafeSearch.
     Write-Host '--- DNS de Brave Search después ---'
     Show-BraveDns 'despues'
-    $safe = @(Resolve-DnsName forcesafe.search.brave.com -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object { $_.Type -eq 'A' } | ForEach-Object { [string]$_.IPAddress } | Sort-Object)
+    $safe = @(Get-Address 'forcesafe.search.brave.com' @('', '185.228.168.10', '185.228.168.168'))
     $now = @(Resolve-DnsName search.brave.com -Type A -ErrorAction SilentlyContinue | Where-Object { $_.Type -eq 'A' } | ForEach-Object { [string]$_.IPAddress } | Sort-Object)
+    # The addresses this version carries for when nobody answers.
+    $shield = Get-Content -LiteralPath (Join-Path $root 'src\Shield.ps1') -Raw -Encoding UTF8
+    $seed = @([regex]::Matches([regex]::Match($shield, 'ShieldBraveSafeSeed = @\(([^)]*)\)').Groups[1].Value, '[\d.]{7,}') | ForEach-Object { $_.Value } | Sort-Object)
+    $lines = @(Get-Content -LiteralPath $hosts | Where-Object { $_ -match '^\s*(\S+)\s+search\.brave\.com\s*$' } | ForEach-Object { ($_.Trim() -split '\s+')[0] } | Sort-Object)
     Write-Host "  forcesafe.search.brave.com: $($safe -join ', ')"
-    Write-Host "  search.brave.com ahora:      $($now -join ', ')"
+    Write-Host "  las que trae la versión:    $($seed -join ', ')"
+    Write-Host "  search.brave.com ahora:     $($now -join ', ')"
     Get-Content -LiteralPath $hosts | Select-String 'search\.brave\.com' | ForEach-Object { Write-Host "  hosts: $_" }
-    if ($safe.Count -eq 0) { $fail += 'forcesafe.search.brave.com no resuelve a través del filtro.' }
-    elseif (($now -join ',') -ne ($safe -join ',')) { $fail += 'search.brave.com no apunta a la búsqueda segura de Brave.' }
+    if ($seed.Count -eq 0) { $fail += 'No se han encontrado en src\Shield.ps1 las direcciones de la búsqueda segura de Brave.' }
+    if ($safe.Count -eq 0) { Write-Host '::warning::forcesafe.search.brave.com no ha tenido respuesta en ningún intento: no se puede comparar con lo que hay en el archivo hosts.' }
+    elseif (($seed -join ',') -ne ($safe -join ',')) { Write-Host "::warning::La búsqueda segura de Brave está ahora en $($safe -join ', '), y la versión trae $($seed -join ', '): hay que cambiarla en src/Shield.ps1." }
+    if ($lines.Count -eq 0 -or $lines -contains '0.0.0.0') { $fail += 'El archivo hosts bloquea Brave Search en vez de llevarlo a su búsqueda segura.' }
+    elseif (($lines -join ',') -ne ($seed -join ',') -and $safe.Count -gt 0 -and ($lines -join ',') -ne ($safe -join ',')) { $fail += "El archivo hosts no lleva search.brave.com a la búsqueda segura de Brave ($($lines -join ', '))." }
     if (-not ($after.braveSearch.loaded -and $after.braveSearch.url -match 'search\.brave\.com')) { $fail += "Brave Search no carga después: buscar desde Brave no funcionaría ($($after.braveSearch.error))." }
     $ba = $after.braveAdult
     if ($ba.loaded -and -not $ba.captcha -and @($ba.adult).Count -gt 0) { $fail += "Brave Search enseña webs para adultos: $(@($ba.adult) -join ', ')." }
     if ($ba.loaded -and $ba.captcha) { Write-Host '  (Brave Search respondió con un captcha: no se pueden ver los resultados desde aquí.)' }
     Write-Host '--- brave://policy ---'
     Write-Host $after.policy
-    # Each rule the protection sets, listed by Brave and taken: «Status OK».
-    foreach ($p in 'DnsOverHttpsMode', 'TorDisabled', 'BackgroundModeEnabled', 'ForceGoogleSafeSearch', 'ForceYouTubeRestrict') {
-        if ($after.policy -notmatch "\b$p\b") { $fail += "Brave no muestra la regla $p."; continue }
-        if ($after.policy -notmatch "\b$p\b.{0,200}?Status OK") { $fail += "Brave no acepta la regla $p." }
-    }
+    $fail += @(Get-RuleFault $after.policy @('DnsOverHttpsMode', 'TorDisabled', 'BackgroundModeEnabled', 'ForceGoogleSafeSearch', 'ForceYouTubeRestrict'))
     if ($after.policy -match 'Status (Error|Warning)') { $fail += 'Brave rechaza o avisa de alguna regla (ver brave://policy arriba).' }
 
     Write-Host 'Comprobación de Win Juicer:'
@@ -180,8 +210,74 @@ try {
     if ($LASTEXITCODE -ne 0) { $fail += 'La comprobación de Win Juicer encontró problemas.' }
     if ($check -notmatch 'está bloqueada en este PC') { $fail += 'La comprobación de Win Juicer no confirmó el bloqueo con su prueba real.' }
 
+    # Which engines' safe search the filters force by DNS: printed, never a failure. What Win Juicer
+    # says about Firefox, where no rule of ours forces it, rests on this.
+    Write-Host '--- La búsqueda segura por DNS de cada filtro (sólo para mirar) ---'
+    foreach ($n in 'www.google.com', 'forcesafesearch.google.com', 'www.bing.com', 'strict.bing.com', 'duckduckgo.com', 'safe.duckduckgo.com', 'www.ecosia.org') {
+        foreach ($srv in '185.228.168.10', '185.228.168.168', '1.1.1.3') {
+            $ips = @(Get-Address $n @($srv))
+            Write-Host ('  {0,-28} vía {1,-16} {2}' -f $n, $srv, $(if ($ips.Count -gt 0) { $ips -join ', ' } else { 'sin respuesta' }))
+            if ($ips.Count -eq 0) { Write-Host "::warning::$n no ha tenido respuesta de ${srv}: no se puede ver su búsqueda segura." }
+        }
+    }
+
+    if ($Desde -eq 'Cero') {
+        # A site closed whole: an address of it that is not in the hosts file.
+        Write-Host 'Bloqueando example.org para siempre:'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'WinJuicer.ps1') -BloquearWeb example.org -Si | Out-Host
+        if ($LASTEXITCODE -ne 0) { $fail += "WinJuicer.ps1 -BloquearWeb devolvió $LASTEXITCODE." }
+        $json = & node check.mjs $brave sitio 'https://otra-direccion.example.org/'
+        if ($LASTEXITCODE -ne 0) { throw 'La prueba de Brave falló (sitio).' }
+        $site = $json | ConvertFrom-Json
+        Write-Host "  otra-direccion.example.org: $($site.subdominio.error) $($site.subdominio.url)"
+        if ($site.subdominio.loaded -or "$($site.subdominio.error) $($site.subdominio.text)" -notmatch 'ERR_BLOCKED_BY_ADMINISTRATOR') { $fail += "Brave no bloquea el sitio entero: otra-direccion.example.org da «$($site.subdominio.error)»." }
+        if (-not $site.control.loaded) { Write-Host "::warning::example.com no ha cargado con example.org bloqueada ($($site.control.error))." }
+        $fail += @(Get-RuleFault $site.policy @('URLBlocklist'))
+
+        # Strict, the recommended one, and the last thing: from here on only the filter answers.
+        if (@(Get-Address 'example.com' @('185.228.168.168', '185.228.169.168')).Count -eq 0) {
+            Write-Host '::warning::El filtro familiar no contesta desde este runner: la estricta se queda sin probar.'
+        } else {
+            Write-Host 'Pasando a la estricta:'
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'WinJuicer.ps1') -ProteccionAdultos Subir -Si | Out-Host
+            if ($LASTEXITCODE -ne 0) { $fail += "WinJuicer.ps1 -ProteccionAdultos Subir devolvió $LASTEXITCODE." }
+            for ($i = 1; ; $i++) {
+                $json = & node check.mjs $brave estricta
+                if ($LASTEXITCODE -ne 0) { throw 'La prueba de Brave falló (estricta).' }
+                $strict = $json | ConvertFrom-Json
+                foreach ($k in 'control', 'xvideos', 'pornhub') {
+                    $x = $strict.$k
+                    Write-Host ('  {0,-8} {1,-12} {2}' -f 'estricta', $k, $(if ($x.loaded) { "cargó: «$($x.title)» $($x.url)" } else { "no cargó: $($x.error) $($x.url)" }))
+                    if ($baseline -contains $k -and (Test-Adult $x)) { $fail += "$k carga en Brave con la estricta." }
+                }
+                if ($strict.control.loaded -or $i -ge 3) { break }
+                Start-Sleep -Seconds 20
+            }
+            if (-not $strict.control.loaded) { Write-Host "::warning::example.com no carga con la estricta ($($strict.control.error)): puede ser el DNS del runner. Míralo antes de publicar." }
+            Write-Host '--- brave://policy en la estricta ---'
+            Write-Host $strict.policy
+            $fail += @(Get-RuleFault $strict.policy @('IncognitoModeAvailability', 'BrowserGuestModeEnabled', 'ProxySettings', 'URLBlocklist'))
+            # Brave calls this one deprecated, so its status may be a warning; what counts is ProxySettings.
+            if ($strict.policy -notmatch '\bProxyMode\s+direct\b') { $fail += 'Brave no muestra la regla ProxyMode.' }
+            $public = @(Get-Address 'example.com' @('8.8.8.8') 1)
+            Write-Host "  example.com vía 8.8.8.8: $(if ($public.Count -gt 0) { $public -join ', ' } else { 'sin respuesta, como debe' })"
+            if ($public.Count -gt 0) { $fail += 'Con la estricta, el DNS de Google (8.8.8.8) contesta: el cortafuegos no lo cierra.' }
+            # A rule taken out comes back.
+            $rule = 'WinJuicer-Proteccion-DoT'
+            Remove-NetFirewallRule -Name $rule
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'WinJuicer.ps1') -ProteccionAdultos Mantener | Out-Host
+            $back = $null
+            for ($i = 0; $i -lt 30 -and -not $back; $i++) {
+                $back = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule -ErrorAction SilentlyContinue
+                if (-not $back) { Start-Sleep -Seconds 2 }
+            }
+            if ($back) { Write-Host "  la regla $rule, borrada, ha vuelto" } else { $fail += "La regla $rule del cortafuegos, borrada, no vuelve." }
+        }
+    }
+
     if ($fail.Count -gt 0) { $fail | ForEach-Object { Write-Host "FALLO: $_" }; exit 1 }
     Write-Host "Bien: $($baseline -join ' y ') cargaban antes y ya no; Brave Search funciona, con su búsqueda segura; Brave aplica las reglas."
+    if ($Desde -eq 'Cero') { Write-Host 'Un sitio bloqueado se cierra entero en Brave.' }
     if ($Desde -eq 'Publicada') { Write-Host "Y al actualizar desde la versión publicada, con Brave abierto: Brave Search cargó $($up.segundos) s después de abrir esta versión, sin cerrar Brave." }
 } finally {
     Pop-Location

@@ -1,7 +1,7 @@
 ﻿# Screenshots of the window, for reviewing how it looks without a screen:
 # builds it with the runner's real hardware and diagnosis, a sample gallery
 # and a game's page, and renders each tab to a PNG in Out, in the order the
-# window has them, and its dialogs at the end. CI uploads them (24 at most).
+# window has them, and its dialogs at the end. CI uploads them (30 at most).
 param([string]$Out = 'capturas')
 
 $ErrorActionPreference = 'Stop'
@@ -241,43 +241,107 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $c.GamePage.Visibility = 'Visible'
             Show-JuicerGuiGamePage $page
             & $shot '09-juego-pagina'
-            # The same page further down, where how it has gone is.
+            # The same page further down, where it is measured: how to start, what two made-up measurements with and
+            # without the pacer say, in the program's own words, and a rate that is still to be verified.
+            $side = {
+                param([int]$Cap, [double]$Fps, [int]$Slow, [double]$Click)
+                @{
+                    Application = 'cs2.exe'; Cap = $Cap; AvgFps = $Fps; MedianMs = 1000 / $Fps; Seconds = 60.0; SlowFrames = @(($Slow + 9), $Slow, 0, 0, 0, 0, 0); ClickLatency = $Click
+                    Signature = 'ejemplo'; Power = 'AC'; Throttled = $false; Interrupted = $false; Generated = 0; GpuDriver = '32.0.15.7216'; Date = (Get-Date).AddHours(-2).ToString('s')
+                }
+            }
+            $page.Proof = Get-JuicerPacerProof @((& $side 0 214 26 27.4), (& $side 171 170.2 4 21.6)) 'cs2.exe'
+            $page.Last.ClickLatency = 21.6
+            $page.Last.Clicks = 34
+            $page.Verify = @{ Exe = 'cs2.exe'; Old = 175; New = 171 }
+            $page.Raw = @{ Path = 'C:\ProgramData\WinJuicer\ultima-medida.csv'; Application = 'cs2.exe' }
+            Show-JuicerGuiGamePage $page
+            $c.GameMeasurePanel.BringIntoView()
+            & $shot '10-juego-medir'
+            # And further down still, where how it has gone is.
             $c.GameTrendText.BringIntoView()
-            & $shot '10-juego-evolucion'
+            & $shot '11-juego-evolucion'
             Close-JuicerGuiGame
+            # «Mi red» in a made-up house: a cable that goes to a repeater. First as it opens, with its question; then with a
+            # measurement where the line chokes in that repeater, with the words of the program. Nothing is measured, and with
+            # Ready off, coming to the tab does not read how the runner is connected.
+            $script:Gui.Ready = $false
+            $c.Tabs.SelectedItem = $c.TabRed
+            $wire = @{ Guid = '{0}'; Name = 'Ethernet'; Wireless = $false; LinkSpeed = 1e9 }
+            $route = @{ Guid = '{0}'; Gateway = '192.168.1.1'; Name = 'Ethernet' }
+            $state = @{
+                Link = $wire; Links = @(); Route = $route; Wlan = $null; Vpn = $false; Metered = $false; Setup = ''; Asked = $false; Key = 'ejemplo'; CanSave = $true; Name = ''
+                Line = 'Por cable, a 1 Gb/s'; Note = ''; SetupLine = ''; Question = (Get-JuicerHomeNetQuestion $wire $route '' $null); Hint = $null; History = @(); Good = $false; Findings = @(); Offers = @(); Watch = $null; Watches = $null
+            }
+            $script:Gui.Net.State = $state
+            Show-JuicerGuiNet
+            & $shot '12-mi-red-pregunta'
+            $state.Setup = 'Repetidor'
+            $state.Asked = $true
+            $state.Question = Get-JuicerHomeNetQuestion $wire $route 'Repetidor' $null
+            $pings = { param([double]$Ms, [double]$Jitter) @{ Sent = 40; Received = 40; Lost = 0; LossPct = 0; Median = $Ms; Jitter = $Jitter; Max = [int]($Ms + 6 * $Jitter) } }
+            $busy = {
+                param([string]$Kind, [double]$Near, [double]$Far, [double]$Mbps)
+                @{ Kind = $Kind; Own = $false; Router = (& $pings $Near 12); Internet = (& $pings $Far 14); Median = $Far; Added = $Far - 16; AddedRouter = $Near - 3; Mbps = $Mbps; Word = (Get-JuicerAddedWord ($Far - 16)); Valid = $true; Source = ''; Error = ''; Cancelled = $false }
+            }
+            $rest = @{ Router = (& $pings 3 0.6); Internet = (& $pings 16 0.8); Pairs = @{ Both = 0; NearOnly = 0; FarOnly = 0 }; Use = $null }
+            $load = @{ Down = (& $busy 'Down' 130 145 92); Up = (& $busy 'Up' 66 80 41) }
+            $verdict = Get-JuicerNetVerdict -Rest $rest @load -Setup 'Repetidor' -Link $wire -Route $route
+            $script:Gui.Net.At = Get-Date
+            $script:Gui.Net.Run = @{
+                Rest = $rest; Down = $load.Down; Up = $load.Up; Verdict = $verdict; Findings = @(); Compare = $null; Saved = $true; SavedWhy = ''; Cancelled = $false
+                Advice = @(Get-JuicerNetAdvice -Verdict $verdict -Setup 'Repetidor' -Link $wire @load -Offers @() -Route $route); Lines = @(Get-JuicerNetLines $rest $load.Down $load.Up)
+                Figures = 'ejemplo'; LoadNote = ''; OfferOwn = $false; Hint = $null; Question = $null; RouterUrl = 'http://192.168.1.1/'; Setup = 'Repetidor'
+            }
+            Show-JuicerGuiNet
+            & $shot '13-mi-red-resultado'
+            & $shot '14-mi-red-pantalla-pequena' 960 620
+            $script:Gui.Ready = $true
             $c.Tabs.SelectedItem = $c.TabDeshacer
-            & $shot '11-deshacer'
+            & $shot '15-deshacer'
             Set-JuicerGuiAdvanced $true
             $c.Tabs.SelectedItem = $c.TabHome
-            # The content protection, as it looks once on (drawn only: the runner keeps its DNS).
-            Show-JuicerGuiShield @{ Active = $true; Since = (Get-Date).ToString('s'); Level = 1; LevelTitle = 'Equilibrada'; Provider = 'CleanBrowsing'; ProviderTitle = 'CleanBrowsing, filtro de adultos'; Phone = 'adult-filter-dns.cleanbrowsing.org'; Firewall = ''; Blocked = @{ Presets = @('Reddit'); Sites = @('ejemplo.com'); Count = 27 } }
-            & $shot '12-empezar-avanzado'
+            # The content protection, as it looks once on (drawn only: the runner keeps its DNS), with a site typed before
+            # the browsers closed them whole, and an administrator at the screen.
+            $script:Gui.ShieldAccounts = @{ IsAdmin = $true; OtherAdmins = 0; Note = 'Tu cuenta es de administrador: con ella se puede desmontar todo.' }
+            Show-JuicerGuiShield @{ Active = $true; Since = (Get-Date).AddDays(-38).ToString('s'); Days = 38; Level = 1; LevelTitle = 'Equilibrada'; Provider = 'CleanBrowsing'; ProviderTitle = 'CleanBrowsing, filtro de adultos'; Phone = 'adult-filter-dns.cleanbrowsing.org'; Firewall = ''; Blocked = @{ Presets = @('Reddit'); Sites = @('ejemplo.com'); WithLevel = @(); Count = 27 }; Narrow = @('ejemplo.com') }
+            & $shot '16-empezar-avanzado'
             $c.Tabs.SelectedItem = $c.TabAjustes
             Show-JuicerGuiTweakDetail 'ui.carpetas' -Focus
-            & $shot '13-ajustes-detalles'
+            & $shot '17-ajustes-detalles'
             $c.SideTabs.SelectedItem = $c.TabSidePrefs
             # With a change that is not seen until the Explorer starts again.
             Update-JuicerGuiExplorer $script:Gui.ExplorerPending @(@{ Id = 'pref.extensiones'; Outcome = 'Aplicado'; Reboot = 'Explorador' })
             Show-JuicerGuiExplorer
-            & $shot '14-ajustes-preferencias'
+            & $shot '18-ajustes-preferencias'
             $script:Gui.ExplorerPending = @{}
             Show-JuicerGuiExplorer
             $c.SideTabs.SelectedItem = $c.TabSideProfiles
-            & $shot '15-ajustes-perfiles'
+            & $shot '19-ajustes-perfiles'
             $c.SideTabs.SelectedItem = $c.TabSideDetail
-            & $shot '16-ajustes-pantalla-pequena' 960 620
-            foreach ($t in @(@('TabInicio', '17-arranque'), @('TabDebloat', '18-debloat'), @('TabInstalar', '19-instalar'), @('TabMantenimiento', '20-mantenimiento'), @('TabAjusteFino', '21-ajuste-fino'), @('TabMitos', '22-no-hacemos'))) {
+            & $shot '20-ajustes-pantalla-pequena' 960 620
+            foreach ($t in @(@('TabInicio', '21-arranque'), @('TabDebloat', '22-debloat'), @('TabInstalar', '23-instalar'), @('TabMantenimiento', '24-mantenimiento'), @('TabAjusteFino', '25-ajuste-fino'), @('TabMitos', '26-no-hacemos'))) {
                 $c.Tabs.SelectedItem = $c[$t[0]]
                 & $shot $t[1]
             }
             # A question with more lines than fit, and the one before Win Juicer goes.
             $many = @(Get-JuicerCatalog | Where-Object { [int]$_.Level -in 1, 2 } | Select-Object -First 45)
             $preview = Format-JuicerPreviewLines $many -Max $many.Count
-            & $ask '23-aviso-lista-larga' "Se aplicarán $($many.Count) cambios:`n`n$($preview.Lines -join "`n")`n`n$($preview.Note)`n`n¿Seguir?" 'Question' 'Aplicar' 'Cancelar'
+            & $ask '27-aviso-lista-larga' "Se aplicarán $($many.Count) cambios:`n`n$($preview.Lines -join "`n")`n`n$($preview.Note)`n`n¿Seguir?" 'Question' 'Aplicar' 'Cancelar'
             # Assigned first: the journal is handed over whole, and @() around the call would count it as one.
             $entries = Read-JuicerJournalSafe
             $plan = @{ Shield = $true; Entries = @($entries); Tasks = @(@{ Id = 'Upkeep'; What = 'la tarea que optimiza los juegos nuevos al iniciar sesión' }); Copy = ''; Downloads = 'C:\Program Files\WinJuicer-descarga'; Data = 'C:\ProgramData\WinJuicer'; Own = '' }
-            & $ask '24-aviso-quitar' (Format-JuicerUninstallConfirm $plan) 'Warning' 'Quitar Win Juicer' 'Cancelar'
+            & $ask '28-aviso-quitar' (Format-JuicerUninstallConfirm $plan) 'Warning' 'Quitar Win Juicer' 'Cancelar'
+            # The two windows of the protection that are more than a question, as tall as in a screen of 1080 lines.
+            $panel = {
+                param([string]$Name, [hashtable]$Dialog)
+                $root = $Dialog.C.PanelRoot
+                $root.Measure((New-Object System.Windows.Size 604, 5000))
+                & $draw $Name $root $Dialog.Window.Background 604 ([Math]::Ceiling($root.DesiredSize.Height))
+                $Dialog.Window.Close()
+            }
+            & $panel '29-necesito-ayuda' (New-JuicerGuiShieldHelp $script:Gui.ShieldAccounts -MaxHeight 830)
+            & $panel '30-mas-sitios' (New-JuicerGuiShieldMore -MaxHeight 830)
             $script:Gui.Window.Close()
             'ok'
         } $Out

@@ -1695,7 +1695,7 @@ function Repair-JuicerTaskWindows {
     if (-not (Test-JuicerWindows)) { return }
     try {
         $build = Get-JuicerWindowsBuild
-        foreach ($name in @($script:AudioTask, $script:UpkeepTask, $script:TuneWatchTask)) {
+        foreach ($name in @($script:AudioTask, $script:WifiTask, $script:UpkeepTask, $script:TuneWatchTask)) {
             try {
                 $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
                 if ($null -eq $task) { continue }

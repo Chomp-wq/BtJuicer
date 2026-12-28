@@ -40,9 +40,14 @@ function New-FakeMachine {
                         foreach ($side in $fake.Ac, $fake.Dc) { foreach ($k in @($side.Keys)) { if ($k.StartsWith("$($a[1])|")) { $side.Remove($k) } } }
                     }
                 }
-                '/setacvalueindex' { $fake.Ac["$($a[1])|$($a[3])"] = $a[4] }
+                '/setacvalueindex' {
+                    $fake.Ac["$($a[1])|$($a[3])"] = $a[4]
+                    # The wifi's power saving, which is read back from powrprof.dll and not from powercfg.
+                    if ($a[3] -eq '12bbebe6-58d6-4636-95bb-3217ef867c1a') { $fake.State.WifiPower["$($a[1])|AC"] = [int]$a[4] }
+                }
                 '/setdcvalueindex' {
                     $fake.Dc["$($a[1])|$($a[3])"] = $a[4]
+                    if ($a[3] -eq '12bbebe6-58d6-4636-95bb-3217ef867c1a') { $fake.State.WifiPower["$($a[1])|DC"] = [int]$a[4] }
                     # «Hibernar después de»: what /qh answers follows what was written, for the active plan.
                     if ($a[3] -eq '9d7815a6-7ee4-497e-8888-515a05f02364' -and $a[1] -eq $fake.Active) {
                         $fake.Query['HIBERNATEIDLE'] = ('  Current AC Power Setting Index: 0x{0:x8}' -f 0) + "`n" + ('  Current DC Power Setting Index: 0x{0:x8}' -f [int]$a[4])
@@ -104,6 +109,10 @@ function Get-MachineSnapshot {
     foreach ($n in ($s.Defender | Sort-Object)) { [void]$lines.Add("D $n") }
     foreach ($n in ($s.Tasks.Keys | Sort-Object)) { [void]$lines.Add(('T {0}|{1}' -f $n, $s.Tasks[$n].Enabled)) }
     [void]$lines.Add(('A {0}|{1}' -f $s.AudioHelper.Installed, $s.AudioHelper.Running))
+    [void]$lines.Add(('W {0}|{1}' -f $s.WifiHelper.Installed, $s.WifiHelper.Running))
+    foreach ($n in ($s.WifiPower.Keys | Sort-Object)) { [void]$lines.Add(('W {0}={1}' -f $n, $s.WifiPower[$n])) }
+    foreach ($n in $s.Nics) { foreach ($p in ($n.Props.Keys | Sort-Object)) { [void]$lines.Add(('N {0}|{1}={2}' -f $n.Guid, $p, $n.Props[$p].Value)) } }
+    foreach ($n in $s.Links) { foreach ($p in 'V4', 'V6') { if ($n[$p]) { [void]$lines.Add(('N {0}|{1}={2}/{3}' -f $n.Guid, $p, $n[$p].Interface, $n[$p].Auto)) } } }
     [void]$lines.Add("C compression=$($s.Compression)")
     $f = $Machine.Fake
     [void]$lines.Add("F active=$($f.Active) plans=$((@($f.Plans) | Sort-Object) -join ',') hib=$($f.Hibernate)/$($f.HibernateType)")
@@ -128,4 +137,49 @@ function New-FakeAudioRaw {
 function New-FakeAudioInfo {
     param([hashtable]$Over = @{})
     ConvertTo-JuicerAudioInfo (New-FakeAudioRaw $Over)
+}
+
+# One adapter as NetLinks gives it: by cable at 1 Gb/s unless -Wireless. -Over replaces fields.
+function New-FakeLink {
+    param([switch]$Wireless, [hashtable]$Over = @{})
+    $l = if ($Wireless) {
+        @{
+            Guid = '{66666666-2222-3333-4444-555555555555}'; Name = 'Wi-Fi'; Description = 'Intel(R) Wi-Fi 6 AX201 160MHz'; IfIndex = 12; Wireless = $true; Usb = $false; Mobile = $false
+            LinkSpeed = 866000000; MaxLinkMbps = $null; FullDuplex = $null; SpeedForced = $null; V4 = @{ Gateway = '192.168.1.1'; Interface = 30; Auto = $true; Route = 0 }; V6 = $null
+        }
+    } else {
+        @{
+            Guid = '{11111111-2222-3333-4444-555555555555}'; Name = 'Ethernet'; Description = 'Realtek PCIe GbE Family Controller'; IfIndex = 7; Wireless = $false; Usb = $false; Mobile = $false
+            LinkSpeed = 1000000000; MaxLinkMbps = 1000; FullDuplex = $true; SpeedForced = 0; V4 = @{ Gateway = '192.168.1.1'; Interface = 25; Auto = $true; Route = 0 }; V6 = $null
+        }
+    }
+    foreach ($k in $Over.Keys) { $l[$k] = $Over[$k] }
+    $l
+}
+
+# The machine connected by these links, with the traffic leaving by the first one.
+function Set-FakeNetwork {
+    param([hashtable]$Machine, [object[]]$Links)
+    $s = $Machine.Backend.State
+    $s.Links.Clear()
+    foreach ($l in $Links) { [void]$s.Links.Add($l) }
+    $l = $Links[0]
+    $s.Route = @{ Guid = $l.Guid; Name = $l.Name; Description = $l.Description; Virtual = $false; Gateway = $(if ($l.V4) { $l.V4.Gateway } else { '' }); Servers = @('192.168.1.1') }
+}
+
+# PresentMon rows of a game whose limiter waits at the start of the frame (NVIDIA Reflex, the game's own). That wait
+# counts as processor time, so the processor fills each frame; and the times go around the cap's, one
+# Spread ms over and the next as much under, so the average is exactly Fps. Gpu, the card's ms on each.
+# With a game that is really held by the processor it is the same picture away from the cap.
+function New-FrontWaitRows {
+    param([double]$Fps = 171, [double]$Gpu = 3.0, [double]$Spread = 0.5, [int]$Count = 400, [string]$App = 'marvel-win64-shipping.exe', [int]$ProcessId = 100)
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    for ($i = 0; $i -lt $Count; $i++) {
+        $ms = 1000 / $Fps + $(if ($i % 2 -eq 0) { $Spread } else { -$Spread })
+        [pscustomobject][ordered]@{
+            Application = $App; ProcessID = [string]$ProcessId; SyncInterval = '0'; AllowsTearing = '1'; PresentMode = 'Hardware: Independent Flip'
+            FrameTime = $ms.ToString('F4', $inv); CPUBusy = ($ms - 0.25).ToString('F4', $inv); GPUBusy = $Gpu.ToString('F4', $inv)
+            GPULatency = ($ms + 1).ToString('F4', $inv); DisplayLatency = ($ms + $Gpu + 2).ToString('F4', $inv)
+        }
+    }
 }

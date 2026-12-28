@@ -84,7 +84,8 @@ function ConvertTo-JuicerSortDate {
 # rate, use and monitor, see Get-JuicerLimitSignature), so going back to the
 # other screen finds its own again. Fingerprint is what the PC was running
 # when it was made (graphics card, its driver, the game's build, Windows),
-# to say when it is worth doing again. Files from before this kept one entry
+# to say when it is worth doing again. Until it is verified it also keeps where it came
+# from (CalibrationPendingFields), and then Verified, the date. Files from before this kept one entry
 # per exe, flat: Read-JuicerPacer turns it into a signature of its own.
 # Games: exe -> @{ Priority = Fluidez | Latencia; Fps = a rate chosen by hand;
 # Minimal = prudent mode, the cap alone; Safe = why Win Juicer took its
@@ -372,15 +373,35 @@ function Move-JuicerPacerGame {
 # Which engines this PC has: nvidia, rtss, both or none.
 function Get-JuicerPacerEngines { @(& (Get-JuicerBackend).FpsEngines) }
 
+# NVIDIA's «G-SYNC» setting of one game: VRR_APP_OVERRIDE_ID in NvApiDriverSettings.h, and the values of
+# it that leave that game at a fixed refresh, VRR_APP_OVERRIDE_FORCE_OFF, _DISALLOW and _FIXED_REFRESH.
+# (0 is _ALLOW, the driver's own; 3, _ULMB.) Only read: Win Juicer never writes it.
+$script:NvGameVrrId = [uint32]0x10A879CF
+$script:NvGameVrrOff = @(1, 2, 4)
+
+# Whether G-SYNC is off for this game alone, and by whom: Usuario (the person's value), NVIDIA (the one
+# NVIDIA gives that game) or '' (it is not, or it cannot be known).
+function Get-JuicerGameVrrOff {
+    param([Parameter(Mandatory)][string]$Exe)
+    $v = $null
+    try { $v = & (Get-JuicerBackend).NvRead (ConvertTo-JuicerExeName $Exe) $script:NvGameVrrId } catch { Write-JuicerLog "Sin saber si G-SYNC está apagado para ${Exe}: $_" }
+    if (-not $v) { return '' }
+    if ($null -ne $v.Value) { return $(if ($script:NvGameVrrOff -contains [long]$v.Value) { 'Usuario' } else { '' }) }
+    if ($null -ne $v.Predefined -and $script:NvGameVrrOff -contains [long]$v.Predefined) { return 'NVIDIA' }
+    ''
+}
+
 # Who turns vertical sync on in a game with the frame pacer: Driver (Win Juicer forces it in the
-# game's NVIDIA profile, with either engine), Prudente (that game's prudent mode leaves it as it is)
-# or Panel (no NVIDIA driver to force it in: the person, in their card's panel or in the game).
+# game's NVIDIA profile, with either engine), Prudente (that game's prudent mode leaves it as it is),
+# Juego (G-SYNC is off for that game alone, so it is left as the game has it; only told with Use, how
+# the monitor is used) or Panel (no NVIDIA driver to force it in: the person, in their card's panel or in the game).
 function Get-JuicerVsyncSource {
-    param([string]$Exe = '')
+    param([string]$Exe = '', [string]$Use = '')
     $nvidia = $false
     try { $nvidia = (Get-JuicerPacerEngines) -contains 'nvidia' } catch { Write-JuicerLog "Sin saber qué motores hay: $_" }
     if (-not $nvidia) { return 'Panel' }
     if ($Exe -and (Test-JuicerPacerMinimal $Exe)) { return 'Prudente' }
+    if ($Exe -and $Use -in 'VRR', 'EstroboSync' -and (Get-JuicerGameVrrOff $Exe)) { return 'Juego' }
     'Driver'
 }
 
@@ -478,6 +499,7 @@ function Get-JuicerFpsCap {
             $sync = switch ($VSyncBy) {
                 'Panel' { 'Activa la sincronización vertical en el panel de tu gráfica o en el juego (aquí Win Juicer no puede ponerla): con el límite por debajo de los Hz, sólo tapa un corte si un fotograma llega antes de tiempo.' }
                 'Prudente' { 'En modo prudente, la sincronización vertical se queda como la tenga el juego: si ves cortes, actívala en sus opciones.' }
+                'Juego' { 'Pero este juego tiene G-SYNC apagado en el panel de NVIDIA: en él la frecuencia variable no actúa, y la sincronización vertical se queda como la tenga el juego.' }
                 default { 'Con la sincronización vertical forzada en el driver y el límite por debajo de los Hz, VSync no llega a esperar nunca: sólo tapa un corte si un fotograma llega antes de tiempo, sin sumar latencia.' }
             }
             $why = "Pantalla de $Hz Hz con frecuencia variable: $fps FPS ({0:N2} ms por fotograma) la mantiene siempre dentro del rango VRR, $same. $sync$vrrNote" -f (1000 / $fps)
@@ -623,7 +645,7 @@ function Get-JuicerRecommendedFps {
     $vrrMax = Get-JuicerVrrTop $Monitor
     $sig = Get-JuicerLimitSignature $Monitor
     $latency = (Get-JuicerPacerPriority $exe) -eq 'Latencia'
-    $by = Get-JuicerVsyncSource $exe
+    $by = Get-JuicerVsyncSource $exe $use
     # A measurement from another screen or refresh rate, over 60 days old, on battery or with the
     # card throttled says nothing about this one.
     if ($use -eq 'Estrobo') {
@@ -712,7 +734,10 @@ function Add-JuicerFpsLimit {
     # refresh: what the pace saved, the wait gives back, with a queue.
     $hz = if ($Monitor -and $Monitor.Display) { [int]$Monitor.Display.Hz } else { 0 }
     $over = $hz -gt 0 -and $Fps -gt $hz
-    $t = New-JuicerFpsLimitTweak $Exe $Fps $why -VSync:(-not $over -and $use -in 'VRR', 'EstroboSync', 'Estrobo') -NoVSync:$over -Use $use -Exact $(if ($over) { 0 } else { $exact }) -Minimal:(Test-JuicerPacerMinimal $exeName)
+    # With G-SYNC off for this game alone, the screen stays at its fixed refresh in it, and forcing VSync
+    # with a pace under it would show frames twice. The rate stays: it goes by the monitor.
+    $by = Get-JuicerVsyncSource $exeName $use
+    $t = New-JuicerFpsLimitTweak $Exe $Fps $why -VSync:(-not $over -and $by -ne 'Juego' -and $use -in 'VRR', 'EstroboSync', 'Estrobo') -NoVSync:$over -Use $use -Exact $(if ($over) { 0 } else { $exact }) -Minimal:(Test-JuicerPacerMinimal $exeName)
     # What NVIDIA set in this game's own profile stays: it is there so that
     # the game runs right, and overriding it is how a game breaks.
     $t.Actions = @($t.Actions | Where-Object {
@@ -727,12 +752,14 @@ function Add-JuicerFpsLimit {
     if ($Fps -lt $asked -and $r.Outcome -in 'Aplicado', 'YaEstaba') {
         $r.Message = "NVIDIA limita $exeName a $Fps FPS en su propio perfil (por encima no funciona bien): pediste $asked FPS y el frame pacer no pasa de $Fps."
     }
-    # The rate is applied as asked, but Reflex in the game may cap it lower: say so.
-    if ($r.Outcome -in 'Aplicado', 'YaEstaba') {
+    # The rate is applied as asked, but Reflex in the game may cap it lower (only with G-SYNC): say so.
+    if ($by -eq 'Juego' -and $r.Outcome -in 'Aplicado', 'YaEstaba') {
+        if (-not $over) { $r.Message = ("$($r.Message) Este juego tiene G-SYNC apagado en el panel de NVIDIA: la sincronización vertical se queda como la tenga el juego.").Trim() }
+    } elseif ($r.Outcome -in 'Aplicado', 'YaEstaba') {
         $reflex = Get-JuicerReflexCapNote $exeName $Fps $hz $use (Get-JuicerMainGpuVendor) (Get-JuicerGameTech $exeName) (-not (Test-JuicerPacerMinimal $exeName))
         if ($reflex) { $r.Message = ("$($r.Message) $reflex").Trim() }
         # Forced VSync a hair under the refresh can make frames wait.
-        $edge = Get-JuicerVsyncEdgeNote $Fps $hz $use (-not $over -and (Get-JuicerVsyncSource $exeName) -eq 'Driver')
+        $edge = Get-JuicerVsyncEdgeNote $Fps $hz $use (-not $over -and $by -eq 'Driver')
         if ($edge) { $r.Message = ("$($r.Message) $edge").Trim() }
     }
     $r
@@ -1053,10 +1080,11 @@ function Get-JuicerEffectiveCap {
         }
     }
     if ($Unreal -and [double]$Unreal.Limit -gt 0) { & $add 'El propio juego' $Unreal.Limit 'el límite de FPS de los ajustes del propio juego' $true }
-    # Reflex caps with G-SYNC and V-Sync on: only where Win Juicer forces V-Sync (not in prudent mode).
+    # Reflex caps with G-SYNC and V-Sync on: only where Win Juicer forces V-Sync (not in prudent mode), and
+    # not in a game that has G-SYNC off for it alone.
     if (-not (Test-JuicerPacerMinimal $exe)) {
         $reflex = Get-JuicerReflexCapSource $exe $Requested $hz $use $GpuVendor $Tech
-        if ($reflex) { & $add 'Reflex con G-SYNC' $reflex.Cap 'NVIDIA Reflex pone ese tope con G-SYNC y V-Sync (Hz − Hz²/3600), si lo tienes activado en el juego' $true }
+        if ($reflex -and -not (Get-JuicerGameVrrOff $exe)) { & $add 'Reflex con G-SYNC' $reflex.Cap 'NVIDIA Reflex pone ese tope con G-SYNC y V-Sync (Hz − Hz²/3600), si lo tienes activado en el juego' $true }
     }
     $top = Get-JuicerVrrTop $Monitor
     if ($use -in 'VRR', 'EstroboSync' -and $top -gt 0 -and $Requested -gt $top) { & $add 'Rango VRR de la pantalla' $top "por encima de $top Hz la frecuencia variable se apaga" $false }
@@ -1174,12 +1202,14 @@ function Test-JuicerPacerQueue {
 # Whether the PC had time to spare in a measurement: the busier of the
 # processor and the graphics card, on 95 % of the frames, well under the frame
 # time (the 15 % margin calibrating leaves), and no queue in front of the card.
-# With generated frames those numbers are not the game's: no.
+# With generated frames those numbers are not the game's: no. Where the limiter waits at the start of the
+# frame (LimiterWait), the processor's part includes that wait: only the card's can be looked at.
 function Test-JuicerPacerHeadroom {
     param([hashtable]$Result, [double]$FrameMs)
-    if ($FrameMs -le 0 -or $Result.Generated -ge 30 -or $null -eq $Result.WorkMs95 -or $Result.WorkMs95 -le 0) { return $false }
+    $busy = if ($Result.LimiterWait) { $Result.GpuMs95 } else { $Result.WorkMs95 }
+    if ($FrameMs -le 0 -or $Result.Generated -ge 30 -or $null -eq $busy -or $busy -le 0) { return $false }
     if (Test-JuicerPacerQueue $Result $FrameMs) { return $false }
-    $Result.WorkMs95 * 1.15 -lt $FrameMs
+    $busy * 1.15 -lt $FrameMs
 }
 
 # A game asked for more than the Reflex cap (it is under it and up to the
@@ -1191,10 +1221,22 @@ function Test-JuicerReflexCapMatch {
     param([hashtable]$Result, [int]$Cap, [int]$Hz, [string]$Use, [string]$GpuVendor = '')
     if ($Hz -le 0 -or $Use -notin 'VRR', 'EstroboSync' -or $GpuVendor -notin '', 'NVIDIA') { return 0 }
     $refl = Get-JuicerVrrCap $Hz
-    if ($Cap -le $refl -or $Cap -gt $Hz -or [Math]::Abs($Result.AvgFps - $refl) -gt 1.5) { return 0 }
+    if ($Cap -le $refl -or $Cap -gt $Hz) { return 0 }
+    # Already told by the way it waits (Get-JuicerLimiterWait): there the frames vary around the cap by
+    # design and the processor's part includes the wait, so what follows would say no.
+    if ([string]$Result.LimiterWait -eq 'Reflex' -and [Math]::Abs([double]$Result.LimiterFps - $refl) -lt 1) { return $refl }
+    if ([Math]::Abs($Result.AvgFps - $refl) -gt 1.5) { return 0 }
     if ($Result.P95Ms -gt (1000 / $refl) * 1.03) { return 0 }
     if (-not (Test-JuicerPacerHeadroom $Result (1000 / [Math]::Max(1, $Result.AvgFps)))) { return 0 }
     $refl
+}
+
+# The limit a game has in its own settings, when that is what holds a run under its cap (and not the
+# PC): that figure, or 0.
+function Get-JuicerOwnLimitMatch {
+    param([hashtable]$Result, [double]$Cap)
+    if ([string]$Result.LimiterWait -eq 'Juego' -and [double]$Result.LimiterFps -gt 0 -and [double]$Result.LimiterFps -lt $Cap) { return [int][Math]::Round([double]$Result.LimiterFps) }
+    0
 }
 
 # Even frames well under the cap and a PC with room to spare: neither the PC
@@ -1222,11 +1264,19 @@ function Get-JuicerPacerFindings {
     $mid = if ($Result.MedianMs -gt 0) { [double]$Result.MedianMs } else { $ms }
     $detail = '{0} % de los fotogramas a {1:N2} ms ±{2:N1}; de un fotograma al siguiente cambian {3:N2} ms de media.' -f $Result.Steady, $mid, [Math]::Max(0.3, 0.04 * $mid), $Result.JitterMs
     if ($null -ne $Result.AnimErrorMs) { $detail += ' Error de animación: {0:N2} ms de media (lo que el movimiento se desvía del tiempo real; cuanto más cerca de 0, más fluido).' -f $Result.AnimErrorMs }
-    $holds = $Result.P95Ms -le $ms * 1.03
+    $holds = Test-JuicerPaceKept $Result $target
     $reflexCap = Test-JuicerReflexCapMatch $Result $Cap $Hz $Use $GpuVendor
+    $ownLimit = Get-JuicerOwnLimitMatch $Result $target
     if ($reflexCap -gt 0) {
         # It is what the measurement shows, so it is said as that: the same figure, not a diagnosis of the settings.
-        $out = @(New-JuicerFinding $area 'Info' ('Se queda en {0:N0} FPS con el ritmo en {1}: es el tope de Reflex o del modo de baja latencia Ultra' -f $Result.AvgFps, $target) ("La medida coincide con $reflexCap FPS, que es lo que NVIDIA Reflex y el modo de baja latencia «Ultra» ponen por su cuenta con G-SYNC y V-Sync en una pantalla de $Hz Hz (Hz − Hz²/3600). Tu procesador y tu gráfica tienen margen (su trabajo llega a {0:N2} ms de los {1:N2} ms de cada fotograma), así que no es tu PC. Pon el ritmo de este juego en $reflexCap FPS en Win Juicer y queda igual, sin un tope escondido; para pasar de ahí tendrías que apagar Reflex (o Ultra) en el juego o en el panel de NVIDIA, y se pierde latencia. $detail" -f $Result.WorkMs95, (1000 / $Result.AvgFps)))
+        $room = if ($Result.LimiterWait) {
+            'Tu gráfica tiene margen (su trabajo llega a {0:N2} ms de los {1:N2} ms de cada fotograma)' -f $Result.GpuMs95, (1000 / $Result.AvgFps)
+        } else {
+            'Tu procesador y tu gráfica tienen margen (su trabajo llega a {0:N2} ms de los {1:N2} ms de cada fotograma)' -f $Result.WorkMs95, (1000 / $Result.AvgFps)
+        }
+        $out = @(New-JuicerFinding $area 'Info' ('Se queda en {0:N0} FPS con el ritmo en {1}: es el tope de Reflex o del modo de baja latencia Ultra' -f $Result.AvgFps, $target) "La medida coincide con $reflexCap FPS, que es lo que NVIDIA Reflex y el modo de baja latencia «Ultra» ponen por su cuenta con G-SYNC y V-Sync en una pantalla de $Hz Hz (Hz − Hz²/3600). $room, así que no es tu PC. Está bien así: no hace falta tocar nada. Pon el ritmo de este juego en $reflexCap FPS sólo si prefieres que las dos cifras coincidan: va a ir igual. Para pasar de ahí tendrías que apagar Reflex (o Ultra) en el juego o en el panel de NVIDIA, y se pierde latencia. $detail")
+    } elseif ($ownLimit -gt 0) {
+        $out = @(New-JuicerFinding $area 'Info' ('Se queda en {0:N0} FPS con el ritmo en {1}: es el límite del propio juego' -f $Result.AvgFps, $target) "El juego tiene puesto en sus ajustes un límite de $ownLimit FPS, y manda el más bajo: no es tu PC. Para que mande el de Win Juicer, ponlo en ilimitado en las opciones del juego. $detail")
     } elseif ($Hz -gt 0 -and (Test-JuicerExternalLimit $Result $target)) {
         $who = switch ($GpuVendor) {
             'AMD' { 'el límite de FPS del propio juego, Radeon Chill o Frame Rate Target Control (FRTC) en AMD Software (global o de este juego), un límite de RivaTuner, o la V-Sync contra otra pantalla de menos Hz' }
@@ -1236,6 +1286,9 @@ function Get-JuicerPacerFindings {
         $out = @(New-JuicerFinding $area 'Medio' ('Algo externo limita el juego a {0:N0} FPS, con el ritmo en {1}' -f $Result.AvgFps, $target) ("Es lo que muestra la medida: los fotogramas llegan parejos a {0:N0} FPS y tu procesador y tu gráfica tienen margen (su trabajo llega a {1:N2} ms de los {2:N2} ms de cada fotograma), así que ni es tu PC ni es el ritmo de Win Juicer. Win Juicer no puede saber qué lo pone; los sospechosos habituales: $who. Revisa esos y mide otra vez. $detail" -f $Result.AvgFps, $Result.WorkMs95, (1000 / $Result.AvgFps)))
     } elseif ($holds -and $Result.Steady -ge 90) {
         $out = @(New-JuicerFinding $area 'Ok' ('Ritmo clavado a {0} FPS' -f $target) $detail)
+    } elseif ($holds -and $Result.P95Ms -gt $ms * 1.03 -and $Result.P95Ms -le $ms * 1.25) {
+        # Held on average, with the slow frames given back by fast ones. Far more uneven than that is not «a little»: that one goes on below.
+        $out = @(New-JuicerFinding $area 'Info' ('Llega a {0} FPS; los fotogramas varían un poco entre sí' -f $target) "La media es la del ritmo, y los fotogramas lentos se compensan con otros más rápidos: es lo que hace un límite que actúa al principio de cada fotograma (Reflex o el limitador del juego). Es lo que menos latencia tiene, a cambio de un ritmo algo menos parejo. Bajar los FPS no lo cambia. $detail")
     } elseif (-not $holds) {
         $out = @(New-JuicerFinding $area 'Medio' ('No sostiene {0} FPS: el 5 % más lento va a {1:N0}' -f $target, $Result.Fps95) "$detail Cada vez que no llega, el frametime salta. «Calibrar» baja el ritmo a lo que sí sostiene, que se nota más fluido que un objetivo alto con altibajos.")
     } else {
@@ -1243,8 +1296,10 @@ function Get-JuicerPacerFindings {
     }
     # Latency: a cap only lowers it if the graphics card is left some room.
     $lat = @()
-    if ($null -ne $Result.InputLatency) { $lat += 'De ratón o teclado a pantalla: {0:N1} ms (mediana).' -f $Result.InputLatency }
-    if ($null -ne $Result.Latency) { $lat += 'Del inicio del fotograma a pantalla: {0:N1} ms de media{1}.' -f $Result.Latency, $(if ($null -ne $Result.LatencyP95) { ', {0:N1} ms en el 5 % peor' -f $Result.LatencyP95 } else { '' }) }
+    $felt = Format-JuicerInputLatency $Result
+    if ($felt) { $lat += $felt }
+    # From the start of the frame, which with a limiter that waits there includes its wait: it says nothing then.
+    if ($null -ne $Result.Latency -and -not $Result.LimiterWait) { $lat += 'Del inicio del fotograma a pantalla: {0:N1} ms de media{1}.' -f $Result.Latency, $(if ($null -ne $Result.LatencyP95) { ', {0:N1} ms en el 5 % peor' -f $Result.LatencyP95 } else { '' }) }
     if ($Result.Generated -lt 30 -and (Test-JuicerPacerQueue $Result $ms)) {
         $wait = if ($null -ne $Result.QueueMs) { '; cada fotograma espera {0:N1} ms en cola antes de que la gráfica empiece con él' -f $Result.QueueMs } else { '' }
         $out += New-JuicerFinding $area 'Medio' 'La gráfica va al límite incluso con el ritmo: hay cola de fotogramas' (('Su trabajo llega a {0:N2} ms de los {1:N2} ms de cada fotograma{2}. Esa cola es latencia pura. «Calibrar» baja el ritmo hasta dejarle un 12 % de margen y la cola desaparece. Si el juego tiene NVIDIA Reflex o AMD Anti-Lag 2, actívalo: vacía la cola sin bajar el ritmo; si no, con NVIDIA, «Modo de baja latencia: Ultra» para este juego en el panel. ' -f $Result.GpuMs95, $ms, $wait) + ($lat -join ' '))
@@ -1256,7 +1311,7 @@ function Get-JuicerPacerFindings {
         if ($Backend -eq 'rtss') { $out += New-JuicerFinding $area 'Medio' 'Generación de fotogramas con RivaTuner como motor' "$fg RivaTuner limita los fotogramas que el juego presenta y se pelea con la generación (tirones): para este juego, mejor el driver de NVIDIA como motor, o el limitador del propio juego." }
         else { $out += New-JuicerFinding $area 'Info' 'Generación de fotogramas activa' $fg }
     }
-    if ($Result.Generated -lt 30 -and $null -ne $Result.WorkMs95 -and $Result.WorkMs95 -gt 0 -and $Result.WorkMs95 * 1.15 -lt 1000 / ($target + 3)) {
+    if ($Result.Generated -lt 30 -and -not $Result.LimiterWait -and $null -ne $Result.WorkMs95 -and $Result.WorkMs95 -gt 0 -and $Result.WorkMs95 * 1.15 -lt 1000 / ($target + 3)) {
         $out += New-JuicerFinding $area 'Info' ('Hay margen: el trabajo de cada fotograma da para unos {0:N0} FPS' -f (1000 / ($Result.WorkMs95 * 1.15))) 'Si el ritmo está por debajo de lo que el monitor permite, «Calibrar» lo sube. Si ya está en su máximo, ese margen es lo que mantiene la latencia baja: la gráfica nunca llega al 100 %.'
     }
     $out
@@ -1267,10 +1322,11 @@ function Get-JuicerPacerFindings {
 # first (VSync is then forced off). Null when it does not apply. BestUnpaced,
 # the best average FPS this game reached with no limiter (0 if unknown), caps
 # the multiple at a tenth over it: a scene that looks light but whose game never
-# once ran at that rate is a menu, or a limit the PC does not show.
+# once ran at that rate is a menu, or a limit the PC does not show. Nor when the
+# limiter waits at the start of the frame: the processor's own work is not known.
 function Get-JuicerPacerMultiple {
     param([hashtable]$Result, [int]$Cap, [int]$Hz, [string]$Use, [bool]$Latency, [bool]$Unreadable, [double]$BestUnpaced = 0)
-    if ($Unreadable -or $Hz -le 0 -or $null -eq $Result.WorkMs95 -or $Result.WorkMs95 -le 0 -or $Result.Steady -lt 85) { return $null }
+    if ($Unreadable -or $Result.LimiterWait -or $Hz -le 0 -or $null -eq $Result.WorkMs95 -or $Result.WorkMs95 -le 0 -or $Result.Steady -lt 85) { return $null }
     if (-not ($Latency -or ($Use -eq 'Fijo' -and $Result.VSync -lt 50))) { return $null }
     $kMax = if ($Latency) { [int][Math]::Floor(1000 / $Hz) } else { 4 }
     $k = [Math]::Min($kMax, [int][Math]::Floor(1000 / ($Result.WorkMs95 * 1.15) / $Hz))
@@ -1282,8 +1338,9 @@ function Get-JuicerPacerMultiple {
 
 # What a measurement under the cap says the cap should be. Max is the
 # highest the monitor allows (Get-JuicerFpsCap without a measurement).
-# Action: Bajar, Subir, Mantener, NoActua or Estrobo (which never lowers:
-# the advice is a lower refresh rate). Returns @{ Fps; Action; Why }.
+# Action: Bajar, Subir, Mantener, NoActua, Estrobo (which never lowers:
+# the advice is a lower refresh rate), Reflex or Juego (that is what holds it under
+# the cap, at Suggest, and the cap stays). Returns @{ Fps; Action; Why }.
 #
 # Down when the game misses the cap, and also when it holds it with the
 # graphics card flat out: then frames queue in front of it, and the queue is
@@ -1304,9 +1361,15 @@ function Get-JuicerPacerCalibration {
     # throw away the rate the person chose, so it stays.
     $reflexCap = Test-JuicerReflexCapMatch $Result $Cap $Hz $Use $GpuVendor
     if ($reflexCap -gt 0) {
-        return @{ Fps = $Cap; Action = 'Reflex'; Suggest = $reflexCap; Why = ('Mide {0:N0} FPS con el ritmo en {1}, y tu PC va sobrado: lo limita Reflex o el modo de baja latencia Ultra con G-SYNC (tope {2}), no tu PC. Por eso no se baja el ritmo. Si quieres que coincida, ponlo en {2} FPS; para pasar de ahí tendrías que apagar Reflex (o Ultra), y se pierde latencia.' -f $Result.AvgFps, $Cap, $reflexCap) }
+        $room = if ($Result.LimiterWait) { 'tu gráfica va sobrada' } else { 'tu PC va sobrado' }
+        return @{ Fps = $Cap; Action = 'Reflex'; Suggest = $reflexCap; Why = ('Mide {0:N0} FPS con el ritmo en {1}, y {3}: lo limita Reflex o el modo de baja latencia Ultra con G-SYNC (tope {2}), no tu PC. Está bien así, y por eso el ritmo no se baja. Si prefieres que las dos cifras coincidan, ponlo en {2} FPS; para pasar de ahí tendrías que apagar Reflex (o Ultra), y se pierde latencia.' -f $Result.AvgFps, $Cap, $reflexCap, $room) }
     }
-    $misses = $Result.P95Ms -gt $ms * 1.03
+    # The same with the limit the game has in its own settings.
+    $ownLimit = Get-JuicerOwnLimitMatch $Result $Cap
+    if ($ownLimit -gt 0) {
+        return @{ Fps = $Cap; Action = 'Juego'; Suggest = $ownLimit; Why = ('Mide {0:N0} FPS con el ritmo en {1}: lo limita el propio juego, que tiene puesto en sus ajustes un límite de {2} FPS, no tu PC. Por eso el ritmo no se toca. Para que mande el de Win Juicer, ponlo en ilimitado en las opciones del juego y vuelve a calibrar.' -f $Result.AvgFps, $Cap, $ownLimit) }
+    }
+    $misses = -not (Test-JuicerPaceKept $Result $Cap)
     # With generated frames, busy times and the queue are not the game's.
     $generated = $Result.Generated -ge 30
     $queued = -not $generated -and (Test-JuicerPacerQueue $Result $ms)
@@ -1339,6 +1402,18 @@ function Get-JuicerPacerCalibration {
     $m = Get-JuicerPacerMultiple $Result $Cap $Hz $Use $latency ($generated -or $queued) $BestUnpaced
     if ($m) { return $m }
     if ($generated) { return @{ Fps = $Cap; Action = 'Mantener'; Why = "Sostiene $Cap FPS. Con generación de fotogramas no se sube el ritmo: el margen de cada fotograma no se puede leer bien." } }
+    if ($Result.LimiterWait) {
+        # The wait counts as the processor's work: only the card says how far it can go, and the best this
+        # game did without a limit, if it was ever seen. That is a try, to be verified.
+        if ($Cap -lt $Max -and -not $queued -and $null -ne $Result.GpuMs95 -and $Result.GpuMs95 -gt 0) {
+            $new = [Math]::Min($Max, [int][Math]::Floor(1000 * 0.88 / $Result.GpuMs95))
+            if ($BestUnpaced -gt 0) { $new = [Math]::Min($new, [int][Math]::Floor(0.97 * $BestUnpaced)) }
+            if ($new -ge $Cap + 3) {
+                return @{ Fps = $new; Action = 'Subir'; Why = ('A {0} FPS a la gráfica le sobraba tiempo; el procesador no se puede medir en este juego. Prueba {1} FPS y verifica: si no los sostiene, vuelve a {0}.' -f $Cap, $new) }
+            }
+        }
+        return @{ Fps = $Cap; Action = 'Mantener'; Why = "Sostiene $Cap FPS: está en su sitio." }
+    }
     if ($Cap -lt $Max -and -not $queued -and $null -ne $Result.WorkMs95 -and $Result.WorkMs95 -gt 0 -and $Result.Steady -ge 85) {
         $can = [int][Math]::Floor(1000 / ($Result.WorkMs95 * 1.15))
         $new = [Math]::Min($Max, $can)
@@ -1383,13 +1458,25 @@ function Get-JuicerMeasureNoise {
     ''
 }
 
+# Why a run says nothing of the pace, whatever its figures are (or ''): the person was out of the game for part of it, or
+# played on another screen than the one the pace is worked out for. In the very words of the measurement.
+function Get-JuicerUnfitRun {
+    param([hashtable]$Result)
+    $note = Get-JuicerInterruptedNote $Result
+    if (-not $note) { $note = Get-JuicerOtherScreenNote $Result }
+    if ($note) { "$($note.Title). $($note.Detail)" } else { '' }
+}
+
 # What calibrating decides from a measurement, with the guards on top of
-# Get-JuicerPacerCalibration: a menu or loading screen is not a scene to calibrate
+# Get-JuicerPacerCalibration: a run the person left, or played on another screen, says nothing;
+# a menu or loading screen is not a scene to calibrate
 # on, and neither is a measurement taken while the PC was throttled or busy with
 # something else (those cannot lower the pace). Action Repetir means: no change,
 # measure again; Why says why. Everything else is Get-JuicerPacerCalibration's.
 function Get-JuicerCalibrationPlan {
     param([Parameter(Mandatory)][hashtable]$Result, [Parameter(Mandatory)][int]$Cap, [int]$Max = 0, [string]$Use = 'Fijo', [int]$VrrMin = 0, [int[]]$Rates = @(), [int]$Hz = 0, [string]$Priority = 'Fluidez', [string]$GpuVendor = '', $Previous, [double]$BestUnpaced = 0)
+    $unfit = Get-JuicerUnfitRun $Result
+    if ($unfit) { return @{ Fps = $Cap; Action = 'Repetir'; Kind = 'Medida'; Why = $unfit } }
     $c = Get-JuicerPacerCalibration $Result $Cap $Max $Use $VrrMin $Rates $Hz $Priority $GpuVendor $BestUnpaced
     if ($c.Action -eq 'NoActua') { return $c }
     $scene = Get-JuicerCalibrationSceneProblem $Result $Cap $Previous
@@ -1399,6 +1486,39 @@ function Get-JuicerCalibrationPlan {
         if ($noise) { return @{ Fps = $Cap; Action = 'Repetir'; Kind = 'Ruido'; Why = "Repite la medida: $noise. Bajar el ritmo por una medida así sería bajarlo sin motivo: vuelve a medir con el equipo en régimen y sin nada más gastando procesador." } }
     }
     $c
+}
+
+# The same from a run without any limit: the usual first time, because a game that is open gets its pace when it
+# closes. Cap is the pace that waits for that; Floor, the lowest worth setting. Whether the PC holds it is
+# worked out from what it did free, so nobody has to measure twice. The slowest 5 % of a free run is on
+# the pessimistic side (the card is full then, and the frames vary more), so it only lowers when it is clearly
+# needed. Action Listo (the pace that waits is right), Bajar (Fps) or Repetir (Kind and Why); null when it cannot be told
+# (strobing, whose pace is the refresh, or generated frames).
+function Get-JuicerUnpacedPlan {
+    param([Parameter(Mandatory)][hashtable]$Result, [Parameter(Mandatory)][int]$Cap, [int]$Floor = 30, [string]$Use = 'Fijo')
+    if ($Use -eq 'Estrobo' -or $Result.Generated -ge 30 -or $Result.Fps95 -le 0) { return $null }
+    $unfit = Get-JuicerUnfitRun $Result
+    if ($unfit) { return @{ Fps = $Cap; Action = 'Repetir'; Kind = 'Medida'; Why = $unfit } }
+    $scene = Get-JuicerCalibrationSceneProblem $Result $Cap $null
+    if ($scene) { return @{ Fps = $Cap; Action = 'Repetir'; Kind = 'Escena'; Why = $scene } }
+    $noise = Get-JuicerMeasureNoise $Result
+    if ($noise) { return @{ Fps = $Cap; Action = 'Repetir'; Kind = 'Ruido'; Why = "Repite la medida: $noise. Con una medida así no se sabe lo que da tu PC: vuelve a medir con el equipo en régimen y sin nada más gastando procesador." } }
+    # Held by Reflex or by the game's own limit, that is what it reached, and its frames vary around it by design.
+    $can = if ($Result.LimiterWait -and $Result.LimiterFps -gt 0) { [int][Math]::Floor([double]$Result.LimiterFps) } else { [int][Math]::Floor(0.97 * $Result.Fps95) }
+    $why = 'Sin límite, el 5 % más lento iba a {0:N0} FPS: {1} no los sostendría siempre y {2} debería.'
+    # With the card full, its time only repeats the frame's; with room, it says how far the card goes.
+    if ($null -ne $Result.GpuBound -and $Result.GpuBound -lt 80 -and $null -ne $Result.GpuMs95 -and $Result.GpuMs95 -gt 0) {
+        $card = [int][Math]::Floor(1000 * 0.88 / $Result.GpuMs95)
+        if ($card -lt $can) {
+            $can = $card
+            $why = 'Sin límite, la gráfica necesitaba hasta {3:N2} ms por fotograma: a {1} FPS no le quedaría margen y a {2} sí.'
+        }
+    }
+    $new = [Math]::Max($Floor, [Math]::Min($Cap, $can))
+    if ($new -ge 0.95 * $Cap) {
+        return @{ Fps = $Cap; Action = 'Listo'; Why = ('Medido sin el ritmo puesto: media {0:N0} FPS y el 5 % más lento a {1:N0}. El ritmo de {2} FPS se pone al cerrar el juego, si esta ventana sigue abierta, o la próxima vez que la abras. Si era tu escena más exigente, no hace falta calibrar otra vez.' -f $Result.AvgFps, $Result.Fps95, $Cap) }
+    }
+    @{ Fps = $new; Action = 'Bajar'; Why = ("$why Es un cálculo hecho sin el límite puesto: verifícalo cuando vuelvas a abrir el juego." -f $Result.Fps95, $Cap, $new, $Result.GpuMs95) }
 }
 
 # --- What the PC was running -----------------------------------------------------
@@ -1422,10 +1542,12 @@ function Get-JuicerCalibrationFingerprint {
 
 # What differs between the PC of a calibration and the PC now, in words
 # («el driver de la gráfica»): only what both knew counts. Empty when nothing did.
+# The two that make a game prepare its shaders again are ShaderChangeNames.
+$script:ShaderChangeNames = @('el driver de la gráfica', 'el juego (versión nueva)')
 function Get-JuicerCalibrationChanges {
     param($Stored, $Current)
     if ($Stored -isnot [hashtable] -or $Current -isnot [hashtable]) { return @() }
-    $names = [ordered]@{ Gpu = 'la gráfica'; GpuDriver = 'el driver de la gráfica'; GameBuild = 'el juego (versión nueva)'; Windows = 'la versión de Windows' }
+    $names = [ordered]@{ Gpu = 'la gráfica'; GpuDriver = $script:ShaderChangeNames[0]; GameBuild = $script:ShaderChangeNames[1]; Windows = 'la versión de Windows' }
     $out = @()
     foreach ($k in $names.Keys) {
         $a = [string]$Stored[$k]; $b = [string]$Current[$k]
@@ -1440,10 +1562,11 @@ function Get-JuicerCalibrationChanges {
 # out what its cap should be, without changing it: the finding that carries the
 # proposal has a .Proposal (old cap, new cap, why, and what is needed to apply it
 # with Save-JuicerPacerCalibration). The caller confirms with the person. With
-# -Apply, a proposal is applied at once (the command line with -Si). Returns
+# -Apply, a proposal is applied at once (the command line with -Si). With -WaitKey it starts
+# with the key instead of the countdown (Invoke-JuicerFrameCapture). Returns
 # findings; callers wrap them in @().
 function Invoke-JuicerPacerCalibration {
-    param([Parameter(Mandatory)][string]$Exe, [int]$Seconds = 60, [int]$Delay = 10, [scriptblock]$OnStatus, [hashtable]$Monitor, [switch]$NoFrameGenWarning, [switch]$Apply)
+    param([Parameter(Mandatory)][string]$Exe, [int]$Seconds = 60, [int]$Delay = 10, [scriptblock]$OnStatus, [hashtable]$Monitor, [switch]$NoFrameGenWarning, [switch]$Apply, [switch]$WaitKey)
     $exe = ConvertTo-JuicerExeName $Exe
     if (-not $Monitor) { $Monitor = Get-JuicerPrimaryMonitor }
     if (-not $Monitor) { throw 'No se pudo leer la pantalla.' }
@@ -1461,10 +1584,13 @@ function Invoke-JuicerPacerCalibration {
     if ($cap -le 0) { throw "No se pudo calcular el ritmo de $exe." }
     $hz = [int]$Monitor.Display.Hz
     $sig = Get-JuicerLimitSignature $Monitor
-    # The game's last measurement, from before this one, for the guard against a menu.
+    # The game's last measurement, from before this one, for the guard against a menu; and whether the driver or the
+    # game are not the ones of then: measuring saves the new ones.
     $prior = Get-JuicerUsableFrameResult $exe $sig $hz
+    $change = $null
+    try { $change = Get-JuicerShaderChange $exe } catch { Write-JuicerLog "Sin saber si ha cambiado el driver o ${exe}: $_" }
     $started = Get-Date
-    $out = @(Invoke-JuicerFrameCapture -Seconds $Seconds -Delay $Delay -Process $exe -OnStatus $OnStatus -NoFrameGenWarning:$NoFrameGenWarning)
+    $out = @(Invoke-JuicerFrameCapture -Seconds $Seconds -Delay $Delay -Process $exe -OnStatus $OnStatus -NoFrameGenWarning:$NoFrameGenWarning -WaitKey:$WaitKey)
     $result = Get-JuicerPreviousFrameResult $exe
     if (-not $result -or [datetime]$result.Date -lt $started.AddSeconds(-5)) { return $out }
     $use = Resolve-JuicerMonitorUse $Monitor
@@ -1473,16 +1599,34 @@ function Invoke-JuicerPacerCalibration {
     $max = (Get-JuicerFpsCap $hz $use $null $vrrMin @() 0 $vrrMax).Fps
     $c = Get-JuicerCalibrationPlan $result $cap $max $use $vrrMin @($Monitor.Display.RefreshRates | Where-Object { $_ }) $hz (Get-JuicerPacerPriority $exe) (Get-JuicerMainGpuVendor) $prior (Get-JuicerBestUnpacedFps $exe $sig $hz)
     $area = "Frame pacer: $exe"
-    if ($unpaced -and $c.Action -eq 'NoActua') {
+    $estimated = $false
+    # Its pace waits for the game to close.
+    $waits = $unpaced -and $put -and $put.Outcome -eq 'Pendiente'
+    if ($unpaced -and $c.Action -in 'NoActua', 'Bajar') {
         Write-JuicerLog "Calibración de ${exe}: medido sin ritmo (el juego estaba abierto)"
-        $text = if ($put -and $put.Outcome -ne 'Pendiente') { "No se pudo poner el ritmo de este juego: $($put.Message)" } else { "El juego estaba abierto antes de tener su ritmo, y Win Juicer no cambia el perfil de un juego en marcha. Se le pondrá ($cap FPS) al cerrarlo, si la ventana de Win Juicer sigue abierta, o la próxima vez que la abras. Después, vuelve a calibrar." }
-        $out += New-JuicerFinding $area 'Medio' 'Medido sin frame pacer todavía' $text
-        return $out
+        # Measured free, and that is enough to know whether it will hold its pace.
+        $free = $null
+        if ($waits) {
+            $floor = [Math]::Max(30, $(if ($use -in 'VRR', 'EstroboSync' -and $vrrMin -gt 0) { $vrrMin + 3 } else { 0 }))
+            $free = Get-JuicerUnpacedPlan $result $cap $floor $use
+        }
+        # Slower than its pace even free: that plan lowers it too, and says that there was no limit. When it does not, the other one stays.
+        if ($c.Action -eq 'Bajar') { if ($free -and $free.Action -eq 'Bajar') { $c = $free } }
+        elseif ($free) { $c = $free }
+        else {
+            $text = if ($put -and $put.Outcome -ne 'Pendiente') { "No se pudo poner el ritmo de este juego: $($put.Message)" } else { "El juego estaba abierto antes de tener su ritmo, y Win Juicer no cambia el perfil de un juego en marcha. Se le pondrá ($cap FPS) al cerrarlo, si la ventana de Win Juicer sigue abierta, o la próxima vez que la abras. Después, vuelve a calibrar." }
+            $out += New-JuicerFinding $area 'Medio' 'Medido sin frame pacer todavía' $text
+            return $out
+        }
+        $estimated = $waits -and $c.Action -eq 'Bajar'
     }
     if ($c.Action -eq 'Repetir') {
         Write-JuicerLog "Calibración de ${exe}: sin cambios ($($c.Kind))"
         $title = if ($c.Kind -eq 'Escena') { 'Sin cambios: parece un menú o una pantalla de carga, repite en partida' } else { 'Sin cambios: repite la medida' }
-        $out += New-JuicerFinding $area 'Medio' $title "$($c.Why) No se ha cambiado nada. Elige tu escena más exigente y habitual (no un menú), sin Alt-Tab, durante toda la medida."
+        # The one that was no good for how it was made says already how to make it.
+        $how = if ($c.Kind -eq 'Medida') { '' } else { ' Elige tu escena más exigente y habitual (no un menú), sin Alt-Tab, durante toda la medida.' }
+        $kept = if ($waits) { "Su ritmo de $cap FPS se pone igualmente al cerrar el juego." } else { 'No se ha cambiado nada.' }
+        $out += New-JuicerFinding $area 'Medio' $title "$($c.Why) $kept$how"
         return $out
     }
     if ($c.Action -in 'Bajar', 'Subir') {
@@ -1490,13 +1634,22 @@ function Invoke-JuicerPacerCalibration {
             Exe = $exe; Old = $cap; New = [int]$c.Fps; Action = $c.Action; Why = [string]$c.Why; Signature = $sig
             Fingerprint = (Get-JuicerCalibrationFingerprint $exe)
         }
+        if ($estimated) { $proposal.Estimated = $true }
+        # The first run after a new driver or a patch is the one with the shaders to do again: still offered, and said.
+        # Reason is what stays saved with the calibration, where that would be out of place.
+        if ($change -and $c.Action -eq 'Bajar') {
+            $proposal.ShaderChange = $true
+            $proposal.Reason = $proposal.Why
+            $proposal.Why += " Es la primera medida desde que cambió $($change.Text): puede ser por eso. Repítela antes de aceptar."
+            $c.Why = $proposal.Why
+        }
         if ($Apply) { return @($out + @(Save-JuicerPacerCalibration $proposal $Monitor)) }
         $f = New-JuicerFinding $area 'Medio' ('Propuesta: de {0} a {1} FPS' -f $cap, $c.Fps) "$($c.Why) Todavía no se ha cambiado nada: confirma para aplicarlo."
         $f.Proposal = $proposal
         $out += $f
     } else {
-        $sev = switch ($c.Action) { 'Mantener' { 'Ok' } 'Reflex' { 'Info' } default { 'Medio' } }
-        $out += New-JuicerFinding $area $sev $(switch ($c.Action) { 'Mantener' { "Calibrado: se queda en $cap FPS" } 'Reflex' { "Lo limita Reflex a $($c.Suggest) FPS, no tu PC: el ritmo no se toca" } 'Estrobo' { 'Con estrobo no se baja el ritmo' } default { 'Sin calibrar' } }) $c.Why
+        $sev = switch ($c.Action) { { $_ -in 'Mantener', 'Listo' } { 'Ok' } { $_ -in 'Reflex', 'Juego' } { 'Info' } default { 'Medio' } }
+        $out += New-JuicerFinding $area $sev $(switch ($c.Action) { 'Mantener' { "Calibrado: se queda en $cap FPS" } 'Listo' { "Tu PC da para $cap FPS" } 'Reflex' { "Lo limita Reflex a $($c.Suggest) FPS, no tu PC: el ritmo no se toca" } 'Juego' { "Lo limita el propio juego a $($c.Suggest) FPS, no tu PC: el ritmo no se toca" } 'Estrobo' { 'Con estrobo no se baja el ritmo' } default { 'Sin calibrar' } }) $(if ($waits -and $c.Action -ne 'Listo') { "$($c.Why) El ritmo de $cap FPS se pone al cerrar el juego." } else { $c.Why })
     }
     Write-JuicerLog "Calibración de ${exe}: $($c.Action) $cap -> $($c.Fps)"
     $out
@@ -1509,10 +1662,14 @@ function Get-JuicerCalibrationProposal {
     if ($f.Count -gt 0) { $f[0].Proposal } else { $null }
 }
 
+# What a calibration carries only until it is verified: where it came from, and what to go back to.
+$script:CalibrationPendingFields = @('Old', 'Action', 'Previous', 'PreviousManual', 'Estimated')
+
 # Applies a proposal: remembers it for this monitor (with what the PC was running) and sets
 # the game's cap again; a game that is open gets it when it closes. Calibrating is choosing
 # automatically again, so a rate set by hand goes (and is kept in the proposal, for
-# Restore-JuicerPacerCalibration). Returns the findings.
+# Restore-JuicerPacerCalibration). What verifying it needs is saved with it, so that it can still be done
+# another day (Get-JuicerPendingVerify). Returns the findings.
 function Save-JuicerPacerCalibration {
     param([Parameter(Mandatory)][hashtable]$Proposal, [hashtable]$Monitor)
     $exe = ConvertTo-JuicerExeName $Proposal.Exe
@@ -1522,10 +1679,19 @@ function Save-JuicerPacerCalibration {
     $lock = Enter-JuicerLock 'frame-pacer'
     try {
         $state = Read-JuicerPacer
-        # What was there, to put it back if the verification says no.
-        $Proposal.Previous = Get-JuicerCalibrationEntry $state $exe $sig
+        # What was there, to put it back if the verification says no. Without what that one had pending: it would keep the one before it, and so on.
+        $before = Get-JuicerCalibrationEntry $state $exe $sig
+        if ($before) {
+            $before = $before.Clone()
+            foreach ($k in $script:CalibrationPendingFields) { $before.Remove($k) }
+        }
+        $Proposal.Previous = $before
         $Proposal.PreviousManual = Get-JuicerPacerFps $exe
-        Set-JuicerCalibrationEntry $state $exe $sig @{ Fps = [int]$Proposal.New; Why = [string]$Proposal.Why; Signature = $sig; Date = (Get-Date).ToString('s'); Fingerprint = $Proposal.Fingerprint }
+        $entry = @{
+            Fps = [int]$Proposal.New; Why = [string]$(if ($Proposal.Reason) { $Proposal.Reason } else { $Proposal.Why }); Signature = $sig; Date = (Get-Date).ToString('s'); Fingerprint = $Proposal.Fingerprint
+            Old = [int]$Proposal.Old; Action = [string]$Proposal.Action; Previous = $before; PreviousManual = [int]$Proposal.PreviousManual; Estimated = [bool]$Proposal.Estimated
+        }
+        Set-JuicerCalibrationEntry $state $exe $sig $entry
         Set-JuicerPacerGameField $state $exe 'Fps' $null
         Save-JuicerPacer $state
     } catch {
@@ -1574,20 +1740,70 @@ function Restore-JuicerPacerCalibration {
     }
 }
 
+# How many days a calibration that was applied can still be verified: later than that, the game, the driver or what
+# it is played with are likely not the ones of then, and calibrating again says more.
+$script:VerifyDays = 14
+
+# The proposal of a calibration that was applied and never verified, as Invoke-JuicerPacerVerify takes it, built from what was
+# saved with it: closing the window does not lose it. Null when there is nothing to verify: none, already
+# verified, older than that, not in force (another screen, a rate of the person's own), the game not at its
+# rate now (it waits for it to close, say), or one of an older version, which did not say where it came from.
+# Limits, what Get-JuicerFpsLimits gave, for who has it already. -Now only for the tests.
+function Get-JuicerPendingVerify {
+    param([Parameter(Mandatory)][string]$Exe, [hashtable]$Monitor, [datetime]$Now = (Get-Date), [object[]]$Limits)
+    $exe = ConvertTo-JuicerExeName $Exe
+    $pacer = Read-JuicerPacer
+    if ($pacer.Calibrated[$exe] -isnot [hashtable]) { return $null }
+    if (-not $Monitor) { try { $Monitor = Get-JuicerPrimaryMonitor } catch { Write-JuicerLog "Sin monitor: $_" } }
+    if (-not $Monitor) { return $null }
+    $e = Get-JuicerCalibrationEntry $pacer $exe (Get-JuicerLimitSignature $Monitor)
+    if (-not $e -or -not $e.Action -or $e.Verified) { return $null }
+    if ((Get-JuicerCalibrationState $exe $e $Monitor $pacer) -ne 'Activa') { return $null }
+    $when = [datetime]::MinValue
+    if (-not [datetime]::TryParse([string]$e.Date, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$when) -or ($Now - $when).TotalDays -ge $script:VerifyDays) { return $null }
+    if (-not $PSBoundParameters.ContainsKey('Limits')) { $Limits = @(Get-JuicerFpsLimits) }
+    $live = @($Limits | Where-Object { $_.Exe -eq $exe -and $_.Fps })
+    if ($live.Count -eq 0 -or [int]$live[0].Fps -ne [int]$e.Fps) { return $null }
+    @{
+        Exe = $exe; Old = [int]$e.Old; New = [int]$e.Fps; Action = [string]$e.Action; Why = [string]$e.Why; Signature = [string]$e.Signature; Fingerprint = $e.Fingerprint
+        Previous = $e.Previous; PreviousManual = [int]$e.PreviousManual; Estimated = [bool]$e.Estimated
+    }
+}
+
+# What to say beside a calibrated rate about whether it was verified, or ''. Calibration is the entry in force;
+# Pending, what Get-JuicerPendingVerify gives for that game.
+function Format-JuicerCalibrationCheck {
+    param([hashtable]$Calibration, [hashtable]$Pending)
+    if ($Calibration -and $Calibration.Verified) {
+        $when = [datetime]::MinValue
+        if ([datetime]::TryParse([string]$Calibration.Verified, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$when)) { return ('Verificado el {0:d}' -f $when) }
+        return 'Verificado'
+    }
+    if (-not $Pending) { return '' }
+    if ($Pending.Action -eq 'Subir') { return "Sin verificar: es una subida, y si no la sostiene puede ir a tirones. «Verificar» lo comprueba y, si hace falta, vuelve a $($Pending.Old) FPS." }
+    'Sin verificar'
+}
+
 # What a verification run (the game measured at the new cap) says to do with a
 # proposal that was applied. Action:
-#   Confirmado  it holds: keep it
+#   Confirmado  it holds: keep it (or Reflex holds the game under it, which is not the PC)
 #   Bajar       it still misses: step down to Fps (to be confirmed like any other)
 #   Revertir    a raise that did not hold within 3 %: put the old cap back
-#   Repetir     the run is no good (a menu, the pace not acting, throttled): keep, measure again
+#   Repetir     the run is no good (a menu, the pace not acting, throttled, the game left, its
+#               own limit lower than the new cap): keep, measure again
 # For a raise, the run has to agree with the new cap within 3 % before it stays.
 function Get-JuicerPacerVerifyDecision {
-    param([Parameter(Mandatory)][hashtable]$Result, [Parameter(Mandatory)][hashtable]$Proposal, [int]$Max = 0, [string]$Use = 'Fijo', [int]$VrrMin = 0, [int[]]$Rates = @(), [int]$Hz = 0, [string]$Priority = 'Fluidez', [string]$GpuVendor = '', $Previous)
+    param([Parameter(Mandatory)][hashtable]$Result, [Parameter(Mandatory)][hashtable]$Proposal, [int]$Max = 0, [string]$Use = 'Fijo', [int]$VrrMin = 0, [int[]]$Rates = @(), [int]$Hz = 0, [string]$Priority = 'Fluidez', [string]$GpuVendor = '', $Previous, [double]$BestUnpaced = 0)
     $new = [int]$Proposal.New
-    $c = Get-JuicerPacerCalibration $Result $new $Max $Use $VrrMin $Rates $Hz $Priority $GpuVendor
+    $unfit = Get-JuicerUnfitRun $Result
+    if ($unfit) { return @{ Action = 'Repetir'; Fps = $new; Why = $unfit } }
+    $c = Get-JuicerPacerCalibration $Result $new $Max $Use $VrrMin $Rates $Hz $Priority $GpuVendor $BestUnpaced
     if ($c.Action -eq 'NoActua') { return @{ Action = 'Repetir'; Fps = $new; Why = ('El juego iba a {0:N0} FPS, por encima de los {1}: el frame pacer no estaba actuando, así que no se puede verificar.' -f $Result.AvgFps, $new) } }
     $scene = Get-JuicerCalibrationSceneProblem $Result $new $Previous
     if ($scene) { return @{ Action = 'Repetir'; Fps = $new; Why = $scene } }
+    # Under the new cap, and not because of the PC: going back would change nothing.
+    if ($c.Action -eq 'Reflex') { return @{ Action = 'Confirmado'; Fps = $new; Why = $c.Why; HeldAt = [int]$c.Suggest } }
+    if ($c.Action -eq 'Juego') { return @{ Action = 'Repetir'; Fps = $new; Why = ('No se puede comprobar: el juego se queda en {0:N0} FPS por el límite de {1} FPS que tiene en sus propios ajustes. Ponlo en ilimitado en el juego y verifica otra vez.' -f $Result.AvgFps, $c.Suggest) } }
     if ($Proposal.Action -eq 'Subir') {
         $agree = [Math]::Abs($Result.AvgFps - $new) -le 0.03 * $new
         if ($c.Action -eq 'Bajar' -or -not $agree) {
@@ -1604,15 +1820,18 @@ function Get-JuicerPacerVerifyDecision {
         if ($noise) { return @{ Action = 'Repetir'; Fps = $new; Why = "Repite la medida: $noise." } }
         return @{ Action = 'Bajar'; Fps = [int]$c.Fps; Why = ('Aún no llega: con {0} FPS el 5 % de los fotogramas sigue tarde (el 5 % más lento va a {1:N0} FPS). {2}' -f $new, $Result.Fps95, $c.Why) }
     }
-    @{ Action = 'Confirmado'; Fps = $new; Why = ('Confirmado: a {0} FPS la media fue de {1:N0} FPS y el 5 % más lento no se sale del ritmo.' -f $new, $Result.AvgFps) }
+    # A rate worked out from a run without a limit can come out short.
+    $more = if ($Proposal.Estimated -and $c.Action -eq 'Subir') { ' Y aún le sobra: «Calibrar» puede subirlo.' } else { '' }
+    @{ Action = 'Confirmado'; Fps = $new; Why = (('Confirmado: a {0} FPS la media fue de {1:N0} FPS y {2}.' -f $new, $Result.AvgFps, $(if ($Result.LimiterWait) { 'el ritmo se sostiene' } else { 'el 5 % más lento no se sale del ritmo' })) + $more) }
 }
 
 # Measures the game at the cap just applied (the game must have started with it: a profile
 # is not changed under an open game), 45 s by default, and acts on the decision: a raise that
 # does not hold goes back by itself; one that still misses comes back as a new proposal
-# (NextProposal) to confirm like the first. Returns @{ Findings; Decision; NextProposal }.
+# (NextProposal) to confirm like the first. The proposal is the one just applied or, any other day, what
+# Get-JuicerPendingVerify gives. WaitKey as in Invoke-JuicerPacerCalibration. Returns @{ Findings; Decision; NextProposal }.
 function Invoke-JuicerPacerVerify {
-    param([Parameter(Mandatory)][hashtable]$Proposal, [int]$Seconds = 45, [int]$Delay = 10, [scriptblock]$OnStatus, [hashtable]$Monitor, [switch]$NoFrameGenWarning)
+    param([Parameter(Mandatory)][hashtable]$Proposal, [int]$Seconds = 45, [int]$Delay = 10, [scriptblock]$OnStatus, [hashtable]$Monitor, [switch]$NoFrameGenWarning, [switch]$WaitKey)
     $exe = ConvertTo-JuicerExeName $Proposal.Exe
     if (-not $Monitor) { $Monitor = Get-JuicerPrimaryMonitor }
     if (-not $Monitor) { throw 'No se pudo leer la pantalla.' }
@@ -1627,7 +1846,7 @@ function Invoke-JuicerPacerVerify {
     $sig = Get-JuicerLimitSignature $Monitor
     $prior = Get-JuicerUsableFrameResult $exe $sig $hz
     $started = Get-Date
-    $out = @(Invoke-JuicerFrameCapture -Seconds $Seconds -Delay $Delay -Process $exe -OnStatus $OnStatus -NoFrameGenWarning:$NoFrameGenWarning)
+    $out = @(Invoke-JuicerFrameCapture -Seconds $Seconds -Delay $Delay -Process $exe -OnStatus $OnStatus -NoFrameGenWarning:$NoFrameGenWarning -WaitKey:$WaitKey)
     $result = Get-JuicerPreviousFrameResult $exe
     if (-not $result -or [datetime]$result.Date -lt $started.AddSeconds(-5)) {
         return @{ Findings = $out; Decision = @{ Action = 'Repetir'; Fps = [int]$Proposal.New; Why = 'No se midió ningún juego.' }; NextProposal = $null }
@@ -1636,7 +1855,7 @@ function Invoke-JuicerPacerVerify {
     $vrrMin = if ($Monitor.Vrr) { [int]$Monitor.Vrr.Min } else { 0 }
     $vrrMax = Get-JuicerVrrTop $Monitor
     $max = (Get-JuicerFpsCap $hz $use $null $vrrMin @() 0 $vrrMax).Fps
-    $d = Get-JuicerPacerVerifyDecision $result $Proposal $max $use $vrrMin @($Monitor.Display.RefreshRates | Where-Object { $_ }) $hz (Get-JuicerPacerPriority $exe) (Get-JuicerMainGpuVendor) $prior
+    $d = Get-JuicerPacerVerifyDecision $result $Proposal $max $use $vrrMin @($Monitor.Display.RefreshRates | Where-Object { $_ }) $hz (Get-JuicerPacerPriority $exe) (Get-JuicerMainGpuVendor) $prior (Get-JuicerBestUnpacedFps $exe $sig $hz)
     $next = $null
     switch ($d.Action) {
         'Confirmado' {
@@ -1644,13 +1863,18 @@ function Invoke-JuicerPacerVerify {
             try {
                 $state = Read-JuicerPacer
                 $e = Get-JuicerCalibrationEntry $state $exe $sig
-                if ($e) { $e.Verified = (Get-Date).ToString('s'); Save-JuicerPacer $state }
+                if ($e) {
+                    $e.Verified = (Get-Date).ToString('s')
+                    # Nothing to go back to any more.
+                    foreach ($k in $script:CalibrationPendingFields) { $e.Remove($k) }
+                    Save-JuicerPacer $state
+                }
             } catch {
                 throw
             } finally {
                 Exit-JuicerLock $lock
             }
-            $out += New-JuicerFinding $area 'Ok' ('Verificado a {0} FPS' -f $Proposal.New) $d.Why
+            $out += New-JuicerFinding $area 'Ok' $(if ($d.HeldAt) { "Lo limita Reflex a $($d.HeldAt) FPS, no tu PC: el ritmo se queda en $($Proposal.New)" } else { 'Verificado a {0} FPS' -f $Proposal.New }) $d.Why
         }
         'Bajar' {
             $next = @{ Exe = $exe; Old = [int]$Proposal.New; New = [int]$d.Fps; Action = 'Bajar'; Why = [string]$d.Why; Signature = $sig; Fingerprint = $Proposal.Fingerprint; Previous = $Proposal.Previous; PreviousManual = $Proposal.PreviousManual }
@@ -1708,10 +1932,12 @@ function Get-JuicerCalibrationAge {
     $ago = if ($days -eq 0) { 'hoy' } elseif ($days -eq 1) { 'hace 1 día' } else { "hace $days días" }
     $changes = @($Changes | Where-Object { $_ })
     $stale = $days -ge 30 -or $changes.Count -gt 0
+    # After a new driver or a patch the game makes its shaders again, and the first run would come out worse than it is.
+    $again = if (@($changes | Where-Object { $_ -in $script:ShaderChangeNames }).Count -gt 0) { 'juega una partida y vuelve a calibrar' } else { 'vuelve a calibrar' }
     $a = @{
         Days = $days; Stale = $stale; Changes = $changes
         Text = "calibrado $ago a $Fps FPS"
-        Hint = $(if ($changes.Count -gt 0) { 'ha cambiado ' + ($changes -join ', ') + ' desde que se calibró: vuelve a calibrar' } elseif ($stale) { 'puede haber cambiado (parche, ajustes): vuelve a calibrar' } else { '' })
+        Hint = $(if ($changes.Count -gt 0) { 'ha cambiado ' + ($changes -join ', ') + " desde que se calibró: $again" } elseif ($stale) { 'puede haber cambiado (parche, ajustes): vuelve a calibrar' } else { '' })
     }
     # The same, as a sentence for the game page.
     $a.Sentence = $a.Text.Substring(0, 1).ToUpperInvariant() + $a.Text.Substring(1) + '.' + $(if ($stale) { ' ' + $a.Hint.Substring(0, 1).ToUpperInvariant() + $a.Hint.Substring(1) + '.' } else { '' })
@@ -1783,10 +2009,19 @@ function Get-JuicerPacerStateConflicts {
     }
     # G-SYNC as NVIDIA's panel has it, when the monitor is used with VRR.
     if ($Monitor -and (Resolve-JuicerMonitorUse $Monitor) -in 'VRR', 'EstroboSync') {
+        # Off for one game alone, by the person (what NVIDIA itself gives a game is there for a reason).
+        # With it off for all of them, that is said instead.
+        if ($State.NvVrrMode -ne 0) {
+            foreach ($l in @($Limits | Where-Object { $_.Fps })) {
+                if ((Get-JuicerGameVrrOff ([string]$l.Exe)) -ne 'Usuario') { continue }
+                $tip = Find-JuicerGameTip ([string]$l.Exe)
+                $out += New-JuicerFinding $area 'Bajo' ('{0}: G-SYNC está apagado sólo para este juego' -f $(if ($tip) { $tip.Name } else { [string]$l.Exe })) "En él la pantalla va a frecuencia fija, y forzar la sincronización vertical repetiría fotogramas: al ponerle el ritmo, Win Juicer la deja como la tenga el juego. Si no lo hiciste a propósito, panel de control de NVIDIA > Administrar la configuración 3D > Configuración de programa > este juego > «Tecnología del monitor».$script:NvPanelNote Si lo cambias, vuelve a ponerle el frame pacer."
+            }
+        }
         if ($State.NvVrrMode -eq 0) {
-            $out += New-JuicerFinding $area 'Medio' 'G-SYNC está desactivado en el panel de NVIDIA' 'Usas el monitor con frecuencia variable, pero el driver la tiene apagada: sin ella, el ritmo por debajo de los Hz da tirones de VSync. Panel de control de NVIDIA > Configurar G-SYNC > Activar G-SYNC, G-SYNC Compatible.'
+            $out += New-JuicerFinding $area 'Medio' 'G-SYNC está desactivado en el panel de NVIDIA' ('Usas el monitor con frecuencia variable, pero el driver la tiene apagada: sin ella, el ritmo por debajo de los Hz da tirones de VSync. Panel de control de NVIDIA > Configurar G-SYNC > Activar G-SYNC, G-SYNC Compatible.' + ' ' + (Get-JuicerVrrCheckText 'NVIDIA'))
         } elseif ($State.NvVrrMode -eq 1) {
-            $out += New-JuicerFinding $area 'Bajo' 'G-SYNC sólo en pantalla completa' 'Los juegos en «ventana sin bordes» se quedan sin frecuencia variable. Panel de control de NVIDIA > Configurar G-SYNC > «Activar para el modo ventana y pantalla completa». Si ves parpadeos en algún programa de escritorio, se le quita en su perfil.'
+            $out += New-JuicerFinding $area 'Bajo' 'G-SYNC sólo en pantalla completa' ('Los juegos en «ventana sin bordes» se quedan sin frecuencia variable. Panel de control de NVIDIA > Configurar G-SYNC > «Activar para el modo ventana y pantalla completa». Si ves parpadeos en algún programa de escritorio, se le quita en su perfil. ' + (Get-JuicerVrrCheckText 'NVIDIA'))
         }
     }
     # Stutter no pace can fix: shaders compiled again every time.
