@@ -8,6 +8,10 @@
     anterior, de modo que cualquier ajuste se puede deshacer, uno a uno o todos
     a la vez.
 
+    Código de salida: 0 si todo fue bien, 1 si algo falló o Windows no lo
+    mantuvo, 2 si la orden no es válida (o dos no van juntas) o hacía falta una
+    respuesta y no había nadie para darla.
+
 .PARAMETER Diagnostico
     Revisa el equipo, BIOS y overclock incluidos, y dice qué lo frena. No cambia nada.
 
@@ -142,6 +146,14 @@
     para juegos en ventana, Resizable BAR, plan de energía, batería y frecuencia
     del monitor, con una marca y el motivo en cada línea. No cambia nada.
 
+.PARAMETER Conexion
+    Prueba tu conexión en unos 15 segundos: latencia, variación y paquetes
+    perdidos hasta tu router y hasta internet, y qué significa. Antes dice a qué
+    dos direcciones contacta. No cambia ni guarda nada.
+
+.PARAMETER Novedades
+    Qué trae de nuevo cada versión de Win Juicer. No cambia nada.
+
 .PARAMETER Recomendado
     Aplica lo recomendado para este equipo según su hardware.
 
@@ -186,7 +198,14 @@
     comas: X, Reddit, Tumblr o cualquier dominio (ejemplo.com).
 
 .PARAMETER DeshacerTodo
-    Deshace todos los cambios de Win Juicer.
+    Deshace todos los cambios de Win Juicer. Antes los enseña y pregunta (con
+    -Si, no pregunta). Lo mismo con -Deshacer si son varios.
+
+.PARAMETER Desinstalar
+    Quita Win Juicer de este PC: enseña qué se va y qué se queda, pregunta (con
+    -Si, no), deshace sus cambios y borra sus tareas y sus carpetas. La
+    protección contra contenido adulto, si está activada, sigue funcionando.
+    Con -Simular, sólo enseña la lista.
 
 .PARAMETER Exportar
     Guarda en un archivo JSON lo que Win Juicer ha cambiado en este equipo.
@@ -196,9 +215,9 @@
 
 .PARAMETER Simular
     Muestra qué cambiaría, sin cambiar nada. Vale con -Recomendado, -Perfil,
-    -Aplicar, -QuitarApps, -Dns, -Importar, -Revisar, -Deshacer y -DeshacerTodo;
-    con cualquier otra acción que cambie algo, se niega antes de hacer nada
-    (código de salida 2).
+    -Aplicar, -QuitarApps, -Dns, -Importar, -Revisar, -Deshacer, -DeshacerTodo,
+    -Desinstalar y -Conexion (dice qué haría, sin mandar nada); con cualquier
+    otra acción que cambie algo, se niega antes de hacer nada (código de salida 2).
 
 .PARAMETER Si
     No pregunta. Los ajustes Extremo siguen necesitando -AceptoRiesgos.
@@ -264,6 +283,8 @@ param(
     [switch]$Revisar,
     [switch]$RestaurarDiario,
     [switch]$Estado,
+    [switch]$Conexion,
+    [switch]$Novedades,
     [switch]$Recomendado,
     [ValidateSet('Seguro', 'Rendimiento', 'Extremo')][string]$Perfil,
     [string[]]$Aplicar = @(),
@@ -272,6 +293,7 @@ param(
     [string[]]$Instalar = @(),
     [string[]]$Deshacer = @(),
     [switch]$DeshacerTodo,
+    [switch]$Desinstalar,
     [string]$Exportar,
     [string]$Importar,
     [switch]$Simular,
@@ -436,7 +458,13 @@ if (-not $admin -or ($window -and -not $sta)) {
 
 # Downloaded as a zip, every file carries the mark of the web; clearing it
 # once saves a security prompt next time. (With a signal, the process that opened this one has just done it.)
-if (-not $windowSignal) { Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
+if (-not $windowSignal) {
+    $marked = $false
+    # Outside Windows, or on a disk that is not NTFS, there are no marks to look at.
+    $mark = @{ LiteralPath = (Join-Path $PSScriptRoot 'WinJuicer.psm1'); Stream = 'Zone.Identifier'; ErrorAction = 'SilentlyContinue' }
+    try { $marked = $null -ne (Get-Item @mark) } catch { Write-Verbose 'Sin marca de internet' }
+    if ($marked) { Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
+}
 
 try { $Host.UI.RawUI.WindowTitle = 'Win Juicer' } catch { Write-Verbose 'Sin título de ventana' }
 

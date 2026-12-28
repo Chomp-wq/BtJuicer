@@ -254,6 +254,17 @@ function ConvertTo-JuicerArgumentString {
     $parts -join ' '
 }
 
+# True only in the runspace of a task of the window that just reads and can be cancelled
+# (Start-JuicerGuiTask sets it): when it is stopped, the tool it was waiting for goes with it, instead
+# of being left running with nobody to read it. Off everywhere else: what is changing something
+# (dism, winget, powercfg) is never cut halfway.
+$script:NativeStopsWithTask = $false
+
+function Stop-WinNativeProcess {
+    param([Parameter(Mandatory)]$Process, [string]$File)
+    try { $Process.Kill($true) } catch { try { $Process.Kill() } catch { Write-Verbose "No se pudo cerrar ${File}: $_" } }
+}
+
 # Runs a program and returns @{ Code; Output } (stdout then stderr, blank lines
 # dropped). A tool that hangs (nvidia-smi on a broken driver, winget waiting on
 # a source) must not freeze Win Juicer forever, so it is killed after
@@ -285,9 +296,18 @@ function Invoke-WinNative {
     # Read both pipes on their own so a full buffer cannot block the child.
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
-    $exited = if ($TimeoutSec -gt 0) { $p.WaitForExit($TimeoutSec * 1000) } else { $p.WaitForExit(); $true }
+    # In short waits: PowerShell cannot be stopped in the middle of a long one.
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $exited = $false
+    $waited = $false
+    try {
+        while (-not $exited -and ($TimeoutSec -le 0 -or $watch.Elapsed.TotalSeconds -lt $TimeoutSec)) { $exited = $p.WaitForExit(250) }
+        $waited = $true
+    } finally {
+        if (-not $waited -and $script:NativeStopsWithTask) { Stop-WinNativeProcess $p $File }
+    }
     if (-not $exited) {
-        try { $p.Kill($true) } catch { try { $p.Kill() } catch { Write-Verbose "No se pudo cerrar ${File}: $_" } }
+        Stop-WinNativeProcess $p $File
         [void]$p.WaitForExit(3000)
         $p.Dispose()
         return [pscustomobject]@{ Code = -1; Output = "Se agotó el tiempo de espera ($TimeoutSec s) y Win Juicer cerró «$File»." }

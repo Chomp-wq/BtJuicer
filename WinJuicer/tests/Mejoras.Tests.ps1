@@ -195,7 +195,8 @@ Describe 'Juegos ocultos' {
         Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $null }
         [void](Invoke-JuicerTweak (New-JuicerPriorityTweak $g[0].Exe))
         Set-JuicerGameHidden $g[0].Id $true
-        @(Get-JuicerJournalEntry (Read-JuicerJournal) "juego:prioridad:$($g[0].ExeName)").Count | Should -BeGreaterThan 0
+        # Not @(…).Count: with nothing in the journal, @($null) counts one and this could not fail.
+        Get-JuicerJournalEntry (Read-JuicerJournal) "juego:prioridad:$($g[0].ExeName)" | Should -Not -BeNullOrEmpty
     }
 }
 

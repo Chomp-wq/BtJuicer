@@ -1,6 +1,196 @@
 ﻿# Win Juicer
 
-Exprime Windows 10 y 11 para jugar y para cargar rápido, sin humo y con vuelta atrás.
+Pone a punto Windows 10 y 11 para jugar y para que cargue rápido: te dice qué
+frena a tu PC, cambia sólo lo que tú aceptas y **sus ajustes se pueden deshacer**. Lo
+poco que no tiene vuelta atrás, como la limpieza de archivos temporales, te lo dice antes.
+
+Es gratis. No hace falta instalarlo ni saber de informática.
+
+## Empieza en 3 pasos
+
+1. **Abre PowerShell.** Pulsa la tecla de Windows, escribe `powershell` y pulsa
+   Intro. Sale una ventana de texto; no hace falta abrirla como administrador.
+2. **Pega esta orden y pulsa Intro** (en esa ventana se pega con el botón derecho
+   del ratón o con Ctrl+V). Cuando Windows pregunte si quieres permitir los
+   cambios, pulsa **Sí**.
+
+   ```powershell
+   irm https://github.com/Chomp-wq/BtJuicer/releases/download/winjuicer/winjuicer.ps1 | iex
+   ```
+
+3. **Pulsa «Optimizar ahora»**, en la pestaña Empezar. Te enseña la lista de lo que
+   conviene a tu equipo y no cambia nada hasta que aceptas. Al terminar, reinicia
+   si te lo pide.
+
+Para volver a abrirlo otro día, pega la misma orden: siempre trae la última
+versión. Si prefieres un archivo, o no tener que pegar nada, mira
+[Abrirlo desde un zip](#abrirlo-desde-un-zip).
+
+**¿Algo no te convence?** Abre Win Juicer y ve a **Deshacer**: puedes devolver un
+cambio o todos, y cada cosa vuelve a como estaba antes de que Win Juicer la tocara
+por primera vez.
+
+**¿Sólo quieres mirar?** En la pestaña **Equipo** está el diagnóstico: dice qué
+conviene arreglar y no cambia nada.
+
+## Índice
+
+Para empezar:
+- [Problemas frecuentes](#problemas-frecuentes)
+- [Deshacer los cambios](#deshacer-los-cambios)
+- [Cómo quitar Win Juicer](#cómo-quitar-win-juicer)
+- [Volver a una versión anterior](#volver-a-una-versión-anterior)
+
+Para saber más:
+- [Qué es y qué no es](#qué-es-y-qué-no-es)
+- [Lo primero: lo que ningún programa puede arreglar](#lo-primero-lo-que-ningún-programa-puede-arreglar)
+- [Cómo se usa](#cómo-se-usa): [con el zip](#abrirlo-desde-un-zip), [las pestañas](#las-pestañas),
+  [el modo avanzado](#el-modo-avanzado), [el menú de texto](#el-menú-de-texto),
+  [qué se conecta a internet](#qué-se-conecta-a-internet) y
+  [la línea de órdenes](#desde-la-línea-de-órdenes)
+- [Recomendado para este equipo](#recomendado-para-este-equipo)
+- [Revisión de hardware, overclock y BIOS](#revisión-de-hardware-overclock-y-bios)
+- [Los tres perfiles](#los-tres-perfiles)
+
+[Qué hace](#qué-hace), con detalle:
+- Ajustes: [reparación](#reparación--deshacer-lo-que-otros-optimizadores-rompieron),
+  [energía](#energía), [juegos](#juegos), [audio](#audio), [interfaz](#interfaz),
+  [privacidad](#privacidad),
+  [segundo plano, disco y red](#segundo-plano-disco-y-red),
+  [actualizaciones](#actualizaciones),
+  [seguridad](#seguridad-ganancias-reales-costes-reales) y
+  [preferencias y componentes](#preferencias-y-componentes-a-la-carta)
+- Juegos: [tus juegos](#tus-juegos),
+  [medir FPS](#medir-fps-y-frametimes), [frame pacer](#frame-pacer),
+  [el monitor](#el-monitor), [listo para jugar](#listo-para-jugar) y
+  [ajuste fino](#ajuste-fino-undervolt-y-overclock)
+- Programas: [debloat](#debloat), [instalar](#instalar-programas) y
+  [programas de inicio](#programas-de-inicio)
+- [Protección contra contenido adulto](#protección-contra-contenido-adulto-opcional-y-para-siempre)
+- [DNS](#dns), [prueba de conexión](#probar-mi-conexión),
+  [qué ha cambiado](#qué-ha-cambiado-lo-que-windows-deshace),
+  [antes y después](#antes-y-después), [portátiles](#portátiles),
+  [exportar e importar](#exportar-e-importar) y [mantenimiento](#mantenimiento)
+- [Lo que no hace, y por qué](#lo-que-no-hace-y-por-qué)
+- [Cómo deshace](#cómo-deshace)
+- [Un detalle si tu cuenta no es de administrador](#un-detalle-si-tu-cuenta-no-es-de-administrador)
+
+Para quien programa: [estructura](#estructura), [estado](#estado) y [pruebas](#pruebas).
+
+## Problemas frecuentes
+
+**No se abre la ventana.** Espera un minuto: si no puede salir, Win Juicer lo
+intenta de otra manera y, si tampoco, sigue en un menú de texto con el que puedes
+hacer casi todo. También puedes pedir ese menú desde el principio: extrae el zip, haz clic
+derecho dentro de la carpeta (en Windows 10, con la tecla Mayús pulsada), elige «Abrir en
+Terminal» o «Abrir la ventana de PowerShell aquí» y escribe `.\WinJuicer.cmd -Consola`.
+
+**He pulsado «No» cuando pedía permiso.** No ha pasado nada: sin permiso de
+administrador, Win Juicer no se abre. Vuelve a pegar la orden y pulsa **Sí**.
+
+**«Falta el resto de Win Juicer».** Has abierto `WinJuicer.cmd` desde dentro del zip.
+Haz clic derecho en `WinJuicer.zip`, elige **Extraer todo** y ábrelo desde la carpeta
+nueva.
+
+**Windows o el antivirus avisan al abrir el archivo descargado.** Puede salir
+«Windows protegió su PC»: es el aviso para los archivos de internet que Windows no
+conoce. Si lo has bajado de la página de este proyecto, pulsa «Más información» y
+«Ejecutar de todas formas»; si no estás seguro de dónde salió, bórralo y usa la orden
+de una línea, que comprueba que la descarga es exactamente la publicada. No
+apagues el antivirus para usar Win Juicer.
+
+**«No se pudo descargar» o «La descarga no coincide con la publicada».** Comprueba
+tu conexión y repite la orden en unos minutos. Si no coincide, no se ejecuta nada.
+
+**«Este PC limita los scripts de PowerShell».** Pasa en ordenadores de empresa o de
+clase. Es una norma de quien lo administra: Win Juicer no puede funcionar ahí.
+
+**Instalar dice que falta winget.** Es la herramienta de Windows que descarga los
+programas. Abre Microsoft Store, busca **Instalador de aplicación** e instálalo o
+actualízalo.
+
+**Un juego falla o va peor desde que lo optimicé.** En la pestaña **Juegos**, pulsa el
+juego y activa el **modo prudente** (sólo el límite de FPS, nada más) o pulsa
+**Quitar lo de Win Juicer**. Si el juego está abierto, el ritmo de FPS se cambia al
+cerrarlo.
+
+**Algo de Windows ha dejado de funcionar como antes.** Ve a **Deshacer** y devuelve ese
+cambio, o todos. Algunos necesitan que reinicies, y te lo dice.
+
+**«El diario de cambios está dañado».** Es el archivo donde Win Juicer apunta cómo
+estaba todo. No lo borres: al abrirse ofrece recuperar la copia anterior. También
+puedes hacerlo desde el menú de texto (opción 11) o con `-RestaurarDiario`.
+
+**Me he quedado sin internet después de restablecer la red.** Si tu PC tenía una
+dirección IP puesta a mano, se ha borrado. Win Juicer guardó antes una copia: mira
+[Mantenimiento](#mantenimiento).
+
+**Quiero pedir ayuda.** En **Equipo**, **Guardar informe** deja un archivo de texto en
+el escritorio con el diagnóstico, sin tu nombre de usuario ni el de tu PC. Revísalo
+antes de publicarlo.
+
+## Deshacer los cambios
+
+En **Deshacer** está todo lo que ha cambiado Win Juicer. Marca lo que quieras devolver,
+o pulsa **Deshacer todo**: antes te enseña qué va a volver y qué no.
+
+- Si deshaces con un juego abierto, su ritmo de FPS se quita en cuanto lo cierras; lo
+  demás se deshace al momento.
+- Las apps de Windows que quitaste se vuelven a instalar desde Microsoft Store, con
+  internet. Las que Microsoft ya no ofrece puede que no se puedan recuperar: Win
+  Juicer lo dice antes de quitarlas y no las incluye en «Seleccionar las seguras».
+- **No se puede deshacer** lo que borra o repara cosas en el momento: la limpieza y el
+  resto de [Mantenimiento](#mantenimiento). Los programas que instalaste desde Win
+  Juicer se desinstalan aparte.
+- La [protección contra contenido adulto](#protección-contra-contenido-adulto-opcional-y-para-siempre)
+  no se quita: es para siempre a propósito, y se avisa antes de activarla.
+
+Antes de aplicar, Win Juicer intenta crear además un punto de restauración de
+Windows, y te dice si se ha podido. Los detalles, en [Cómo deshace](#cómo-deshace).
+
+## Cómo quitar Win Juicer
+
+Win Juicer no se instala como un programa normal, así que no sale en la lista de
+aplicaciones de Windows. Para quitarlo del todo, en la pestaña **Deshacer** pulsa
+**Quitar Win Juicer de este PC**. También está en el menú de texto (opción 19) y en
+la línea de órdenes (`-Desinstalar`).
+
+Primero te enseña qué se va y qué se queda, y pregunta. Si aceptas:
+
+1. **Deshace todos tus cambios.** Si alguno no se puede deshacer, o hay un juego
+   abierto que tiene que esperar, se para ahí, no borra nada y te dice por qué.
+2. **Quita lo suyo**: sus tareas de inicio de sesión, su copia en
+   `Archivos de programa`, lo que descargó la orden de una línea y sus datos
+   (ajustes de tus juegos, medidas, portadas, el diario y el registro). Las carpetas se
+   borran al cerrarse.
+
+Se queda:
+- Lo que instalaste con winget, lo que ya se limpió y los puntos de restauración.
+- La carpeta donde descomprimiste el zip, si lo usaste así: ésa bórrala tú.
+- **La protección contra contenido adulto, si la activaste.** Es para siempre: sigue
+  funcionando igual, con la tarea, la copia de Win Juicer y el registro que necesita.
+
+## Volver a una versión anterior
+
+Si una versión nueva te da problemas, puedes abrir otra: se guardan las 10 últimas. En la
+[página de descargas](https://github.com/Chomp-wq/BtJuicer/releases/tag/winjuicer)
+busca la que quieras (el número empieza por el año, el mes y el día) y pega la
+orden con ese número en lugar de `<versión>`:
+
+```powershell
+irm https://github.com/Chomp-wq/BtJuicer/releases/download/winjuicer/winjuicer-<versión>.ps1 | iex
+```
+
+Tus cambios no se pierden: todas usan el mismo diario. Si tienes activada la
+optimización automática de juegos o la protección contra contenido adulto, la copia
+que las mantiene no baja de versión, aunque abras una más antigua.
+
+Qué trae de nuevo cada versión está en [NOVEDADES.md](NOVEDADES.md) y dentro del
+programa, la primera vez que abres una versión y en el menú de texto (opción 18).
+
+---
+
+## Qué es y qué no es
 
 Funciona en **Windows 10 (22H2, compilación 19045) y en Windows 11**. Algunos
 ajustes sólo existen en Windows 11 (el menú contextual clásico, la barra de
@@ -12,18 +202,16 @@ Windows 11) y alguno hace más cosas en Windows 10 (la búsqueda de Inicio).
 La mayoría de «optimizadores» son una lista de claves de registro copiadas de
 foros: la mitad no hace nada y la otra mitad rompe algo. Win Juicer hace lo
 contrario. Cada ajuste dice **qué hace, qué ganas y qué te cuesta**, en ese
-orden y sin adornos; ninguno se aplica sin que lo veas; y **todo se puede
+orden y sin adornos; ninguno se aplica sin que lo veas; y **todos se pueden
 deshacer**, uno a uno o de golpe, porque antes de tocar nada guarda cómo
 estaba.
 
 La ventana se inspira en la [WinUtil de Chris Titus](https://github.com/ChrisTitusTech/winutil):
-pestañas, casillas, botones de «selección recomendada», interruptores de
+pestañas, casillas, botones de selección, interruptores de
 preferencias, plan de máximo rendimiento, DNS, debloat e instalación con
 winget. La diferencia está en lo que hay detrás: **lo recomendado lo decide el
 hardware de tu equipo**, no un perfil genérico de «sobremesa» o «portátil», y
 cada cambio va a un diario que lo puede deshacer.
-
----
 
 ## Lo primero: lo que ningún programa puede arreglar
 
@@ -49,41 +237,53 @@ y que busca exactamente eso, y te dice por orden qué merece la pena arreglar.
 
 ## Cómo se usa
 
-**En una línea**, como WinUtil: abre PowerShell y pega
+### Con una orden
 
-```powershell
-irm https://github.com/Chomp-wq/BtJuicer/releases/download/winjuicer/winjuicer.ps1 | iex
-```
+La orden de [Empieza en 3 pasos](#empieza-en-3-pasos), como WinUtil. Descarga la
+última versión, comprueba que el zip es exactamente el publicado (SHA256) y la abre
+como administrador. Se descarga y comprueba en cada arranque, así que no queda nada
+guardado que alguien pudiera cambiar para que se ejecute como administrador la
+próxima vez.
 
-Descarga la última versión, comprueba que el zip es exactamente el publicado
-(SHA256) y la abre como administrador. Se descarga y comprueba en cada
-arranque, así que no queda nada guardado que alguien pudiera cambiar para que
-se ejecute como administrador la próxima vez. Lo que se ejecuta como
-administrador nunca sale de una carpeta que un usuario normal pueda escribir:
-el zip baja a `%TEMP%`, pero el proceso ya elevado lo copia a una carpeta de
-`Archivos de programa` (`WinJuicer-descarga`), vuelve a calcular su SHA256 sobre
-esa copia y sólo entonces lo descomprime y lo ejecuta; si alguien cambia el zip
-entre medias, no coincide y no se ejecuta nada. Si cancelas la ventana de
-permisos (UAC) lo dice y borra lo descargado, y la descarga tiene tiempo máximo. Las carpetas de versiones anteriores sólo se borran pasados 7 días. La release la publica el CI
-desde la rama principal, con todas las pruebas en verde.
+Lo que se ejecuta como administrador nunca sale de una carpeta que un usuario
+normal pueda escribir: el zip baja a `%TEMP%`, pero el proceso ya elevado lo copia a
+una carpeta de `Archivos de programa` (`WinJuicer-descarga`), vuelve a calcular su
+SHA256 sobre esa copia y sólo entonces lo descomprime y lo ejecuta; si alguien
+cambia el zip entre medias, no coincide y no se ejecuta nada. Cada versión lleva su
+propio arrancador, que descarga el zip con su mismo número: publicar una versión
+nueva no estropea la descarga de quien está usando la anterior. Si cancelas la
+ventana de permisos (UAC) lo dice y borra lo descargado, y la descarga tiene tiempo
+máximo. Las carpetas de versiones anteriores sólo se borran pasados 7 días.
 
-**O sin internet**: descarga la carpeta `WinJuicer` (o el `WinJuicer.zip` de la
-release) y haz doble clic en **`WinJuicer.cmd`**. Pide permisos de
-administrador y abre la ventana. Una copia descargada de la release sabe qué
-versión es: al abrirse mira si hay otra más nueva (lee la versión del
-arrancador publicado, 3 KB, nada más) y, si la hay, lo dice arriba con dos
-botones: **Actualizar ahora** y «Copiar la orden». Actualizar ahora **pregunta
-antes**, enseña la orden y, si dices que sí, abre una PowerShell nueva que
-ejecuta exactamente esa orden publicada, la que comprueba el SHA256 (ver arriba),
-y cierra Win Juicer; no actualiza nunca en silencio, y sólo acepta una orden con
-la forma de la publicada. En el menú de la consola es la opción **A**, con la
-misma pregunta.
+Las versiones las publica GitHub Actions desde la rama principal, y sólo si han
+salido bien el análisis del código, las pruebas en Windows (con Windows PowerShell
+5.1 y con PowerShell 7) y la prueba de la protección en un navegador Brave de verdad.
+Después descarga lo que acaba de publicar y comprueba que es lo que debe ser. Las
+versiones se numeran `año.mes.día.número`, y Win Juicer las enseña por su fecha.
+
+### Abrirlo desde un zip
+
+Descarga `WinJuicer.zip` de la
+[página de descargas](https://github.com/Chomp-wq/BtJuicer/releases/tag/winjuicer),
+extráelo entero (clic derecho, «Extraer todo») y haz doble clic en
+**`WinJuicer.cmd`**. Pide permisos de administrador y abre la ventana.
+
+Una copia descargada así sabe qué versión es: al abrirse mira si hay otra más nueva
+(lee la versión del arrancador publicado, un archivo pequeño, nada más) y, si la hay,
+lo dice arriba con dos botones: **Actualizar ahora** y «Copiar la orden». Actualizar
+ahora **pregunta antes**, enseña la orden y, si dices que sí, abre una PowerShell
+nueva que ejecuta exactamente esa orden publicada, la que comprueba el SHA256 (ver
+arriba), y cierra Win Juicer; no actualiza nunca en silencio, y sólo acepta una orden
+con la forma de la publicada. En el menú de texto es la opción **A**, con la misma
+pregunta. La primera vez que abres una versión, una tarjeta te cuenta sus novedades.
+
+### La ventana sencilla
 
 La ventana empieza **sencilla**, para que cualquiera pueda usarla: la pestaña
 **Empezar** tiene cuatro botones grandes, en palabras normales:
 - **Optimizar Windows**: aplica sólo lo que conviene a tu equipo (nada del
-  nivel Extremo), con un punto de restauración antes. Una pregunta y listo: la
-  pregunta lista los ajustes (los ocho primeros y «y N más»), marca los que
+  nivel Extremo). Antes intenta crear un punto de restauración. Una pregunta y listo:
+  la pregunta lista los ajustes (los ocho primeros y «y N más»), marca los que
   necesitan reiniciar o volver a entrar y lo dice una vez al final.
 - **Mis juegos**: la galería de tus juegos (abajo).
 - **Revisar mi PC**: el diagnóstico, con cuántas cosas conviene arreglar.
@@ -91,13 +291,16 @@ La ventana empieza **sencilla**, para que cualquiera pueda usarla: la pestaña
   se va a revertir (los ocho primeros y «y N más») y lo que no puede deshacer
   y se queda: la protección contra contenido adulto, la limpieza y el resto de
   Mantenimiento, los programas instalados con winget y los puntos de
-  restauración. Las apps quitadas se reinstalan desde Microsoft Store (con
-  internet).
+  restauración. Si siguen activas las tareas que optimizan los juegos nuevos o vigilan
+  tu ajuste fino, lo dice y pregunta si las quita también. Las apps quitadas se
+  reinstalan desde Microsoft Store (con internet).
 
 Con eso, más **Equipo**, **Juegos** y **Deshacer**, no hace falta nada más.
 
 Debajo, **Protección contra contenido adulto**: opcional y para siempre (ver
 más abajo).
+
+### El modo avanzado
 
 **Modo avanzado**, la casilla de arriba a la derecha, es para quien sabe lo que
 toca: añade el resto de pestañas y abre **Ajustes**, donde eliges una a una las
@@ -124,23 +327,27 @@ optimizaciones. Se recuerda para la próxima vez.
   se confirman por separado, y las apps que tu equipo usa (Xbox con Game Pass,
   la Game Bar en un Ryzen X3D de dos CCD…) se saltan y lo dice.
 
-Las pestañas:
+### Las pestañas
 
-| Pestaña | Qué tiene |
+Las cuatro primeras están siempre; el resto aparece con el **modo avanzado**.
+
+| Pestaña | Para qué es |
 |---|---|
-| **Empezar** | Los cuatro botones de arriba, con el estado de cada cosa; «Listo para jugar» (abajo) y, sólo si Windows ha deshecho algo tuyo, «Qué ha cambiado». |
-| **Equipo** | El hardware detectado y el diagnóstico completo, BIOS y overclock incluidos. Botones «Aplicar lo recomendado para este equipo», «Guardar informe» (un .txt en el escritorio, para guardarlo o pedir ayuda en un foro) y «Medir antes y después». |
+| **Empezar** | Los cuatro botones de arriba, con el estado de cada cosa; «Listo para jugar», las novedades cuando estrenas versión y, sólo si Windows ha deshecho algo tuyo, «Qué ha cambiado». |
+| **Equipo** | El hardware detectado y el diagnóstico completo, BIOS y overclock incluidos. «Aplicar lo recomendado para este equipo», «Guardar informe» (un .txt en el escritorio, para guardarlo o pedir ayuda en un foro; sin tu nombre de usuario ni el del PC), «Medir antes y después» y «Probar mi conexión». |
+| **Juegos** | La galería de tus juegos, con sus portadas, que encuentra solo. «Optimizar todos» en un clic, o pulsa un juego para su página: frame pacer (fluidez o latencia, ritmo automático o el tuyo, calibrar), gráfica potente, prioridad por encima de lo normal, modo prudente, medir FPS y frametimes, cómo ha ido el juego con el tiempo, y qué poner dentro del juego. En «Mi pantalla y el frame pacer…», cómo usas el monitor y si es OLED, el motor y, con todas las opciones, medir cualquier juego y las exclusiones de Defender. |
+| **Deshacer** | Todo lo que ha cambiado Win Juicer, para devolverlo a como estaba, y «Quitar Win Juicer de este PC». |
 | **Ajustes** | Todos los ajustes en una lista, para elegirlos uno a uno (arriba). Selección rápida: *Para este equipo* · *Seguro* · *Rendimiento* · *Extremo*. A la derecha, los detalles del ajuste; las preferencias (tema oscuro, extensiones…), el plan de máximo rendimiento y el DNS; y los perfiles: guardar y cargar tu selección, y *Exportar lo aplicado…* e *Importar…* para llevar tu configuración a otro PC. |
+| **Arranque** | Lo que arranca solo con Windows, con el mismo interruptor del Administrador de tareas, y qué es cada cosa: prescindible, opcional o necesaria. Botón para desactivar de golpe los prescindibles. Junto a cada uno, los segundos que Windows midió que retrasó el arranque (abajo). |
 | **Debloat** | Las apps que vienen con Windows y siguen instaladas, una a una, con lo que es cada una. |
 | **Instalar** | Programas habituales con winget: lanzadores de juegos, navegadores, herramientas de hardware. |
-| **Arranque** | Lo que arranca solo con Windows, con el mismo interruptor del Administrador de tareas, y qué es cada cosa: prescindible, opcional o necesaria. Botón para desactivar de golpe los prescindibles. Junto a cada uno, los segundos que Windows midió que retrasó el arranque (abajo). |
-| **Juegos** | La galería de tus juegos, con sus portadas, que encuentra solo. «Optimizar todos» en un clic, o pulsa un juego para su página: frame pacer (fluidez o latencia, ritmo automático o el tuyo, calibrar), gráfica potente, prioridad por encima de lo normal, modo prudente, medir FPS y frametimes, y qué poner dentro del juego. En «Mi pantalla y el frame pacer…», cómo usas el monitor, el motor y, con todas las opciones, medir cualquier juego y las exclusiones de Defender. |
-| **Mantenimiento** | Limpieza, TRIM, DISM y SFC, restablecer la red y Windows Update, componentes de Windows. |
-| **Deshacer** | Todo lo que ha cambiado Win Juicer, para devolverlo a como estaba. |
+| **Mantenimiento** | Limpieza, TRIM, DISM y SFC, restablecer la red y Windows Update, un punto de restauración, componentes de Windows y el registro de lo que ha hecho Win Juicer. |
+| **Ajuste fino** | Undervolt del procesador y overclock de la gráfica: por dónde empezar con tus componentes, apuntar lo que has puesto y que te avise si se pierde. |
 | **No hacemos** | Los «trucos» que circulan, y por qué no. |
 
 Lo lento (leer el hardware, el diagnóstico, aplicar) va en segundo plano, y la
-barra de estado dice qué está haciendo. La ventana no se deja cerrar mientras
+barra de estado dice qué está haciendo. Una medida de FPS se puede parar con
+**Cancelar**. La ventana no se deja cerrar mientras
 está aplicando un cambio, para que nada quede a medias. Lo muy largo (winget, DISM, SFC) se abre
 en su propia ventana para que veas su progreso.
 
@@ -149,35 +356,76 @@ Atajos: **Esc** borra lo escrito en un buscador y vuelve de la página de un
 juego a la galería, **Ctrl+F** lleva al buscador de la pestaña (juegos, ajustes
 o programas) y **F5** vuelve a leer la pestaña.
 
-Si prefieres la consola, o la ventana no puede abrirse, `WinJuicer.cmd -Consola`
-abre el menú de texto, con lo mismo:
+Se abre sin ninguna ventana negra detrás. Si en 40 segundos no ha salido, se abre a
+la manera de antes, con ella; y si quieres verla siempre (para ver un error, por
+ejemplo), pon la variable de entorno `WINJUICER_CONSOLA_VISIBLE=1`.
+
+### El menú de texto
+
+Si prefieres la consola, `WinJuicer.cmd -Consola` abre el menú de texto. Es también lo
+que sale cuando la ventana no puede abrirse:
 
 ```
-   1  Diagnóstico          hardware, overclock y BIOS: qué frena a este equipo
-   2  Recomendado          lo que conviene a este equipo, según su hardware
-   3  Perfiles             Seguro · Rendimiento · Extremo
-   4  Ajustes uno a uno    estado, ganancia y coste; preferencias y componentes
-   5  Debloat              las apps que vienen con Windows, una a una
-   6  Programas de inicio  lo que arranca solo con Windows
-   7  Juegos               GPU, prioridad y exclusiones de Defender
-   8  Red y DNS            elegir servidor DNS
-   9  Instalar programas   con winget: lanzadores, navegadores, herramientas
-  10  Mantenimiento        limpieza, TRIM, reparar Windows, la red y Windows Update
-  11  Deshacer             todo, o cambio a cambio
-  12  Lo que no hacemos    los «trucos» que circulan, y por qué no
+   1  Diagnóstico                         hardware, overclock y BIOS: qué frena a este equipo
+   2  Recomendado                         lo que conviene a este equipo, según su hardware
+   3  Perfiles                            Seguro · Rendimiento · Extremo
+   4  Ajustes uno a uno                   estado, ganancia y coste; preferencias y componentes
+   5  Debloat                             las apps que vienen con Windows, una a una
+   6  Programas de inicio                 lo que arranca solo con Windows
+   7  Juegos                              tus juegos, frame pacer, medir FPS, gráfica y Defender
+   8  Red y DNS                           elegir servidor DNS
+   9  Instalar programas                  con winget: lanzadores, navegadores, herramientas
+  10  Mantenimiento                       limpieza, TRIM, reparar Windows, la red y Windows Update
+  11  Deshacer                            todo, o cambio a cambio
+  12  Lo que no hacemos                   los «trucos» que circulan, y por qué no
+  13  Antes y después                     arranque, procesos y memoria: qué han cambiado los ajustes
+  14  Ajuste fino                         undervolt de CPU y overclock de GPU para tus componentes, y vigilarlos
+  15  Protección contra contenido adulto  opcional y para siempre: bloquea el porno y sus atajos
+  16  Listo para jugar                    Modo juego, HAGS, Resizable BAR, energía, monitor: de un vistazo
+  17  Probar mi conexión                  latencia, variación y cortes hasta tu router y hasta internet
+  18  Novedades                           qué trae de nuevo cada versión
+  19  Quitar Win Juicer de este PC        deshace tus cambios y se borra; antes enseña qué se va y qué se queda
+   0  Salir
 ```
 
-Una opción que no existe se dice («Opción no válida: x») y vuelve a pedir; si la
+Hace casi todo lo que la ventana, no todo: la galería con portadas, elegir otro `.exe`
+para un juego y guardar o cargar una selección propia, por ejemplo, son sólo de ella.
+En los submenús, **0** vuelve atrás y, además de los números:
+
+- **Diagnóstico**: **G** guarda el informe.
+- **Perfiles**: **V** (o **V 2**, para el segundo) enseña qué cambiaría sin cambiar
+  nada, **E** exporta tu configuración e **I** importa una.
+- **Ajustes uno a uno**: vale el número o el identificador (`juegos.hags`).
+- **Juegos**: 1 tus juegos, 2 frame pacer, 3 medir FPS, 4 configurar un juego, 5 los ya
+  configurados, 6 exclusiones de Defender y 7 optimizar solos los juegos nuevos.
+- **Mantenimiento**: 7 crea un punto de restauración.
+- **Deshacer**: **T** para todo y, si Windows ha deshecho algo tuyo, **V** para volver
+  a aplicarlo.
+
+Una opción o un número que no existe se dice y vuelve a pedir; si la
 entrada se cierra (una tubería que acaba), los menús salen en vez de repetirse.
 
-Debajo salen también **Antes y después**, **Ajuste fino**, **Protección contra
-contenido adulto** y **Listo para jugar** (16), la misma tarjeta de Empezar. Si
-Windows ha deshecho algo tuyo, el menú lo dice y **Deshacer** ofrece volver a
-aplicarlo (V).
+### Qué se conecta a internet
 
-No se queda residente ni se conecta a internet salvo para lo que lo necesita
-(winget, reinstalar una app de la Tienda, .NET 3.5). Funciona con Windows
-PowerShell 5.1, la que ya trae Windows 10 y 11, y también con PowerShell 7.
+Win Juicer no envía estadísticas de uso, ni tu diagnóstico, a ningún sitio. Sólo usa
+internet para:
+- descargar Win Juicer con la orden de una línea y, al abrirse, mirar si hay una
+  versión nueva (GitHub);
+- instalar y desinstalar programas con winget, y reinstalar apps de Microsoft Store;
+- descargar de Windows Update .NET 3.5, si lo pides;
+- las portadas de tus juegos que no estén ya en tu PC (Steam, Epic o GOG);
+- PresentMon, la primera vez que mides un juego (GitHub);
+- **Probar mi conexión**, cuando la pulsas: tu router y 1.1.1.1 (Cloudflare);
+- y, si la activas, la protección contra contenido adulto: consulta al DNS filtrado que
+  usa todo el equipo.
+
+Tampoco se queda abierto al cerrarlo. Lo único que sigue después son tareas de
+Windows, y sólo si activas lo que las necesita: optimizar los juegos nuevos y vigilar
+tu ajuste fino (un momento al iniciar sesión), el audio de baja latencia (abierto
+mientras lo tengas puesto) y la protección contra contenido adulto.
+
+Funciona con Windows PowerShell 5.1, la que ya trae Windows 10 y 11, y también con
+PowerShell 7.
 
 ### Desde la línea de órdenes
 
@@ -191,6 +439,8 @@ PowerShell 5.1, la que ya trae Windows 10 y 11, y también con PowerShell 7.
 .\WinJuicer.ps1 -Revisar                               # qué ha deshecho Windows de lo que aplicaste (no cambia nada)
 .\WinJuicer.ps1 -Revisar -Si                           # y volver a aplicarlo (los Extremo, con -AceptoRiesgos)
 .\WinJuicer.ps1 -Estado                                # «Listo para jugar»: Modo juego, HAGS, Resizable BAR, energía, monitor
+.\WinJuicer.ps1 -Conexion                              # latencia, variación y cortes hasta tu router y hasta internet (unos 15 s)
+.\WinJuicer.ps1 -Novedades                             # qué trae de nuevo cada versión
 .\WinJuicer.ps1 -RestaurarDiario                       # diario dañado: restaura la copia anterior (diario.1.json)
 .\WinJuicer.ps1 -Medir                                  # antes y después: comparado con la medida inicial
 .\WinJuicer.ps1 -MedirJuego 60                          # FPS y frametimes de lo que juegues (empieza en 10 s)
@@ -227,21 +477,31 @@ PowerShell 5.1, la que ya trae Windows 10 y 11, y también con PowerShell 7.
 .\WinJuicer.ps1 -Importar C:\mi-config.json -Simular    # en otro PC: qué haría
 .\WinJuicer.ps1 -Deshacer ui.menu
 .\WinJuicer.ps1 -Deshacer ui.menu -Simular            # qué volvería, sin deshacer nada
-.\WinJuicer.ps1 -DeshacerTodo
+.\WinJuicer.ps1 -DeshacerTodo                           # enseña qué se deshará y pregunta antes
+.\WinJuicer.ps1 -DeshacerTodo -Si                       # sin preguntar (en un script, hace falta)
 .\WinJuicer.ps1 -DeshacerTodo -Simular                  # lo que se deshará, sin tocar nada
+.\WinJuicer.ps1 -Desinstalar                            # quita Win Juicer: enseña qué se va y qué se queda, y pregunta
+.\WinJuicer.ps1 -Desinstalar -Simular                   # sólo esa lista
 .\WinJuicer.ps1 -Consola                                # el menú de texto en lugar de la ventana
 ```
 
 `-Simular` enseña qué cambiaría sin cambiar nada con `-Recomendado`, `-Perfil`,
-`-Aplicar`, `-QuitarApps`, `-Dns`, `-Importar`, `-Revisar`, `-Deshacer` y
-`-DeshacerTodo`. Con cualquier otra acción que cambie algo o escriba un archivo
+`-Aplicar`, `-QuitarApps`, `-Dns`, `-Importar`, `-Revisar`, `-Deshacer`,
+`-DeshacerTodo` y `-Desinstalar` (y con `-Conexion` dice a quién contactaría, sin
+probar nada). Con cualquier otra acción que cambie algo o escriba un archivo
 (`-LimitarFps`, `-OptimizarJuegos`, `-Instalar`, `-ProteccionAdultos`, `-Exportar`…)
 se niega antes de hacer nada («-Simular no vale con -X: no puede enseñarse sin
 hacerlo») y sale con 2.
 
+Los cambios se pueden pedir juntos (`-Perfil Seguro -Dns Cloudflare -QuitarApps …`),
+y `-ModoMonitor`, `-PantallaOled` y `-MotorPacer` van con `-LimitarFps`,
+`-CalibrarJuego` u `-OptimizarJuegos`. Cualquier otra pareja de acciones se rechaza
+antes de tocar nada, en vez de hacer sólo una: ejecútalas una detrás de otra.
+
 Los ajustes del nivel Extremo y las apps marcadas «con cuidado» se confirman
 siempre uno a uno; sin preguntas, sólo con `-AceptoRiesgos`. Código de salida:
-0 si todo fue bien, 1 si algún ajuste falló, 2 si un argumento no es válido.
+0 si todo fue bien, 1 si algo falló o Windows no lo mantuvo, 2 si la orden no es
+válida o hacía falta una respuesta y no había nadie para darla.
 Estos códigos valen desde una consola de administrador: desde una que no lo es,
 Win Juicer se vuelve a abrir con permisos elevados en otra ventana y la
 original sale con 0 sin esperar el resultado.
@@ -288,9 +548,10 @@ Windows guarda las pruebas, y Win Juicer las lee:
 - **Estabilidad del overclock** en los últimos 30 días: errores de hardware
   WHEA (procesador, memoria, PCIe), pantallazos azules con su código y la causa
   habitual (`WHEA_UNCORRECTABLE_ERROR`, `CLOCK_WATCHDOG_TIMEOUT`,
-  `MEMORY_MANAGEMENT`…), apagados inesperados, cuelgues del driver de la
-  gráfica, y las veces que el firmware frenó el procesador por temperatura o
-  potencia.
+  `MEMORY_MANAGEMENT`…), apagados inesperados, reinicios de la gráfica (los que
+  apunta Windows, los que apunta el driver de NVIDIA y los del informe de errores de
+  Windows), y las veces que el firmware frenó el procesador por temperatura o
+  potencia. Si no ha podido leer todo el registro, no dice «sin errores».
 - **La edad del driver de la gráfica**: avisa a los seis meses en una NVIDIA, una
   AMD dedicada o una Intel Arc (sacan drivers para los juegos nuevos cada pocas
   semanas) y al año en una integrada; para tarjetas que el fabricante ya sólo
@@ -298,7 +559,8 @@ Windows guarda las pruebas, y Win Juicer las lee:
   como dato: su último driver puede ser el actual. Con la web de descarga del fabricante
   (nvidia.com/drivers, amd.com/support, intel.com/content/www/us/en/support/detect.html).
 - **El plan de energía**: si limita el procesador por debajo del 100 % o tiene
-  el turbo desactivado, cosa que algunas guías recomiendan y cuesta mucho.
+  el turbo desactivado, cosa que algunas guías recomiendan y cuesta mucho. Lo
+  arregla el ajuste «Quitar el límite del procesador enchufado», de Reparación.
 - **BIOS y microcódigo**: Core de 13.ª/14.ª generación sin el microcódigo 0x12B
   que corrige su degradación; BIOS de AM5 anteriores a la corrección del voltaje
   SoC con EXPO; el fTPM de AMD que da tirones con BIOS antiguas; BIOS de hace
@@ -323,8 +585,13 @@ Windows guarda las pruebas, y Win Juicer las lee:
   si un NVMe pasa de 70 °C (y baja velocidad para protegerse) y lecturas que el
   disco no pudo recuperar.
 - **Soporte de Windows**: hasta cuándo recibe parches de seguridad tu versión
-  y edición (24H2 en Home y Pro dejó de recibirlos en octubre de 2026; Windows
-  10, en octubre de 2025). Si una directiva `TargetReleaseVersion` te ata a una
+  y edición. En Windows 11 Home y Pro, 24H2 dejó de recibirlos el 13 de octubre de
+  2026; 25H2 los recibe hasta el 12 de octubre de 2027; 26H2, hasta el 10 de octubre
+  de 2028; y 26H1, que sólo viene en equipos nuevos, hasta el 14 de marzo de 2028. Windows
+  10 dejó de recibirlos el 14 de octubre de 2025, salvo los equipos inscritos en las
+  actualizaciones de seguridad extendidas (**ESU**), que siguen hasta el 12 de octubre
+  de 2027; hace falta la versión 22H2, y Win Juicer no puede saber si el tuyo está
+  inscrito. Si una directiva `TargetReleaseVersion` te ata a una
   versión antigua (algunas herramientas de «debloat» la ponen) o tienes las
   versiones nuevas retrasadas, lo dice, y entonces no recomienda retrasarlas.
 - **Combinaciones**: lo que sólo se ve mirando las piezas juntas.
@@ -347,10 +614,17 @@ Windows guarda las pruebas, y Win Juicer las lee:
     se cambia a sólo la dedicada (MUX) según la marca.
   - Un **procesador híbrido de Intel en Windows 10**, sin Thread Director.
 
+**Guardar informe** lo deja en el escritorio como
+`WinJuicer-diagnostico-<fecha>.txt`, con la versión de Win Juicer y sin tu nombre de
+usuario ni el del PC. Win Juicer recuerda además qué salió en las últimas revisiones
+(las 20 últimas, en `revisiones.json`) para decirte, al terminar, cuántas cosas quedan
+por arreglar respecto a la vez anterior.
+
 ## Los tres perfiles
 
 Cada nivel incluye los anteriores. Lo «a la carta» (preferencias, componentes,
-OneDrive) no está en ningún perfil: sólo se aplica si lo eliges.
+OneDrive y los ajustes que lo dicen en las tablas de abajo) no está en ningún perfil:
+sólo se aplica si lo eliges.
 
 | Perfil | Qué cuesta |
 |---|---|
@@ -368,25 +642,28 @@ nada de verdad (las animaciones) es «bajo», no «medio».
 
 ### Reparación — deshacer lo que otros «optimizadores» rompieron
 
-Sólo actúan si encuentran el problema; si todo está bien, no escriben nada.
+Sólo actúan si encuentran el problema; si todo está bien, no escriben nada. Todas son
+del nivel Seguro menos la última, que es a la carta.
 
 | Ajuste | Impacto |
 |---|---|
 | Reactivar SysMain (Superfetch) | Medio |
 | Restaurar el archivo de paginación, si no hay ninguno | Alto |
 | Activar TRIM en los SSD | Alto |
-| Quitar `useplatformclock` (HPET forzado) del arranque | Medio |
+| Quitar los ajustes de reloj de arranque que ponen las guías (`useplatformclock`, `useplatformtick`, `disabledynamictick`, `tscsyncpolicy`) | Medio |
 | Desactivar `LargeSystemCache` | Medio |
 | No vaciar la paginación en cada apagado | Medio |
 | Reactivar el ajuste automático de TCP (descargas lentas) | Alto |
-| Reactivar Windows Update | Bajo |
+| Reactivar IPv6 | Bajo |
+| Reactivar Windows Update (servicios y directivas que lo apagan; las de una empresa no se tocan) | Bajo |
 | Reactivar la precarga de programas (Prefetch) | Medio |
 | Reactivar la compresión de memoria (no en Windows Server, donde viene apagada) | Medio |
 | Reactivar BITS y Optimización de distribución (descargas de la Tienda, Game Pass y Windows Update) | Bajo |
 | Reactivar los servicios de Xbox (inicio de sesión de Game Pass, partidas en la nube, mandos) | Bajo |
 | Reactivar la caché de fuentes (FontCache) | Bajo |
-| Reactivar la optimización semanal de unidades (TRIM del espacio libre en SSD) | Medio |
+| Reactivar la optimización semanal de unidades (TRIM del espacio libre en SSD) y el mantenimiento automático | Medio |
 | Quitar `TdrLevel = 0`: que la gráfica se recupere de un cuelgue en vez de congelar el PC | Bajo |
+| Quitar el límite del procesador enchufado, si el plan de energía que usas lo limita o tiene el turbo apagado (a la carta: puede que lo bajaras tú a propósito) | Alto |
 
 ### Energía
 
@@ -395,8 +672,14 @@ Sólo actúan si encuentran el problema; si todo está bien, no escriben nada.
 | Plan «Win Juicer»: Máximo rendimiento, sin aparcar núcleos ni ahorro en PCIe/USB/disco | Rendimiento | Medio |
 | Modo de energía «Mejor rendimiento» (cualquier equipo con el plan Equilibrado) | Rendimiento | Medio |
 | Sin limitación de energía para programas en segundo plano | Rendimiento | Bajo |
-| Inicio rápido, con el archivo de hibernación reducido | Seguro | Medio |
+| Inicio rápido | Seguro | Medio |
 | Hibernar tras 3 horas de suspensión con batería (sólo portátiles con hibernación; a la carta) | A la carta | Bajo |
+
+**Lo que ocupa el Inicio rápido.** Necesita el archivo de hibernación. Si no lo había,
+Win Juicer crea el completo en los portátiles (alrededor del 40 % de tu RAM, en disco) y el
+reducido en los sobremesas (alrededor del 20 %), que basta para arrancar rápido pero no para
+hibernar. «Hibernar tras 3 horas» amplía el reducido al completo si hace falta, mirando
+antes que quepa.
 
 El plan propio parte del «Máximo rendimiento» (Ultimate Performance) de
 Windows y tiene un GUID fijo: ejecutar la herramienta dos veces no crea dos
@@ -427,11 +710,11 @@ ajuste de energía recomendado, en lugar del plan. Win Juicer no cuenta como
 | Modo juego | Seguro | Bajo |
 | Programación de GPU acelerada por hardware (desde Windows 10 2004) | Seguro | Bajo |
 | Optimizaciones para juegos en ventana (modelo flip en DX10/11) | Seguro | Medio |
-| Reserva multimedia para segundo plano al 10 % | Seguro | Bajo |
 | Frecuencia variable (VRR) también en juegos que no la piden | Rendimiento | Medio |
 | Sin grabación en segundo plano de Xbox Game Bar | Rendimiento | Medio |
 | Sin aceleración del ratón | Rendimiento | Bajo |
 | Sin atajos de Teclas especiales (Mayús ×5) | Rendimiento | Bajo |
+| Reserva multimedia para segundo plano al 10 % (casi nunca se nota, y puede dar chasquidos en el audio) | A la carta | Bajo |
 
 Y por juego, desde la pestaña **Juegos** (o el menú Juegos de la consola): GPU
 de alto rendimiento y prioridad por encima de lo normal para un `.exe`, y exclusiones de Microsoft
@@ -519,16 +802,22 @@ Juicer encuentra solo:
 - Epic, por los suyos (una instalación a medias no cuenta).
 - GOG, por el registro.
 - Xbox/Game Pass, por su `MicrosoftGame.config` (el ejecutable `Game`, no un
-  ayudante de arranque).
-- EA, Ubisoft, Battle.net, Riot, Rockstar, HoYoverse, Bethesda y Wargaming,
+  ayudante de arranque), también si elegiste otra carpeta para instalarlos.
+- EA, Ubisoft, Battle.net, Riot, Rockstar, HoYoverse, Bethesda, Wargaming y otros
+  editores (Gaijin, Grinding Gear Games, Battlestate Games, Square Enix…),
   por sus desinstaladores. Los lanzadores no cuentan como juegos, ni tampoco los
   anti-trampas (Vanguard, Easy Anti-Cheat, BattlEye) ni los agentes de
   actualización o de informe de errores.
+- Roblox y Minecraft (Java), por sus carpetas. Minecraft usa el programa de Java, que es
+  de muchos otros: se puede medir y darle la gráfica potente, pero no el frame pacer
+  ni la prioridad, que les tocarían a todos.
 
 Para cada uno busca el `.exe` que se ejecuta de verdad: el que declara la
 tienda o, si no lo dice, el `*-Win64-Shipping.exe` de los juegos Unreal o el
 ejecutable principal con su nombre, nunca un desinstalador, un lanzador o un
-informe de errores. Lo recuerda, y con «Cambiar .exe…» eliges otro.
+informe de errores. En algunos (World of Warcraft, Call of Duty…) sabe además dónde
+mirar. Lo recuerda, y con «Cambiar .exe…» eliges otro. Si el `.exe` de un juego cambia, lo
+que tenía puesto pasa al nuevo.
 
 Un mismo juego sale **una sola vez**: si su tienda (Steam, Epic, GOG, Xbox) y el
 registro de desinstalación (EA, Ubisoft, Battle.net, Riot…, o el lanzador del
@@ -552,7 +841,8 @@ Xbox…), con un buscador. Cada juego lleva su portada:
   sólo si lo que llega empieza como un JPEG
   o un PNG de tamaño normal. Lo que no existe (404) no se vuelve a buscar en
   una semana; si no hay conexión, o Epic todavía no tiene su catálogo o no lista
-  el juego, no se apunta nada y se reintenta.
+  el juego, no se apunta nada y se reintenta. Sin internet, la galería no espera por
+  cada portada: las busca cuando vuelve la conexión.
 - Si no hay portada, el icono del propio `.exe` sobre un color.
 
 Todo queda en `ProgramData\WinJuicer\portadas`. Los juegos ya optimizados
@@ -595,7 +885,10 @@ si tienes dos. Se aplica solo cada vez que abras el juego.
   núcleo entero deja sin turno al sonido, al ratón y a sus propios hilos, y el
   equipo se puede congelar).
 - **Medir**: tu última medida con su gráfica de frametimes, y un botón para
-  medir este juego en concreto.
+  medir este juego en concreto. Con varias medidas, otra gráfica enseña cómo ha ido el
+  juego con el tiempo y dónde cambió el driver de la gráfica. Sólo dice que los FPS han
+  cambiado desde un driver con tres medidas comparables o más a cada lado y si no se
+  pisan; y dice «desde», no «por»: también puede haber cambiado el propio juego.
 - **Calibración**: cuántos días hace y a cuántos FPS («calibrado hace 12 días a
   141 FPS»); pasados 30 días, o si ha cambiado el driver de la gráfica, la
   gráfica, la versión del juego o la de Windows desde que se calibró, una pista
@@ -631,11 +924,14 @@ Cada cambio en la página se aplica al momento y se deshace como todo lo demás.
   ya estaba aplicado de versiones anteriores se pone al día solo, una vez.
 - **Si un juego empieza a fallar después de optimizarlo**, Win Juicer lo ve en
   el registro de Windows (un cierre con error o un cuelgue que Windows tuvo
-  que cerrar) y, si antes no le pasaba, le quita sus cambios por si eran la
+  que cerrar). Mira también los 30 días de antes de optimizarlo: si falla en las dos
+  primeras semanas y antes no le pasaba, le quita sus cambios por si eran la
   causa, lo marca «⚠ protegido» y te lo explica. «Optimizar todos» y el
   mantenimiento automático lo dejan en paz; si lo vuelves a optimizar desde su
-  página, es en modo prudente. Si ya fallaba antes, sólo te avisa: entonces no
-  parece cosa de Win Juicer.
+  página, es en modo prudente. Si ya fallaba antes, o llevaba semanas bien, sólo te
+  avisa: entonces no parece cosa de Win Juicer (y si ahora falla más a menudo, te
+  propone el modo prudente). Y sólo dice que antes no fallaba si el
+  registro de Windows llega tan atrás.
 - **Con RivaTuner** el ritmo se marca a través de su enganche al juego (el
   mismo de su contador de FPS), y un antitrampas puede tomarlo por un truco.
   Win Juicer detecta el antitrampas de cada juego: Easy Anti-Cheat, BattlEye,
@@ -680,9 +976,12 @@ ha cambiado el monitor, sus Hz o cómo lo usas, y te avisa con una
 notificación. Escribir los perfiles del driver de NVIDIA requiere permisos de
 administrador. Por eso Win Juicer se copia a `Program Files`, donde sólo un
 administrador puede cambiarlo, y la tarea ejecuta esa copia, que se actualiza
-cada vez que abres una versión nueva. La tarea corre sin ventana (`conhost --headless`; la de versiones anteriores se corrige sola). Al desmarcarlo se quitan la tarea y la
-copia.
-Desde la consola, opción 0 del menú Juegos; desde la línea de órdenes,
+cada vez que abres una versión nueva (abrir por error una más antigua no la cambia). La tarea corre sin ventana (`conhost --headless`; la de versiones anteriores se corrige sola). Al desmarcarlo se quitan la tarea y la
+copia; si está activada la protección contra contenido adulto, la copia se queda, porque
+también es la suya.
+
+En el menú de texto, Juegos (7): «Tus juegos» es la opción 1 y «Optimizar solos los
+juegos nuevos», la 7. Desde la línea de órdenes,
 `-Juegos` para listarlos y `-OptimizarJuegos` para optimizarlos todos.
 
 ### Medir FPS y frametimes
@@ -695,7 +994,7 @@ que lleva la firma de Intel.
 
 Eliges tu escena más exigente y habitual (no un menú), sin Alt-Tab durante toda
 la medida; pulsas «Medir», vuelves al juego en 10 segundos y juegas 30, 60 o 120
-segundos. Al acabar dice:
+segundos. Si te arrepientes, **Cancelar** la para y no guarda nada. Al acabar dice:
 
 - **Media, 1 % bajo y 0,1 % bajo** (los FPS del 1 % y el 0,1 % de fotogramas
   más lentos: lo que se siente como tirón), el frametime mediano y los
@@ -713,34 +1012,44 @@ segundos. Al acabar dice:
   si no, «limitado por el ritmo, hay margen», y los consejos del juego no
   recomiendan «Boost» de Reflex ni bajar nada.
 - **Qué gastaba CPU en segundo plano** mientras jugabas: navegador, lanzadores,
-  Defender o Windows Update trabajando justo entonces. Se guarda con la medida.
+  Defender o Windows Update trabajando justo entonces. Suma todos los procesos de un
+  mismo programa («chrome (20 procesos)»). Se guarda con la medida.
 - **Cómo llega la imagen a la pantalla**: directa (Independent Flip), compuesta
   por el escritorio (un fotograma más de latencia) o copiada con el modelo
   antiguo (lo arregla «Optimizaciones para juegos en ventana»).
-- Si pasas de los Hz de tu pantalla, la sincronización vertical, la generación
-  de fotogramas y, con NVIDIA, la temperatura, si la gráfica bajó de frecuencia
+- **Si el juego está usando la gráfica integrada** teniendo otra más potente, y si
+  mediste **con la batería**: esa medida no dice de lo que es capaz tu portátil, y no se
+  usa para recomendar un ritmo.
+- **La generación de fotogramas**: la de AMD (AFMF) y la de Intel (XeSS) las detecta, y
+  distingue los FPS que calcula el juego de los que se ven en pantalla. Las de DLSS y
+  FSR no se distinguen de un fotograma normal: si el juego trae sus archivos, lo avisa.
+- Si pasas de los Hz de tu pantalla, la sincronización vertical y, con NVIDIA, la
+  temperatura, si la gráfica bajó de frecuencia
   (se pregunta cada segundo a `nvidia-smi` por la temperatura, el uso, el reloj,
   la memoria usada, la potencia y por qué se frenan los relojes; los campos que
-  la tarjeta no da, «[N/A]», se ignoran) y la **VRAM llena** (95 % o más: las
-  texturas pasan a la RAM y vienen los tirones). Con VRR en uso, avisa si el
+  la tarjeta no da, «[N/A]», se ignoran). También la **VRAM llena** (95 % o más: las
+  texturas pasan a la RAM y vienen los tirones), con cualquier tarjeta que lo diga. Con VRR en uso, avisa si el
   juego pasa por el escritorio (el VRR no actúa: pantalla completa exclusiva o
   G-SYNC para ventana, `NvVrrMode`) o si la V-Sync del propio juego está activa
   por debajo de los Hz (desactívala: la del driver ya hace ese papel).
-- **El juego, entre varias cadenas de intercambio**: si un programa presenta
-  fotogramas en más de una (un overlay, un vídeo de carga), se mide la que más
-  fotogramas presentó, por proceso y cadena, no la suma.
+- **Qué juego ha medido.** Mide el juego que tiene la ventana delante, aunque haya un
+  vídeo en la otra pantalla; si no está claro, el que ya conoce de tu lista de juegos. Si
+  no es ninguno de los dos, te enseña lo que ha visto, te pregunta si es tu juego y **no
+  guarda** la medida. Si un programa presenta fotogramas por más de un sitio (un
+  overlay, un vídeo de carga), cuenta el que más fotogramas presentó, no la suma.
 - **Comparado con la medida anterior del mismo juego**: así ves si el último
-  cambio dio FPS o sólo lo parecía. También el ritmo (qué parte de los
-  fotogramas cae en su sitio y cuánto cambia uno del siguiente), la latencia
-  y la cola delante de la gráfica: mide sin frame pacer, pónselo y vuelve a
-  medir, y verás lo que gana. La comparación dice si cada medida se hizo **con o
-  sin frame pacer** (y a cuántos FPS), porque comparar una con límite y otra
-  sin él no compara tu PC.
-- **Con qué se midió**, guardado en cada medida (las últimas 10 de cada juego):
+  cambio dio FPS o sólo lo parecía. Sólo dice si vas mejor o peor cuando las dos se
+  hicieron igual: el mismo límite de FPS, la misma pantalla y los mismos Hz, enchufado
+  y sin la gráfica frenada. Si no, enseña los números y explica qué ha cambiado. También
+  compara el ritmo (qué parte de los fotogramas cae en su sitio y cuánto cambia uno del
+  siguiente), la latencia y la cola delante de la gráfica: mide sin frame pacer,
+  pónselo y vuelve a medir, y verás lo que gana. Una sola medida puede variar por
+  casualidad: repite la misma escena dos o tres veces.
+- **Con qué se midió**, guardado en cada medida (las últimas 20 de cada juego):
   el límite que tenía, el motor, los Hz y el modo del monitor, la prioridad, el
   driver de la gráfica, la versión de PresentMon, si la gráfica se frenó o
   llegó a 85 °C, la VRAM y qué gastaba procesador. El ritmo recomendado sólo
-  usa medidas de esta misma pantalla y modo, de menos de 60 días y sin la
+  usa medidas de esta misma pantalla y modo, de menos de 60 días, enchufado y sin la
   gráfica frenada.
 - **La gráfica de frametimes** de toda la medida, con el objetivo del frame
   pacer como línea discontinua (en la consola, una línea de barras). Cada
@@ -765,10 +1074,10 @@ con Win Juicer cerrado:
   Estroboscopio sin VRR, Estroboscopio con VRR (ELMB Sync, Aim Stabilizer
   Sync) o Frecuencia fija. «Recalcular los ritmos» los vuelve a poner con el
   modo nuevo. Si tu monitor es OLED y su nombre no lo delata (se reconocen
-  muchas familias: PG32UCDM, AW3225QF, 27GR95QE, G80SD, MAG 271QPX…), dilo con
-  `-PantallaOled Si|No|Auto` o en el menú del frame pacer de la consola («Tu
-  monitor es OLED»): se guarda en `monitores.json` y manda sobre el nombre. En
-  la ventana no hay interruptor todavía.
+  muchas familias: PG32UCDM, AW3225QF, 27GR95QE, G80SD, MAG 271QPX…), dilo en
+  el control que hay junto a «Cómo usas tu monitor», con `-PantallaOled Si|No|Auto` o en
+  el menú del frame pacer de la consola («Tu monitor es OLED»): se guarda en
+  `monitores.json` y manda sobre el nombre.
 - **Cuánto**, como objetivo de frametime:
   - con frecuencia variable (con o sin estroboscopio), **Hz − Hz²/3600**, la
     cifra que usa NVIDIA Reflex (138 a 144 Hz, 157 a 165 Hz, 171 a 180 Hz, 224
@@ -915,9 +1224,9 @@ con Win Juicer cerrado:
   cada fotograma llega antes a la pantalla, a cambio de cortes de imagen, que
   a esos FPS apenas se ven. También con estroboscopio. Se elige en Juegos >
   Frame pacer junto al juego, en la consola (opción P) o con `-Prioridad`.
-- **Generación de fotogramas** (DLSS, FSR): la medida la detecta y calibrar
-  ya no sube ni baja el ritmo por la cola o el margen, que con fotogramas
-  generados no se pueden leer bien; sólo lo baja si no se cumple. Con
+- **Generación de fotogramas**: si la medida la detecta (la de AMD, AFMF, y la de
+  Intel, XeSS), calibrar no sube ni baja el ritmo por la cola o el margen, que con
+  fotogramas generados no se pueden leer bien; sólo lo baja si no se cumple. Con
   RivaTuner como motor avisa: se pelea con la generación y da tirones. Si la
   carpeta del juego trae sus archivos (ver «El tope de Reflex»), lo avisa
   **antes** de medir (en la confirmación de la ventana, en la página del juego
@@ -969,7 +1278,7 @@ con Win Juicer cerrado:
   `-Si`, no) y hay que reiniciar el servicio del driver o, mejor, el equipo.
   `-Simular` lo rechaza.
 - **Si NVAPI falla**, el mensaje sale en español («el driver de NVIDIA no
-  responde: reinicia el equipo o actualízalo», «hace falta ejecutar Win
+  responde: reinicia el equipo o actualiza el driver», «hace falta ejecutar Win
   Juicer como administrador…») con el código al final y el original en el
   registro. Un fallo de NVAPI se recuerda 30 segundos, no hasta cerrar Win
   Juicer.
@@ -1066,6 +1375,8 @@ rango, y si tiene LFC), **VRR de HDMI 2.1** y **HDR** con su brillo. Con eso:
   entrada.
 - G-Sync con módulo no se distingue desde Windows; en NVIDIA un monitor
   FreeSync funciona como «G-Sync Compatible» y los pasos son los mismos.
+- En la pantalla de un portátil no manda buscar opciones en un menú de monitor que no
+  existe.
 
 ### Interfaz
 
@@ -1089,22 +1400,23 @@ llamando a casa por su cuenta.
 | Sin historial de actividad (en Windows 10 se pierde la Línea de tiempo de Win+Tab) | Seguro | Bajo |
 | Sin identificador de publicidad ni encuestas | Seguro | Bajo |
 | Telemetría al mínimo y sin sus tareas (adiós a los picos de CompatTelRunner) | Rendimiento | Bajo |
-| Sin apps de fabricantes al conectar dispositivos | Rendimiento | Bajo |
+| Sin apps sugeridas ni fichas de dispositivos (no evita los instaladores que trae el propio driver) | Rendimiento | Bajo |
 | Ubicación desactivada | Rendimiento | Bajo |
-| Copilot desactivado | Rendimiento | Bajo |
+| Copilot desactivado (Windows 11 22H2 y 23H2; desde 24H2 es una app, y se quita en Debloat) | Rendimiento | Bajo |
 
 ### Segundo plano, disco y red
 
 | Ajuste | Nivel | Impacto |
 |---|---|---|
-| Servicio de telemetría (DiagTrack) deshabilitado | Seguro | Bajo |
+| Servicio de telemetría (DiagTrack) deshabilitado | Seguro; a la carta en Windows 10, porque puede impedir inscribirse en las actualizaciones extendidas (ESU) | Bajo |
 | Apps de la Tienda sin segundo plano | Rendimiento | Bajo |
 | Sin instantáneas de Recall (PC Copilot+) | Rendimiento | Bajo |
 | Dos servicios que casi nadie usa, a manual | Rendimiento | Bajo |
 | Cola de impresión desactivada, sólo si no hay impresoras | Rendimiento | Bajo |
 | Edge sin procesos de fondo ni promociones | Rendimiento | Bajo |
+| Chrome y Brave: cerrarlos del todo al cerrar la ventana | A la carta | Bajo |
 | Sin nombres cortos 8.3 en NTFS | Rendimiento | Bajo |
-| Sin fecha de último acceso en NTFS | Rendimiento | Bajo |
+| No registrar la fecha de último acceso en NTFS (Windows puede tenerlo ya: entonces no cambia nada) | Rendimiento | Bajo |
 | Sin algoritmo de Nagle (sólo juegos TCP, como los MMO; sólo los adaptadores que hay al aplicarlo) | Rendimiento | Bajo |
 | Sin indexado de búsqueda | Extremo | Bajo |
 | Activar el Sensor de almacenamiento (sólo el interruptor general; a la carta) | A la carta | Bajo |
@@ -1117,7 +1429,7 @@ Siguen activas: lo que cambia es qué llega por ellas y cuándo.
 |---|---|
 | No compartir actualizaciones con otros equipos | Seguro |
 | Windows Update no instala drivers (no te cambia el de la gráfica) | Rendimiento |
-| Sin reinicios automáticos con la sesión abierta | Rendimiento |
+| Menos reinicios automáticos con la sesión abierta (Windows puede reiniciar igualmente si una actualización lleva días esperando) | Rendimiento |
 | Versiones nuevas de Windows con un año de retraso (el «sólo seguridad» de WinUtil; no en Home) | Rendimiento |
 
 ### Seguridad: ganancias reales, costes reales
@@ -1151,27 +1463,31 @@ contrario, aunque ya estuviera así antes de Win Juicer.
 
 Las apps que vienen con Windows, sólo las que estén instaladas, en tres grupos:
 
-- **Seguras de quitar:** Noticias, El Tiempo, Bing, Obtener ayuda, Centro de
-  opiniones, el lanzador de Microsoft 365, Solitaire, Clipchamp, Power Automate,
-  Dev Home, Películas y TV, Mapas, Cortana y las promociones preinstaladas
-  (Spotify, Netflix, Disney+, Prime Video, TikTok, Candy Crush).
-- **Opcionales:** Copilot, Outlook nuevo, Teams, To Do, Enlace Móvil, Notas
-  rápidas, Grabadora, Reloj, Cámara, Reproductor multimedia, WhatsApp, Skype…
+- **Seguras de quitar:** Noticias, El Tiempo, Búsqueda de Bing, Obtener ayuda, Centro
+  de opiniones, Microsoft 365 Copilot (antes Office), Solitaire, Clipchamp, Power
+  Automate, Películas y TV, Portal de realidad mixta y las promociones preinstaladas
+  (Spotify, Netflix, Disney+, Prime Video, TikTok, Candy Crush). Son las que marca
+  «Seleccionar las seguras».
+- **Seguras, pero puede que para siempre:** Mapas, Cortana, Consejos, Contactos, 3D
+  Builder, Visor 3D, Print 3D y Planes móviles. Microsoft las ha retirado o ya no las
+  ofrece en la Tienda, así que puede que no se puedan reinstalar: no se marcan solas, y
+  se avisa antes de quitarlas.
+- **Opcionales:** Copilot, Outlook (nuevo), Teams, To Do, Enlace Móvil, Dispositivos
+  móviles, Asistencia rápida, Notas rápidas, Grabadora, Reloj, Cámara, Reproductor
+  multimedia, WhatsApp, Skype (Microsoft lo cerró), Experiencias de Inicio (es lo que
+  llena los Widgets) y Configuración avanzada de Windows (antes Dev Home).
 - **Con cuidado:** la app Xbox, Xbox Game Bar y el proveedor de identidad de
-  Xbox; en Windows 10, también **Paint 3D** (no es el Paint de siempre, que se
-  queda, pero «Editar con Paint 3D» lo abre) y **Correo y Calendario**. Se
-  confirman una a una.
-
-En **Windows 10** salen además las apps que traía de serie: Consejos, Contactos,
-Portal de realidad mixta, 3D Builder, Visor 3D, Print 3D y Planes móviles (todas
-seguras), y Skype (opcional).
+  Xbox; y, si siguen en tu PC, **Paint 3D** (no es el Paint de siempre, que se
+  queda, pero «Editar con Paint 3D» lo abre) y **Correo y Calendario**, que Microsoft
+  también ha retirado. Se confirman una a una.
 
 Si tu equipo usa una, sale marcada como **necesaria aquí**: Game Bar en un X3D
 de dos CCD, la pila de Xbox si tienes juegos de Game Pass. La Tienda, la
 Calculadora, Fotos o el Bloc de notas no se ofrecen.
 
 Quitar una app la desinstala para todos los usuarios; **deshacer la reinstala
-desde Microsoft Store** con winget. OneDrive también se puede desinstalar, salvo
+desde Microsoft Store** con winget. Si la Tienda ya no la tiene, lo dice y puedes
+sacarla de la lista de cosas por deshacer. OneDrive también se puede desinstalar, salvo
 que tus carpetas vivan dentro de él: entonces Win Juicer se niega y dice por
 qué.
 
@@ -1222,8 +1538,10 @@ En los dos:
   una regla le cambie el buscador, y se quedaría sin poder buscar. Sus ventanas de Tor, que se saltan cualquier filtro,
   tampoco están. La búsqueda de Windows, en búsqueda segura
   estricta. Chrome y Edge dirán que los «administra tu organización»: son
-  estas reglas.
-- **Archivo hosts:** un bloque propio deja sin conexión la VPN que trae Opera,
+  estas reglas. Opera, Opera GX y Vivaldi no tienen reglas propias, aunque el DNS
+  filtrado y el cortafuegos también les afectan: si los usas, lo avisa.
+- **Archivo hosts:** un bloque propio deja sin conexión la VPN que trae Opera y los
+  servidores de DNS cifrado sin filtro más conocidos,
   y las líneas que se añadan después enviando un nombre a una dirección de
   internet (la forma de saltarse un filtro DNS) se convierten en comentario.
   Lo que ya había antes de activarla, y lo que apunta al propio PC o a la red
@@ -1231,6 +1549,8 @@ En los dos:
 - **Webs bloqueadas para siempre:** X, Reddit o Tumblr con un botón (con los
   nombres de sus imágenes y vídeos), u otra cualquiera escribiéndola. Se
   añaden al archivo hosts y no se pueden quitar.
+- **Aunque quites Win Juicer:** al quitarlo de tu PC, la protección se queda puesta y
+  sigue funcionando igual.
 - **Para siempre:** se activa tras dos confirmaciones (en la consola,
   escribiendo ACTIVAR) y después Win Juicer no la desactiva ni la baja de
   nivel: no hay botón ni orden para quitarla, «Deshacer todo» no la toca y el
@@ -1267,17 +1587,31 @@ En los dos:
 Cloudflare (normal, contra malware, familiar), Google, Quad9, AdGuard (normal y
 familiar), OpenDNS o automático. Se cambia en los adaptadores físicos
 conectados y deshacer devuelve a cada uno lo que tenía. **No baja el ping**: el
-DNS sólo se consulta al conectar. Sirve para privacidad, para filtrar malware o
-anuncios, o porque el de tu operador falle.
+DNS sólo se consulta al conectar. Sirve para filtrar malware, anuncios o webs para
+adultos, o para cuando falla el de tu operador. No da privacidad: las consultas viajan sin
+cifrar y tu operador puede seguir viéndolas. Con la protección contra contenido adulto
+activada, el DNS es el suyo y no se puede cambiar.
+
+### Probar mi conexión
+
+En **Equipo** (o la opción 17 del menú de texto, o `-Conexion`). En unos 15 segundos mide
+la latencia (cuánto tarda en volver la respuesta), la variación (cuánto cambia de una a
+otra) y los cortes, primero hasta tu router y luego hasta internet, y te dice si el
+problema empieza dentro de casa (el wifi, el cable, el router) o de tu router hacia
+fuera. Sólo contacta con tu router y con 1.1.1.1, un servidor público de Cloudflare; no
+envía datos tuyos ni guarda nada, y no cambia nada. Hazla sin descargas ni vídeos en
+marcha.
 
 ### Instalar programas
 
 Una lista corta, con winget: lanzadores (Steam, Epic, GOG, EA, Ubisoft,
 Battle.net, Playnite…), navegadores, Discord y compañía, OBS, utilidades,
-runtimes que piden los juegos (Visual C++, .NET) y las herramientas que menciona
+runtimes que piden los juegos (Visual C++, .NET), y las herramientas que menciona
 la revisión de hardware (HWiNFO, CPU-Z, GPU-Z, CrystalDiskInfo, DDU,
-NVCleanstall). Las sugeridas para tu equipo salen marcadas. Los identificadores
-son los mismos que mantiene WinUtil.
+NVCleanstall). Las sugeridas para tu equipo salen señaladas.
+
+Hay un grupo aparte, **Juegos antiguos (sólo si te lo piden)**, para errores como «falta
+d3dx9_43.dll» o «falta MSVCR100.dll». No da rendimiento y nunca se sugiere solo.
 
 ### Listo para jugar
 
@@ -1293,10 +1627,13 @@ No cambia nada:
 - **Optimizaciones para juegos en ventana** (el modelo de presentación moderno;
   con él la VRR también funciona en ventana o sin bordes). Si Windows no tiene
   escrita la opción, usa la suya por defecto y no se puede ver: no aparece.
+- **Frecuencia variable en juegos que no la piden**, sólo si tu monitor es VRR y
+  Windows dice si está puesta.
 - **Resizable BAR**, si se puede ver y la tarjeta lo admite (NVIDIA RTX 30 o
   posterior, AMD RX 6000 o posterior, Intel Arc): NVIDIA por `nvidia-smi`, el
   resto por los rangos de memoria que Windows dio a la tarjeta.
-- **Plan de energía** (y si limita el procesador por debajo del 100 %), y si un
+- **Plan de energía** (y si limita el procesador por debajo del 100 %: apunta al ajuste
+  «Quitar el límite del procesador enchufado»), y si un
   portátil está **con batería** o enchufado. La fuente se lee una sola vez, con
   `GetSystemPowerStatus` de Windows (con WMI sólo si esa llamada falla).
 - **Ahorro de batería** (en Windows 11 24H2, «Ahorro de energía»), sólo en
@@ -1305,7 +1642,6 @@ No cambia nada:
   activo lo pone solo (`ESBATTTHRESHOLD`, lado batería; «no se activa solo» con 0).
   Win Juicer no lo enciende ni lo apaga.
 - **El monitor**, a su frecuencia máxima o por debajo.
-
 - **Grabación de Game Bar en segundo plano**, con los mismos valores del registro
   que cambia el ajuste «juegos.grabacion»: si está activa, ⚠ «graba en segundo
   plano: cuesta FPS» y apunta a ese ajuste. Sin forma de leerlo, no aparece.
@@ -1343,6 +1679,9 @@ ha deshecho N cambios tuyos», con la lista y el botón **Volver a aplicarlos**.
 - Vuelve a aplicarlos por el camino de siempre: los ajustes Extremo se confirman
   uno a uno, hay una pregunta antes y todo sigue en el diario, así que deshacer sigue devolviendo cada ajuste a como
   estaba antes de que Win Juicer lo tocara por primera vez.
+- Si un ajuste que ya tenías puede cambiar algo más (porque la versión nueva lo amplía o
+  porque tienes otro adaptador de red), lo dice aparte: no es que Windows lo haya
+  deshecho.
 - No cuenta lo que el motor se salta a propósito: lo que ya no aplica a este
   equipo, ni el perfil de un juego que está abierto (no se toca en marcha).
 - En la consola: **Deshacer** lo lista y ofrece V para volver a aplicarlos, y
@@ -1356,7 +1695,9 @@ ha deshecho N cambios tuyos», con la lista y el botón **Volver a aplicarlos**.
 Lista lo que arranca con Windows —registro, carpetas de Inicio, tareas
 programadas de terceros y servicios de terceros conocidos— y lo activa o
 desactiva con el mismo interruptor que usa el Administrador de tareas. No borra
-nada.
+nada. También enseña las apps de la Tienda que arrancan solas (Teams, WhatsApp,
+Copilot…), pero ésas sólo se pueden mirar aquí: se apagan en Configuración >
+Aplicaciones > Inicio.
 
 Los servicios se pasan a **manual**, no se deshabilitan: el programa todavía
 puede arrancarlos cuando los necesita. Sólo aparecen los que Win Juicer conoce
@@ -1384,18 +1725,24 @@ dentro de lo activado, los más lentos van primero.
 ### Antes y después
 
 Justo antes de aplicar el primer cambio, Win Juicer toma una **medida
-inicial**: tiempo del último arranque (el que cronometra Windows), programas,
+inicial**: lo que tardaron los últimos arranques (los cronometra Windows), programas,
 tareas y servicios de inicio, procesos y servicios en marcha, memoria en uso y
 espacio libre (y, en un portátil, la salud de la batería y la última
-reanudación; ver **Portátiles**). «Medir antes y después» (o `-Medir`) mide otra vez y lo compara,
-en verde lo que ha mejorado. El arranque sólo cambia después de reiniciar, y la
-memoria y los procesos dependen de lo que tengas abierto: lo justo es medir las
-dos veces recién reiniciado y con todo cerrado (si no, lo avisa). Windows no
-dice si un arranque fue completo o con Inicio rápido (híbrido, mucho más corto
-tras apagar), así que cada medida guarda si el Inicio rápido estaba activado; si
-la inicial y la actual difieren, el arranque se compara con un aviso de que son
-de distinto tipo (reiniciar siempre hace un arranque completo). «Nueva medida
-inicial» empieza la comparación desde ahora.
+reanudación; ver **Portátiles**). «Medir antes y después» (o `-Medir`) mide otra vez y lo
+compara, en verde lo que ha mejorado. «Nueva medida inicial» empieza la comparación desde
+ahora.
+
+**Por qué una línea sale en gris.** Quiere decir que no hay bastante para saberlo, y
+debajo pone por qué:
+- **El arranque** varía unos segundos de una vez a otra sin que cambie nada. Sólo se dice
+  que ha mejorado o empeorado con tres arranques del mismo tipo antes y otros tres
+  después de los cambios, y si no se pisan. Mientras falten, te dice cuántos.
+- **El tipo de arranque** cuenta: reiniciar hace siempre un arranque completo, y apagar
+  y encender con el Inicio rápido, uno mucho más corto. No se comparan entre sí.
+- **La memoria y los procesos** dependen de lo que tengas abierto y del rato que lleve
+  encendido: si una medida se tomó recién encendido y la otra no, no se comparan. Lo
+  justo es medir las dos veces recién reiniciado y con todo cerrado.
+- **Las diferencias pequeñas**, que caben en lo que cambia solo.
 
 ### Portátiles
 
@@ -1438,15 +1785,17 @@ Dos ajustes **a la carta**, deshacibles desde el diario:
 
 - **Hibernar tras 3 horas de suspensión con batería** (sólo portátiles con la
   hibernación activada; si no, sale «no aplica» con el motivo). Cambia «Hibernar
-  después de», lado batería, del plan activo: no gasta batería en la mochila y
+  después de», lado batería, del plan activo y, si el archivo de hibernación es el
+  reducido, con el que Windows no puede hibernar, lo amplía al completo tras mirar que
+  quepa: no gasta batería en la mochila y
   al abrirlo vuelves a donde estabas. No es lo mismo que apagar la hibernación,
   que no hacemos: ésta la necesita encendida.
 - **Activar el Sensor de almacenamiento:** sólo el interruptor general (valor
   `01` de `StoragePolicy`); la frecuencia (`2048`, por defecto «cuando quede poco
   espacio») y lo demás se quedan como estén. El diagnóstico lo sugiere cuando el
   disco va justo de sitio y Windows lo tiene apagado. Si además usas la limpieza
-  de Descargas del Sensor, éste decide por la fecha de último acceso: con «Sin
-  fecha de último acceso en NTFS» aplicado, dejará de acertar.
+  de Descargas del Sensor, éste decide por la fecha de último acceso: con «No
+  registrar la fecha de último acceso» aplicado, dejará de acertar.
 
 **Fluidez del escritorio.** Cada medida de «Medir antes y después» incluye una
 prueba pequeña y repetible: abre una ventana nueva del Explorador sobre una
@@ -1466,22 +1815,38 @@ este equipo —ajustes, preferencias, apps quitadas y DNS— y en otro PC
 *Importar* lo aplica, con el mismo motor y el mismo diario, así que también se
 deshace. Lo que sólo tiene sentido aquí (programas de inicio, ajustes de un
 `.exe`) no se exporta, y lo que no aplique en el otro equipo se salta y lo dice.
-Al importar desde la ventana, lo Extremo, las apps «con cuidado» y las que ese
+Antes de aplicar nada enseña la lista, preferencias incluidas, y si
+dices que no, no se cambia nada. Al importar desde la ventana, lo Extremo, las apps «con cuidado» y las que ese
 equipo necesita se tratan como al aplicarlas o quitarlas a mano (ver arriba).
 
 ### Mantenimiento
 
-Limpieza de temporales, informes de errores y descargas de Windows Update (antes
-de limpiar calcula, sin borrar, cuánto libera cada carpeta y el total, y lo
-enseña en la pregunta, en la ventana y en la consola; la carpeta de descargas de
-Windows Update se deja si Windows espera un reinicio para terminar de instalar, y
-lo dice);
-TRIM o desfragmentado según la unidad (en un disco duro puede tardar horas, y
-lo avisa antes); limpieza de componentes; DISM + SFC;
-restablecer la red (Winsock y TCP/IP) y Windows Update (su caché se renombra, no
-se borra, y sólo se guarda la última copia; vuelve a arrancar sólo los servicios
-que estaban en marcha). Esto no se puede deshacer, así que sólo borra lo que Windows
-regenera. **La caché de shaders y Prefetch no se tocan**: vaciarlas hace que la
+Todo esto es para cuando hace falta, no para hacerlo cada semana. **No se puede
+deshacer**: la limpieza sólo borra lo que Windows vuelve a crear, y antes de restablecer
+la red se guarda una copia.
+
+- **Limpieza:** los temporales de tu usuario y de Windows, los informes de errores, los
+  volcados de programas que se cerraron, las descargas de Windows Update y la caché de
+  Optimización de distribución. Antes calcula, sin borrar, cuánto libera cada carpeta y el
+  total, y lo enseña en la pregunta. De los temporales sólo quita lo que llegó o cambió por
+  última vez hace más de 24 horas, así que lo que un instalador acaba de sacar se queda.
+  La carpeta de descargas de Windows Update se deja si Windows espera un
+  reinicio para terminar de instalar, y lo dice.
+- **Optimizar unidades:** TRIM o desfragmentado según la unidad (en un disco duro puede
+  tardar horas, y lo avisa antes).
+- **Limpiar componentes** (WinSxS) y **reparar Windows** (DISM y SFC).
+- **Restablecer la red** (Winsock y TCP/IP). Borra la dirección IP, la puerta de enlace y
+  el DNS que hubieras puesto a mano. Antes guarda una copia de cómo estaba,
+  `red-antes-<fecha>.txt`, en la carpeta de datos (`C:\ProgramData\WinJuicer`), y te da
+  la orden para recuperarla, que se ejecuta como administrador: `netsh -f "<ruta>"`. Si no
+  puede guardarla, no cambia nada, salvo que aceptes seguir sin ella. Con la protección
+  contra contenido adulto activada, al terminar vuelve a poner su DNS.
+- **Restablecer Windows Update:** su caché se renombra, no se borra, y sólo se guarda la
+  última copia; vuelve a arrancar sólo los servicios que estaban en marcha.
+- **Crear punto de restauración**, el de Windows, antes de cambiar algo por tu cuenta.
+- **Abrir el registro de Win Juicer:** todo lo que ha hecho, con fecha.
+
+**La caché de shaders y Prefetch no se tocan**: vaciarlas hace que la
 siguiente partida tenga tirones.
 
 ## Lo que no hace, y por qué
@@ -1489,7 +1854,7 @@ siguiente partida tenga tirones.
 No desactiva SysMain ni Prefetch, ni el archivo de paginación, ni la compresión de memoria,
 ni Defender, ni Windows Update, ni las mitigaciones de Spectre. No desactiva los
 servicios de Xbox, BITS ni Optimización de distribución, ni la detección de cuelgues
-de la gráfica (`TdrLevel`). No «libera RAM».
+de la gráfica (`TdrLevel`). No «libera RAM» ni apaga la hibernación «para ganar espacio».
 No borra la caché de shaders. No fuerza el HPET. No toca las claves «Games» de
 MMCSS ni `Win32PrioritySeparation`. No cambia la prioridad ni la afinidad de `audiodg.exe`, ni desactiva el HPET,
 «para bajar la latencia del audio». No limpia el registro. No quita todas las
@@ -1521,25 +1886,55 @@ el equipo sin vuelta atrás.
 - Cada ajuste se aplica entero o no se aplica: si una parte falla, lo ya hecho
   se revierte en el momento.
 - Si Windows no conserva un cambio, se dice en lugar de darlo por bueno.
-- La única excepción, a propósito, es la **protección contra contenido
-  adulto**: no pasa por el diario, y ni «Deshacer» ni «Deshacer todo» la
+- La **protección contra contenido adulto**, a propósito, no pasa por el
+  diario, y ni «Deshacer» ni «Deshacer todo» la
   quitan (ver arriba). Deshacer un DNS que pusiste antes de activarla deja el
   filtrado como está.
+- Tampoco pasa por el diario el [Mantenimiento](#mantenimiento), que no se puede
+  deshacer. Los programas instalados con winget se desinstalan, y
+  las tareas de los juegos nuevos y del ajuste fino se apagan donde se encendieron
+  («Deshacer todo» pregunta si las quita también).
 - Antes de aplicar intenta crear un **punto de restauración**, y dice si
-  Windows lo creó o no (sólo permite uno cada 24 horas).
-
+  Windows lo creó o no (sólo permite uno cada 24 horas, y ninguno si Restaurar sistema
+  está apagado). Si no se ha podido y lo siguiente es del nivel Extremo, pregunta antes
+  de seguir.
+- Si un cambio falla a medias y no se puede devolver en el momento, se queda en
+  **Deshacer** para volver a intentarlo.
+- Si deshaces con un juego abierto, su ritmo de FPS se quita en cuanto lo cierras; lo demás
+  se deshace al momento.
+- Puedes tener Win Juicer abierto dos veces, o que salte su tarea de inicio de sesión:
+  cada una espera su turno para guardar el diario.
 - Cada vez que se guarda, el diario anterior (si se lee bien) queda como
   `diario.1.json`, escrito de golpe como el resto: un corte de luz no deja medio
   fichero. Si `diario.json` se daña, el error lo dice y se restaura con
   `-RestaurarDiario` (o desde **Deshacer** en la consola): aparta el dañado como
   `diario.dañado.json`, sin borrarlo, y pone la copia. La copia es un paso más
   antigua: si el diario actual se lee bien, pregunta antes (con `-Si`, no). La ventana,
-al abrirla con el diario dañado, lo explica y ofrece restaurar la copia (si la hay);
-si no, sigue con «Deshacer» vacío y no aplica cambios nuevos hasta recuperarlo.
+  al abrirla con el diario dañado, lo explica y ofrece restaurar la copia (si la hay);
+  si no, sigue con «Deshacer» vacío y no aplica cambios nuevos hasta recuperarlo.
+- Lo que recuerda de tus juegos (`juegos.json` y `frame-pacer.json`) también se aparta como
+  `.dañado` si se estropea, sin borrarlo. Un archivo que otro programa tiene ocupado no se
+  toma por dañado ni se toca.
+- Si la carpeta de datos la había creado otra cuenta, no se usa: se aparta como
+  `WinJuicer.ajeno-<fecha>`, sin borrar nada, y se crea una nueva.
 
 La ventana y la consola usan el mismo diario: lo que hagas en una se deshace en
-la otra. El registro de lo que se hizo, con fecha, queda en
-`%ProgramData%\WinJuicer\registro.log`.
+la otra. Todo está en `%ProgramData%\WinJuicer`:
+
+| Archivo | Qué guarda |
+|---|---|
+| `diario.json` y `diario.1.json` | Cómo estaba cada ajuste, para deshacerlo, y la copia anterior. |
+| `registro.log` | Lo que se ha hecho, con fecha. |
+| `juegos.json` | Tus juegos: el `.exe` de cada uno, los ocultos y los que añadiste. |
+| `frame-pacer.json` y `monitores.json` | Calibraciones, motor y prioridad de cada juego, y cómo usas cada monitor. |
+| `juegos-fps.json` y `graficas.json` | Las medidas de FPS y la última gráfica de cada juego. |
+| `medidas.json` | Las medidas de Antes y después. |
+| `revisiones.json` | Qué salió en los últimos diagnósticos. |
+| `ajuste-fino.json` | Lo que apuntaste en Ajuste fino. |
+| `mantener.json` | Qué juegos ha visto ya la optimización automática. |
+| `interfaz.json` | Cómo dejaste la ventana. |
+| `portadas` y `respaldo-nvidia` | Las portadas de tus juegos y la copia de los perfiles de NVIDIA. |
+| `red-antes-<fecha>.txt` | Cómo estaba la red antes de restablecerla. |
 
 ## Un detalle si tu cuenta no es de administrador
 
@@ -1561,8 +1956,8 @@ WinJuicer/
   src/Audio.ps1           la salida de audio (COM: IAudioClient3), su diagnóstico y el audio de baja latencia
   src/Hardware.ps1        de qué está hecho el equipo
   src/Advisor.ps1         qué conviene a este equipo, y por qué
-  src/Audit.ps1           el diagnóstico
-  src/Tuning.ps1          la revisión de hardware: BIOS, overclock, estabilidad
+  src/Audit.ps1           el diagnóstico, su informe y «Listo para jugar»
+  src/Tuning.ps1          la revisión de hardware: BIOS, overclock, estabilidad; la prueba de conexión
   src/Debloat.ps1         las apps que vienen con Windows, y OneDrive
   src/Network.ps1         DNS, restablecer la red y Windows Update
   src/Apps.ps1            instalar con winget
@@ -1571,19 +1966,23 @@ WinJuicer/
   src/Laptop.ps1          portátiles: batería, reanudación, qué despierta al equipo, suspensión, drivers
   src/Library.ps1         los juegos instalados y su .exe, y configurarlos en un paso
   src/Covers.ps1          portadas de la galería: caché de Steam, logos de Xbox, tiendas, icono
-  src/Upkeep.ps1          mantener los juegos optimizados al iniciar sesión
+  src/Upkeep.ps1          mantener los juegos optimizados al iniciar sesión, y la copia de Archivos de programa
+  src/Safety.ps1          juegos que fallan tras optimizarlos, y sus antitrampas
   src/GameTips.ps1        qué poner dentro de cada juego según tu gráfica y tu monitor
   src/Frames.ps1          FPS y frametimes con PresentMon
   src/Monitor.ps1         el monitor: EDID, FreeSync, VRR, HDR y consejos
   src/Limiter.ps1         frame pacer por juego: ritmo, calibración, conflictos
   src/FineTune.ps1        undervolt de CPU y overclock de GPU: recetas, registro y vigilancia
-  src/Version.ps1         aviso de versión nueva
+  src/Shield.ps1          la protección contra contenido adulto
+  src/Version.ps1         aviso de versión nueva y novedades
+  src/Uninstall.ps1       quitar Win Juicer
   src/Startup.ps1         programas de inicio
   src/Games.ps1           bibliotecas de juegos y ajustes por ejecutable
   src/Maintenance.ps1     limpieza y mantenimiento
   src/Console.ps1         menús de texto y línea de órdenes
   src/Gui.ps1             la ventana
-  build/                  el zip y el arrancador de «irm … | iex»
+  NOVEDADES.md            qué trae de nuevo cada versión
+  build/                  el zip, el arrancador de «irm … | iex», y publicar y comprobar una versión
   tests/                  Pester
 ```
 
@@ -1599,18 +1998,18 @@ probadas con las cadenas que dan equipos reales.
 
 ## Estado
 
-Escrito y probado en Linux con PowerShell 7 y Pester: el motor, el diario, el
-catálogo entero en ida y vuelta, los interruptores, el debloat, el DNS, el
-consejero con perfiles de hardware de ejemplo, la revisión de hardware y la
-línea de órdenes. El análisis estático comprueba que el código es válido en
-Windows PowerShell 5.1.
+El motor, el diario, el catálogo entero en ida y vuelta, los interruptores, el
+debloat, el DNS, el consejero con perfiles de hardware de ejemplo, la revisión de
+hardware, los menús y la línea de órdenes se prueban con Pester sobre una máquina
+simulada. El análisis estático comprueba que el código es válido en Windows PowerShell 5.1.
 
 En GitHub Actions corre además sobre Windows Server 2025 (compilación 26100, la
 misma base que Windows 11 24H2), en 5.1 y en 7, contra el registro, los
 servicios, powercfg y bcdedit de verdad: aplica los tres niveles completos en la
 máquina del runner, lo deshace todo y comprueba que no queda rastro; hace la
 revisión de hardware y estabilidad con los registros de eventos reales; lista
-las apps y las características; y construye la ventana y dibuja cada pestaña.
+las apps y las características; construye la ventana y dibuja cada pestaña; y activa
+la protección con un navegador Brave de verdad para ver que filtra.
 
 Lo que una máquina virtual no tiene no se ha podido probar en ningún sitio: una
 pantalla y una gráfica reales (nvidia-smi, Resizable BAR), batería y Modern
@@ -1644,6 +2043,15 @@ que borra el driver, la edad de la calibración, las propuestas de calibrar (la 
 gráfica frenada, la verificación), el historial por juego, una calibración por monitor con
 su huella, la versión del juego y el rango del VRR, todo sobre la máquina en memoria y
 carpetas temporales.
+
+`Consola.Tests.ps1` recorre los menús de texto, y `Cli.Tests.ps1`, la línea de órdenes y que
+el código, su ayuda y este archivo no se separen. `Datos.Tests.ps1` cubre el diario con dos
+copias abiertas, los archivos ocupados o dañados y los cambios que fallan a medias;
+`Distribucion.Tests.ps1`, publicar, actualizar y quitar Win Juicer; `Ajustes.Tests.ps1`,
+restablecer la red y las reparaciones; `Programas.Tests.ps1`, el debloat, winget, la limpieza y el
+inicio; `Diagnostico.Tests.ps1`, los avisos del diagnóstico, el informe y la prueba de conexión; y
+`Partidas.Tests.ps1`, qué juego se mide, las comparaciones y los juegos que fallan. La carpeta
+`tests/Brave` prueba la protección en un navegador Brave de verdad, en CI.
 
 Las pruebas de `Windows.Tests.ps1` cambian de verdad la configuración del equipo,
 nivel Extremo incluido, y luego la devuelven. Están pensadas para una máquina

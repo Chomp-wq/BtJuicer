@@ -171,6 +171,11 @@ function Invoke-JuicerNetworkReset {
     $out
 }
 
+# What the next one is about to do, for the question before it (the window and the console ask the same).
+function Get-JuicerUpdateResetWarning {
+    'Detiene Windows Update, aparta su caché (renombrada, no borrada; sólo se guarda la última copia) y lo vuelve a arrancar. Para cuando se atasca o falla siempre igual.'
+}
+
 # Windows Update stuck downloading or failing with the same error: stop its
 # services, set aside its cache and signatures folder, start again. The old
 # folders are renamed, not deleted; only the latest backup of each is kept, so

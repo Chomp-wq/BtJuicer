@@ -809,13 +809,27 @@ function Format-JuicerSparkline {
 
 function Get-JuicerFrameHistoryPath { Join-Path (Get-JuicerHome) 'juegos-fps.json' }
 
+# The text of the file as measurements. Throws when it is not one.
+function ConvertFrom-JuicerFrameHistory {
+    param([AllowEmptyString()][string]$Text)
+    if (-not $Text.Trim()) { return }
+    # Assigned first: with several entries it comes back as one list.
+    $data = ConvertTo-JuicerHashtable ($Text | ConvertFrom-Json)
+    @($data | Where-Object { $_ -is [hashtable] })
+}
+
 function Read-JuicerFrameHistory {
     $path = Get-JuicerFrameHistoryPath
     if (-not (Test-Path -LiteralPath $path)) { return }
     try {
-        # Assigned first: with several entries it comes back as one list.
-        $data = ConvertTo-JuicerHashtable ((Read-JuicerText $path) | ConvertFrom-Json)
-        @($data | Where-Object { $_ -is [hashtable] })
+        $text = Read-JuicerText $path
+    } catch {
+        # Not damaged, only busy: another program has it open.
+        Write-JuicerLog "juegos-fps.json no se puede leer ahora: $_"
+        return
+    }
+    try {
+        ConvertFrom-JuicerFrameHistory $text
     } catch {
         Write-JuicerLog "juegos-fps.json dañado, se ignora: $_"
     }
@@ -841,10 +855,31 @@ function Limit-JuicerFrameHistory {
     $keep.ToArray()
 }
 
+# Adds one. The history is what the calibration and the trend of each game are based on, so it is
+# never written again from less than what it holds: a file that cannot be read now throws (the caller
+# says that this measurement was not kept) and a damaged one is set aside first.
 function Save-JuicerFrameResult {
     param([Parameter(Mandatory)][hashtable]$Result)
-    $list = @(Limit-JuicerFrameHistory (@(Read-JuicerFrameHistory) + $Result))
-    Write-JuicerTextAtomic (Get-JuicerFrameHistoryPath) (ConvertTo-JuicerJson $list)
+    $path = Get-JuicerFrameHistoryPath
+    $lock = Enter-JuicerLock 'juegos-fps'
+    try {
+        $old = @()
+        if (Test-Path -LiteralPath $path) {
+            $text = Read-JuicerText $path
+            try {
+                $old = @(ConvertFrom-JuicerFrameHistory $text)
+            } catch {
+                Write-JuicerLog "juegos-fps.json dañado: se aparta y se empieza de nuevo: $_"
+                Move-JuicerDamagedFile $path $text
+            }
+        }
+        $list = @(Limit-JuicerFrameHistory (@($old) + $Result))
+        Write-JuicerTextAtomic $path (ConvertTo-JuicerJson $list)
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 # Whether an old measurement still says something about this PC as it is
@@ -1183,7 +1218,12 @@ function Invoke-JuicerFrameCapture {
         if (-not $previous -and $history.Count -gt 0) { $previous = $history[$history.Count - 1] }
         $sure = $game.How -ne 'Mayor'
         if ($sure) {
-            Save-JuicerFrameResult $result
+            try {
+                Save-JuicerFrameResult $result
+            } catch {
+                Write-JuicerLog "Medida de $($result.Application) sin guardar: $_"
+                New-JuicerFinding "Juego: $($result.Application)" 'Medio' 'Esta medida no se ha podido guardar' "Lo que se ha medido es bueno y está aquí debajo, pero no contará para comparar ni para calibrar. $_"
+            }
         } else {
             New-JuicerFinding "Juego: $($result.Application)" 'Medio' "Se ha medido $($result.Application). ¿No es tu juego?" 'No tenía su ventana delante ni está entre los juegos que Win Juicer ha encontrado: es sólo el programa que más fotogramas mostró, así que esta medida no se guarda ni cuenta para nada. Si no es tu juego, repite y vuelve a él antes de que acabe la cuenta atrás, o elígelo en «Juegos» y mídelo desde su página.'
         }

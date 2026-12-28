@@ -214,6 +214,16 @@ No hace falta PC.
 ## También aquí: Win Juicer, para Windows 10 y 11
 
 En la carpeta [`WinJuicer/`](WinJuicer/) vive una herramienta hermana con la
-misma filosofía, para PC: exprime Windows 10 y 11 para juegos y cargas rápidas,
-diciendo qué hace cada ajuste, qué ganas y qué te cuesta, y con todo reversible.
-Ver [WinJuicer/README.md](WinJuicer/README.md).
+misma filosofía, para PC: pone a punto Windows 10 y 11 para juegos y cargas rápidas,
+diciendo qué hace cada ajuste, qué ganas y qué te cuesta, y con vuelta atrás. Tiene
+ventana, busca qué frena a tu equipo y encuentra tus juegos.
+
+Para usarla, abre PowerShell en el PC (tecla de Windows, escribe `powershell`, Intro),
+pega esta línea, pulsa Intro y acepta el permiso de administrador:
+
+```powershell
+irm https://github.com/Chomp-wq/BtJuicer/releases/download/winjuicer/winjuicer.ps1 | iex
+```
+
+Cómo se usa, qué hacer si algo falla y cómo quitarla, en
+[WinJuicer/README.md](WinJuicer/README.md).

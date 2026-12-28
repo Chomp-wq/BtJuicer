@@ -189,6 +189,8 @@ Describe 'Novedades' {
         $own.Count | Should -BeGreaterThan 0
         $own[0].Date | Should -Not -BeNullOrEmpty
         @($own[0].Lines).Count | Should -BeGreaterThan 0
+        # Publish-Release.ps1 refuses a draft: better known here, on the branch.
+        @($own[0].Lines | Where-Object { $_ -match 'se completa al final' }) | Should -BeNullOrEmpty
         $dates = @($own | ForEach-Object { $_.Date })
         $dates | Should -Be @($dates | Sort-Object -Descending)
         @(Get-JuicerNews (Join-Path $TestDrive 'no-existe')).Count | Should -Be 0

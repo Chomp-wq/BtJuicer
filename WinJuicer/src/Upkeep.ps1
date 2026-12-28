@@ -13,16 +13,27 @@ $script:UpkeepTask = 'Win Juicer - mantener juegos'
 function Get-JuicerInstallDir { Join-Path $env:ProgramFiles 'WinJuicer' }
 function Get-JuicerUpkeepPath { Join-Path (Get-JuicerHome) 'mantener.json' }
 
+# Lost: 'Ocupado' when the file could not be read now, 'Dañado' when what is in it is not right. In
+# both cases which games had been seen is not known, and an empty list would pass for «none»: every
+# installed game would look new and be optimized without anybody asking.
 function Read-JuicerUpkeepState {
     $p = Get-JuicerUpkeepPath
-    $s = @{ Seen = @(); Signature = '' }
+    $s = @{ Seen = @(); Signature = ''; Lost = '' }
     if (Test-Path -LiteralPath $p) {
         try {
-            $d = ConvertTo-JuicerHashtable ([IO.File]::ReadAllText($p) | ConvertFrom-Json)
+            $text = Read-JuicerText $p
+        } catch {
+            Write-JuicerLog "mantener.json no se puede leer ahora: $_"
+            $s.Lost = 'Ocupado'
+            return $s
+        }
+        try {
+            $d = ConvertTo-JuicerHashtable ($text | ConvertFrom-Json)
             $s.Seen = @($d.Seen | Where-Object { $_ })
             $s.Signature = [string]$d.Signature
         } catch {
-            Write-JuicerLog "mantener.json dañado, se ignora: $_"
+            Write-JuicerLog "mantener.json dañado, se empieza de nuevo con los juegos que hay: $_"
+            $s.Lost = 'Dañado'
         }
     }
     $s
@@ -30,7 +41,7 @@ function Read-JuicerUpkeepState {
 
 function Save-JuicerUpkeepState {
     param([hashtable]$State)
-    Write-JuicerTextAtomic (Get-JuicerUpkeepPath) (ConvertTo-JuicerJson $State)
+    Write-JuicerTextAtomic (Get-JuicerUpkeepPath) (ConvertTo-JuicerJson @{ Seen = @($State.Seen); Signature = [string]$State.Signature })
 }
 
 # What the FPS limits depend on: change any of it and they are recalculated.
@@ -61,7 +72,10 @@ function Invoke-JuicerUpkeep {
     try {
         # The caps the driver wiped are put back below, so they are not «only logged».
         $drift = @(Get-JuicerDrift | Where-Object { $_.Kind -ne 'Fps' })
-        if ($drift.Count -gt 0) { Write-JuicerLog ('Mantener: {0}: {1}. Se vuelven a aplicar con -Revisar -Si.' -f (Format-JuicerDriftSummary $drift).Title, (($drift | ForEach-Object { $_.Id }) -join ', ')) }
+        if ($drift.Count -gt 0) {
+            $sum = Format-JuicerDriftSummary $drift
+            Write-JuicerLog ('Mantener: {0}: {1}. {2} con -Revisar -Si.' -f $sum.Title, (($drift | ForEach-Object { $_.Id }) -join ', '), $(if ($sum.OnlyNew) { 'Se completan' } else { 'Se vuelven a aplicar' }))
+        }
     } catch { Write-JuicerLog "Mantener: no se pudo revisar lo que Windows ha deshecho: $_" }
     $state = Read-JuicerUpkeepState
     # Hidden games (the ones marked «no es un juego») stay out of the setup but go into Seen:
@@ -72,6 +86,7 @@ function Invoke-JuicerUpkeep {
     try { $monitor = Get-JuicerPrimaryMonitor } catch { Write-JuicerLog "Mantener: sin monitor: $_" }
     $sig = Get-JuicerLimitSignature $monitor
     $plan = Get-JuicerUpkeepPlan $games $state.Seen $sig $state.Signature (@(Get-JuicerFpsLimits).Count -gt 0)
+    if ($state.Lost) { $plan.New = @() }
     $results = @()
     # What waited for a game to close, and what an older recipe left behind.
     $results += @(Invoke-JuicerPacerPending $monitor)
@@ -95,18 +110,23 @@ function Invoke-JuicerUpkeep {
         } | ForEach-Object { $_.Id })
     $state.Seen = @($everything | Where-Object { $failed -notcontains $_.Id } | ForEach-Object { $_.Id })
     if ($sig) { $state.Signature = $sig }
-    Save-JuicerUpkeepState $state
+    # Only busy: what it holds is still right, for the next time.
+    if ($state.Lost -ne 'Ocupado') { Save-JuicerUpkeepState $state }
     # A game that started failing after it was optimized gets its changes taken away.
     $safety = Update-JuicerGameSafety $games
     $ok = @($results | Where-Object { $_.Outcome -eq 'Aplicado' })
     $msg = @()
     # A new game with an anti-cheat is not paced by RivaTuner (Invoke-JuicerGameSetup says NoAplica): it was left alone, not optimized.
     $left = @($results | Where-Object { $_.Outcome -eq 'NoAplica' } | ForEach-Object { $_.Id })
-    $anti = @($plan.New | Where-Object { $left -contains "juego:$($_.ExeName)" -and -not (Get-JuicerGameSafe $_.ExeName) })
+    $alone = @($plan.New | Where-Object { $left -contains "juego:$($_.ExeName)" -and -not (Get-JuicerGameSafe $_.ExeName) })
+    # Nor is one that runs with a program shared with others (Minecraft (Java)), and that is another reason.
+    $shared = @($alone | Where-Object { Test-JuicerSharedExe $_.ExeName })
+    $anti = @($alone | Where-Object { -not (Test-JuicerSharedExe $_.ExeName) })
     # Only what was set up: not a game left for the next run (no FPS engine yet, or its setup failed).
     $done = @($plan.New | Where-Object { $failed -notcontains $_.Id -and -not (Get-JuicerGameSafe $_.ExeName) -and $left -notcontains "juego:$($_.ExeName)" })
     if ($done.Count -gt 0) { $msg += 'Juegos nuevos optimizados: ' + (($done | ForEach-Object { $_.Name }) -join ', ') + '.' }
     if ($anti.Count -gt 0) { $msg += 'Sin frame pacer por su antitrampas (RivaTuner se inyecta): ' + (($anti | ForEach-Object { $_.Name }) -join ', ') + '. Usa el límite de FPS del propio juego.' }
+    foreach ($g in $shared) { $msg += "$($g.Name) queda sin frame pacer: usa el límite de FPS del propio juego." }
     if ($plan.Recalc) { $msg += 'Ha cambiado tu monitor o cómo lo usas: frame pacer recalculado.' }
     $back = @($restored | Where-Object { $_.Outcome -eq 'Aplicado' })
     if ($back.Count -gt 0) { $msg += 'El driver borró el límite de {0}: Win Juicer lo ha vuelto a poner.' -f $(if ($back.Count -eq 1) { '1 juego' } else { "$($back.Count) juegos" }) }

@@ -222,6 +222,31 @@ function Invoke-JuicerDriveOptimize {
     $results
 }
 
+# Closes the Explorer of this session (the other sessions' belong to other people) and waits for the
+# new one. True when it is back. Windows restarts the shell by itself, as the signed-in user;
+# starting it from here would run it elevated.
+function Restart-JuicerExplorer {
+    param([int]$TimeoutMs = 8000)
+    $session = (Get-Process -Id $PID).SessionId
+    $old = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
+    if ($old.Count -gt 0) { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
+        $new = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $old -notcontains $_.Id })
+        if ($new.Count -gt 0) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    $false
+}
+
+# What to do when it is not back: without a taskbar nobody knows where to click.
+function Get-JuicerExplorerHelp {
+    $auto = $null
+    try { $auto = Read-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'AutoRestartShell' } catch { Write-Verbose "AutoRestartShell: $_" }
+    $why = if ($auto -and [string]$auto.Value -eq '0') { ' Este Windows está configurado para no volver a abrirlo solo (AutoRestartShell, en el registro).' } else { '' }
+    "El Explorador no ha vuelto solo.$why Pulsa Ctrl+Mayús+Esc, elige «Ejecutar nueva tarea», escribe explorer y pulsa Intro: vuelven la barra de tareas y el escritorio."
+}
+
 # DISM and SFC print their own progress: straight to the screen, so it is not
 # swallowed as the function's output.
 function Invoke-JuicerComponentCleanup {

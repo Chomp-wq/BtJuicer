@@ -739,6 +739,9 @@ function Format-JuicerAuditReport {
     $labels = @{ Alto = 'ALTO'; Medio = 'MEDIO'; Bajo = 'BAJO'; Info = 'INFO'; Ok = 'OK' }
     $l = New-Object System.Collections.ArrayList
     [void]$l.Add(('Win Juicer — diagnóstico del {0}' -f $When.ToString('g')))
+    # Which Win Juicer wrote it: the first thing whoever reads it in a forum needs, with the exact number.
+    $version = Get-JuicerVersion
+    [void]$l.Add('Win Juicer, ' + (Format-JuicerVersion $version) + $(if ($version -and (Get-JuicerVersionDate $version)) { " ($version)" } else { '' }))
     [void]$l.Add('')
     [void]$l.Add('Este equipo')
     foreach ($s in $Summary) { [void]$l.Add("  $s") }
