@@ -354,7 +354,9 @@ function Add-JuicerHogServices {
 function Format-JuicerCpuHog {
     param($Hog)
     if ($Hog.Services) { return "$($Hog.Services) ($($Hog.Name))" }
-    if ([int]$Hog.Count -gt 1) { return "$($Hog.Name) ($([int]$Hog.Count) procesos)" }
+    # By its key: «.Count» of a table without one is how many keys it has.
+    $n = if ($Hog -is [System.Collections.IDictionary]) { [int]$Hog['Count'] } else { [int]$Hog.Count }
+    if ($n -gt 1) { return "$($Hog.Name) ($n procesos)" }
     [string]$Hog.Name
 }
 

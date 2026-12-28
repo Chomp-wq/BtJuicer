@@ -576,12 +576,12 @@ function Get-JuicerGpuIncidents {
 function Get-JuicerStabilityAudit {
     $since = (Get-Date).AddDays(-30)
     $whea = @{}
+    $wheaRead = $true
     # One query per error: corrected PCIe errors (17) can flood the log by the thousand on some
     # boards, and in a single query they would push the fatal ones out of the newest 500.
     foreach ($id in 18, 19, 47, 17) {
         $we = Get-JuicerEvents @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = $id; StartTime = $since }
-        if ($null -eq $we) { return @(New-JuicerFinding 'Estabilidad' 'Info' 'No se pudo leer el registro de eventos del sistema.') }
-        $whea[$id] = $we.Count
+        if ($null -eq $we) { $wheaRead = $false } else { $whea[$id] = $we.Count }
     }
     $stops = Get-JuicerEvents @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since }
     $codes = @(foreach ($e in @($stops | Where-Object { $_ })) {
@@ -590,8 +590,12 @@ function Get-JuicerStabilityAudit {
     $power = Get-JuicerEvents @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since }
     $slow = Get-JuicerEvents @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = (Get-Date).AddDays(-7) }
     $gpu = Get-JuicerGpuIncidents $since
+    # Nothing at all: the log is off, or damaged.
+    if (-not $wheaRead -and $whea.Count -eq 0 -and $null -eq $stops -and $null -eq $power -and $gpu.Times.Count -eq 0) {
+        return @(New-JuicerFinding 'Estabilidad' 'Info' 'No se pudo leer el registro de eventos del sistema.')
+    }
     # One log that could not be read is enough: «sin errores» would be a guess.
-    $incomplete = $null -eq $stops -or $null -eq $power -or $null -eq $slow -or -not $gpu.Complete
+    $incomplete = -not $wheaRead -or $null -eq $stops -or $null -eq $power -or $null -eq $slow -or -not $gpu.Complete
     $memOc = @((Get-JuicerHardwareProfile).Modules | Where-Object { $_.Speed -and $_.ConfiguredClockSpeed -gt $_.Speed + 100 }).Count -gt 0
     $unexpected = @($power | Where-Object { $_ }).Count
     $throttle = @($slow | Where-Object { $_ }).Count

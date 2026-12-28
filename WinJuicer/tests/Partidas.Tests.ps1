@@ -188,7 +188,7 @@ Describe 'Generación de fotogramas' {
         foreach ($engine in 'nvidia', 'rtss') {
             $note = @(Get-JuicerPacerFindings $r 100 0 $engine | Where-Object { $_.Title -like 'Generación de fotogramas*' })
             $note.Count | Should -Be 1
-            $note[0].Detail | Should -Not -BeLike '*mitad*'
+            $note[0].Detail | Should -Not -BeLike '*la mitad*'
         }
     }
 

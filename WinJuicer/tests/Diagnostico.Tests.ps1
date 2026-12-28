@@ -584,6 +584,11 @@ Describe 'Reinicios de la gráfica' {
         $f = @(Get-JuicerStabilityAudit)
         $f.Count | Should -Be 1
         $f[0].Severity | Should -Be 'Info'
+        $f[0].Title | Should -Be 'No se pudo leer el registro de eventos del sistema.'
+        # Only one of them: what the others say still counts.
+        Mock -ModuleName WinJuicer Get-JuicerEvents { if ($Filter.ProviderName -like '*WHEA*') { return $null }; return , @() }
+        $f = @(Get-JuicerStabilityAudit)
+        $f.Count | Should -Be 1
         $f[0].Title | Should -Be 'No se pudo leer todo el registro de errores'
         @(Get-JuicerStabilityFindings -MemoryOc $true -Incomplete $true)[0].Detail | Should -Not -BeLike '*XMP*'
         @(Get-JuicerStabilityFindings)[0].Severity | Should -Be 'Ok'
