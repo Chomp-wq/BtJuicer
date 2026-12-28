@@ -8,6 +8,8 @@ $script:Backend = $null
 function Use-JuicerBackend {
     param([Parameter(Mandatory)][hashtable]$Backend)
     $script:Backend = $Backend
+    # Another machine: what was asked about the one before is no use (Hardware.ps1).
+    Clear-JuicerQueryCache
 }
 
 function Get-JuicerBackend {
@@ -252,6 +254,17 @@ function ConvertTo-JuicerArgumentString {
     $parts -join ' '
 }
 
+# True only in the runspace of a task of the window that just reads and can be cancelled
+# (Start-JuicerGuiTask sets it): when it is stopped, the tool it was waiting for goes with it, instead
+# of being left running with nobody to read it. Off everywhere else: what is changing something
+# (dism, winget, powercfg) is never cut halfway.
+$script:NativeStopsWithTask = $false
+
+function Stop-WinNativeProcess {
+    param([Parameter(Mandatory)]$Process, [string]$File)
+    try { $Process.Kill($true) } catch { try { $Process.Kill() } catch { Write-Verbose "No se pudo cerrar ${File}: $_" } }
+}
+
 # Runs a program and returns @{ Code; Output } (stdout then stderr, blank lines
 # dropped). A tool that hangs (nvidia-smi on a broken driver, winget waiting on
 # a source) must not freeze Win Juicer forever, so it is killed after
@@ -283,9 +296,18 @@ function Invoke-WinNative {
     # Read both pipes on their own so a full buffer cannot block the child.
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
-    $exited = if ($TimeoutSec -gt 0) { $p.WaitForExit($TimeoutSec * 1000) } else { $p.WaitForExit(); $true }
+    # In short waits: PowerShell cannot be stopped in the middle of a long one.
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $exited = $false
+    $waited = $false
+    try {
+        while (-not $exited -and ($TimeoutSec -le 0 -or $watch.Elapsed.TotalSeconds -lt $TimeoutSec)) { $exited = $p.WaitForExit(250) }
+        $waited = $true
+    } finally {
+        if (-not $waited -and $script:NativeStopsWithTask) { Stop-WinNativeProcess $p $File }
+    }
     if (-not $exited) {
-        try { $p.Kill($true) } catch { try { $p.Kill() } catch { Write-Verbose "No se pudo cerrar ${File}: $_" } }
+        Stop-WinNativeProcess $p $File
         [void]$p.WaitForExit(3000)
         $p.Dispose()
         return [pscustomobject]@{ Code = -1; Output = "Se agotó el tiempo de espera ($TimeoutSec s) y Win Juicer cerró «$File»." }
@@ -392,6 +414,15 @@ Get-AppxProvisionedPackage -Online | Where-Object { `$_.DisplayName -eq $n } | R
 "@)
 }
 
+# winget's code when the Store has no such app (0x8A150014).
+$script:WingetNoSuchApp = -1978335212
+
+function Format-JuicerAppGone {
+    param([string]$Name)
+    $app = Find-JuicerDebloatApp $Name
+    "La Tienda ya no ofrece «$(if ($app) { $app.Title } else { $Name })» (Microsoft la ha retirado, o no está en tu país): no se puede reinstalar."
+}
+
 # Store apps come back from the Store itself; winget is how to ask it without
 # opening a window.
 function Add-WinAppx {
@@ -400,6 +431,8 @@ function Add-WinAppx {
     if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { throw 'winget no está disponible: instala «Instalador de aplicación» desde Microsoft Store.' }
     $script:AppxCache = $null
     $r = Invoke-WinNative 'winget.exe' @('install', '--id', $StoreId, '--source', 'msstore', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity') -TimeoutSec 0
+    # «No packages found»: the Store does not offer it (withdrawn, or not in this country).
+    if ($r.Code -eq $script:WingetNoSuchApp) { throw (Format-JuicerAppGone $Name) }
     if ($r.Code -ne 0) { throw "winget no pudo reinstalar $Name ($($r.Code)); si Microsoft la retiró de la Tienda, ya no hay de dónde: $($r.Output)" }
 }
 
@@ -454,31 +487,75 @@ function Test-WinDnsServer {
 # was there: Set-DnsClientServerAddress leaves alone a family it is not given.
 function Set-WinDns {
     param([string]$Interface, [string[]]$V4, [string[]]$V6)
+    # Looked at before clearing: with a wrong address the first step works and the second does not,
+    # and the adapter would be left without the DNS it had.
+    $all = @(@($V4) + @($V6) | Where-Object { $_ })
+    foreach ($ip in $all) {
+        $parsed = $null
+        if (-not [Net.IPAddress]::TryParse($ip, [ref]$parsed)) { throw "«$ip» no es una dirección de DNS." }
+    }
     $a = Get-NetAdapter -ErrorAction Stop | Where-Object { [string]$_.InterfaceGuid -eq $Interface } | Select-Object -First 1
     if (-not $a) { throw (New-Object System.Management.Automation.ItemNotFoundException "No encuentro el adaptador $Interface.") }
     Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop
-    $all = @(@($V4) + @($V6) | Where-Object { $_ })
     if ($all.Count -gt 0) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $all -ErrorAction Stop }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
 }
 
 # --- Checking that the content protection works ----------------------------
 
-# The adapter the traffic actually leaves by (the default route with the
-# lowest metric), whether it is a physical one, and the DNS servers Windows
-# uses on it, from DHCP or set by hand.
-function Get-WinDnsRoute {
-    $r = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) + @(Get-NetRoute -DestinationPrefix '::/0' -ErrorAction SilentlyContinue) |
-        Where-Object { $_ } | Sort-Object RouteMetric | Select-Object -First 1
-    if (-not $r) { return $null }
-    $idx = [int]$r.ifIndex
-    $a = Get-NetAdapter -InterfaceIndex $idx -ErrorAction SilentlyContinue
-    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { [int]$_.ifIndex -eq $idx }).Count -gt 0
-    $servers = @(Get-DnsClientServerAddress -InterfaceIndex $idx -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ })
-    @{
-        Name = $(if ($a) { [string]$a.Name } else { [string]$r.InterfaceAlias }); Description = $(if ($a) { [string]$a.InterfaceDescription } else { '' })
-        Virtual = -not $physical; Servers = $servers
+# Which of these routes the traffic to the internet takes, as Windows chooses:
+# in each family (IPv4, IPv6) the longest prefix wins, which is how a VPN gets
+# ahead of the default route with two halves (0.0.0.0/1 and 128.0.0.0/1); among
+# equals, the lowest sum of the route's metric and the interface's:
+# https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netroute
+# Routes: @{ Prefix; IfIndex; Alias; RouteMetric; InterfaceMetric; Up }. Gives the
+# IPv4 one first, and the IPv6 one too when it leaves by another adapter.
+# Windows' own IPv6 tunnels (Teredo, which the Xbox services turn on, ISATAP,
+# 6to4) do not count: they announce a default route on a PC without IPv6, where
+# browsers go by IPv4, and it would read as a VPN.
+function Select-JuicerDefaultRoute {
+    param([object[]]$Routes)
+    $chosen = @()
+    foreach ($v6 in $false, $true) {
+        $best = @($Routes | Where-Object { $_ -and $_.Up -and ([string]$_.Prefix).Contains(':') -eq $v6 -and [string]$_.Alias -notmatch '^(Teredo|isatap|6to4)' } |
+                Sort-Object @{ Expression = { [int](([string]$_.Prefix) -split '/')[-1] }; Descending = $true }, @{ Expression = { [int64]$_.RouteMetric + [int64]$_.InterfaceMetric } })
+        if ($best.Count -gt 0 -and @($chosen | Where-Object { $_.IfIndex -eq $best[0].IfIndex }).Count -eq 0) { $chosen += $best[0] }
     }
+    , $chosen
+}
+
+# The adapter the traffic actually leaves by, whether it is a physical one,
+# and the DNS servers Windows uses on it, from DHCP or set by hand. Ipv6 is the
+# same for the adapter IPv6 leaves by, only when it is another one.
+function Get-WinDnsRoute {
+    # The default routes, and the halves VPNs put in their place: WireGuard's and OpenVPN's.
+    $routes = @(foreach ($prefix in '0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '::/0', '::/1', '8000::/1', '2000::/3', '2000::/4') {
+            foreach ($r in @(Get-NetRoute -DestinationPrefix $prefix -ErrorAction SilentlyContinue | Where-Object { $_ })) {
+                $family = if ($prefix.Contains(':')) { 'IPv6' } else { 'IPv4' }
+                # Not the adapter's state: a VPN made in Windows' own settings is an interface without an
+                # adapter. One that cannot be read counts as up: its route is there.
+                $nic = Get-NetIPInterface -InterfaceIndex ([int]$r.ifIndex) -AddressFamily $family -ErrorAction SilentlyContinue | Select-Object -First 1
+                @{
+                    Prefix = $prefix; IfIndex = [int]$r.ifIndex; Alias = [string]$r.InterfaceAlias; RouteMetric = [int64]$r.RouteMetric
+                    InterfaceMetric = $(if ($nic) { [int64]$nic.InterfaceMetric } else { [int64]0 }); Up = -not ($nic -and [string]$nic.ConnectionState -eq 'Disconnected')
+                    Gateway = [string]$r.NextHop
+                }
+            }
+        })
+    $chosen = Select-JuicerDefaultRoute $routes
+    $out = $null
+    foreach ($r in $chosen) {
+        $idx = [int]$r.IfIndex
+        $a = Get-NetAdapter -InterfaceIndex $idx -ErrorAction SilentlyContinue
+        $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { [int]$_.ifIndex -eq $idx }).Count -gt 0
+        $way = @{
+            Name = $(if ($a) { [string]$a.Name } else { [string]$r.Alias }); Description = $(if ($a) { [string]$a.InterfaceDescription } else { '' })
+            Virtual = -not $physical; Gateway = [string]$r.Gateway
+            Servers = @(Get-DnsClientServerAddress -InterfaceIndex $idx -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ })
+        }
+        if ($out) { $out.Ipv6 = $way } else { $out = $way }
+    }
+    $out
 }
 
 # The A records a name resolves to, through Windows (as a browser would) or
@@ -497,6 +574,36 @@ function Resolve-WinName {
         if ($null -eq $code -and $_.Exception.InnerException) { $code = $_.Exception.InnerException.NativeErrorCode }
         @{ Ips = @(); Error = "$($_.Exception.Message)"; NxDomain = ([int]$code -eq 9003) }
     }
+}
+
+# How long an address takes to answer, Count times: milliseconds, and $null for each one that got no
+# answer. Through .NET and not ping.exe, whose text changes with the language of Windows. It stops when
+# MaxMs have gone by, or after five in a row at the start without an answer: there will be none.
+function Invoke-WinPingSeries {
+    param([string]$Address, [int]$Count = 30, [int]$IntervalMs = 200, [int]$MaxMs = 9000)
+    $times = New-Object System.Collections.ArrayList
+    $answered = $false
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        for ($n = 0; $n -lt $Count -and $watch.ElapsedMilliseconds -lt $MaxMs; $n++) {
+            $from = $watch.ElapsedMilliseconds
+            $ms = $null
+            try {
+                $reply = $ping.Send($Address, 1000)
+                if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $ms = [int]$reply.RoundtripTime; $answered = $true }
+            } catch {
+                Write-Verbose "Sin respuesta de ${Address}: $_"
+            }
+            [void]$times.Add($ms)
+            if (-not $answered -and $times.Count -ge 5) { break }
+            $left = [int]($IntervalMs - ($watch.ElapsedMilliseconds - $from))
+            if ($left -gt 0) { Start-Sleep -Milliseconds $left }
+        }
+    } finally {
+        $ping.Dispose()
+    }
+    , $times.ToArray()
 }
 
 # The browsers running now, each with when its oldest process started: one
@@ -605,20 +712,28 @@ function Write-WinHosts {
 # this boot, so that verifying, undoing and rolling back see the new state.
 $script:FeatureCache = $null
 
+$script:BootId = $null
+
+# When Windows started, asked once: it does not change while Win Juicer runs. '' when it cannot say,
+# and then it is asked again the next time.
 function Get-WinBootId {
-    try { return (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToString('s') } catch { return '' }
+    if ($script:BootId) { return $script:BootId }
+    try { $script:BootId = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToString('s') } catch { return '' }
+    $script:BootId
 }
 
 function Get-WinPendingFeatures {
     $path = Join-Path (Get-JuicerHome) 'componentes-pendientes.json'
-    $p = @{ Boot = (Get-WinBootId); Features = @{} }
-    if (Test-Path -LiteralPath $path) {
-        try {
-            $saved = ConvertTo-JuicerHashtable ([IO.File]::ReadAllText($path) | ConvertFrom-Json)
-            if ($saved.Boot -eq $p.Boot -and $saved.Features) { $p.Features = $saved.Features }
-        } catch {
-            Write-JuicerLog "Componentes pendientes ilegibles: $_"
-        }
+    $p = @{ Boot = ''; Features = @{} }
+    # Nothing waiting, which is the usual: every component is read several times, and none has to ask WMI.
+    if (-not (Test-Path -LiteralPath $path)) { return $p }
+    $p.Boot = Get-WinBootId
+    try {
+        $saved = ConvertTo-JuicerHashtable ((Read-JuicerText $path) | ConvertFrom-Json)
+        # Noted without a boot, there is no telling whether it was this one.
+        if ($saved.Boot -and $saved.Boot -eq $p.Boot -and $saved.Features) { $p.Features = $saved.Features }
+    } catch {
+        Write-JuicerLog "Componentes pendientes ilegibles: $_"
     }
     $p
 }
@@ -645,9 +760,20 @@ function Set-WinFeature {
     $r = Invoke-WinNative 'dism.exe' $arguments -TimeoutSec 0
     # 3010: done, a restart finishes it.
     if ($r.Code -notin 0, 3010) { throw "dism no pudo cambiar ${Name} ($($r.Code)): $($r.Output)" }
-    $p = Get-WinPendingFeatures
-    if ($r.Code -eq 3010) { $p.Features[$Name] = $Enabled } else { $p.Features.Remove($Name) }
-    [IO.File]::WriteAllText((Join-Path (Get-JuicerHome) 'componentes-pendientes.json'), (ConvertTo-JuicerJson $p), (New-Object Text.UTF8Encoding $false))
+    # Windows already has the change: not being able to note it is no reason to go back on it.
+    $lock = $null
+    try {
+        $lock = Enter-JuicerLock 'componentes'
+        $p = Get-WinPendingFeatures
+        $p.Boot = Get-WinBootId
+        if (-not $p.Boot) { Write-JuicerLog "No se sabe cuándo arrancó Windows: hasta que reinicies, $Name puede salir como estaba antes." }
+        if ($r.Code -eq 3010) { $p.Features[$Name] = $Enabled } else { $p.Features.Remove($Name) }
+        Write-JuicerTextAtomic (Join-Path (Get-JuicerHome) 'componentes-pendientes.json') (ConvertTo-JuicerJson $p)
+    } catch {
+        Write-JuicerLog "No se pudo apuntar que $Name espera un reinicio: $_"
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 # Frame limits per program: the NVIDIA driver's when there is one, RTSS's
@@ -986,6 +1112,21 @@ function Get-WinMemoryState {
     $s
 }
 
+# The hibernation file: its size, the RAM it has to hold and what is free on its disk, in bytes.
+# The folder lists it; the file itself is never opened, because Windows keeps it locked. $null when
+# there is none or it cannot be told.
+function Get-WinHiberfile {
+    try {
+        $file = @([IO.DirectoryInfo]::new("$env:SystemDrive\").GetFiles('hiberfil.sys'))
+        if ($file.Count -eq 0) { return $null }
+        $ram = [int64](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory
+        @{ Size = [int64]$file[0].Length; Ram = $ram; Free = [int64][IO.DriveInfo]::new($env:SystemDrive).AvailableFreeSpace }
+    } catch {
+        Write-Verbose "Sin tamaño del archivo de hibernación: $_"
+        $null
+    }
+}
+
 # Milliseconds from asking for a new File Explorer window on a throwaway folder until the
 # window exists (found through Shell.Application by that folder's unique name), then the
 # window is closed. $null when it never showed up.
@@ -1099,6 +1240,7 @@ function New-JuicerWindowsBackend {
         PowerStatus  = ${function:Get-WinPowerStatus}
         Drivers      = ${function:Get-WinPnpDrivers}
         MemoryState  = ${function:Get-WinMemoryState}
+        Hiberfile    = ${function:Get-WinHiberfile}
         MemCompressionGet = { try { [bool](Get-MMAgent -ErrorAction Stop).MemoryCompression } catch { $null } }
         MemCompressionSet = { param([bool]$On) if ($On) { Enable-MMAgent -MemoryCompression -ErrorAction Stop } else { Disable-MMAgent -MemoryCompression -ErrorAction Stop } }
         Responsiveness = ${function:Measure-WinResponsiveness}
@@ -1114,6 +1256,7 @@ function New-JuicerWindowsBackend {
         HostsRead    = ${function:Read-WinHosts}
         HostsWrite   = ${function:Write-WinHosts}
         DnsRoute     = ${function:Get-WinDnsRoute}
+        PingSeries   = ${function:Invoke-WinPingSeries}
         ResolveName  = ${function:Resolve-WinName}
         Browsers     = ${function:Get-WinBrowserProcesses}
         PolicyRefresh = ${function:Invoke-WinPolicyRefresh}
@@ -1131,6 +1274,11 @@ function New-JuicerWindowsBackend {
         NvRestore    = ${function:Restore-WinNvProfiles}
         ProcRunning  = ${function:Test-WinProcessRunning}
         AppIncidents = ${function:Read-WinAppIncidents}
+        AppLogOldest = ${function:Get-WinAppLogOldest}
+        ForegroundPid = ${function:Get-WinForegroundPid}
+        GpuAdapters  = ${function:Get-WinGpuAdapters}
+        GpuEngines   = ${function:Get-WinGpuEngines}
+        GpuMemory    = ${function:Get-WinGpuMemory}
         PacerState   = ${function:Get-WinPacerState}
         AudioInfo    = ${function:Get-WinAudioInfo}
         AudioHelperState   = ${function:Get-WinAudioHelperState}
@@ -1158,6 +1306,7 @@ function New-JuicerMemoryBackend {
         Defender = New-Object System.Collections.ArrayList
         Tasks    = @{}   # 'path|name' -> @{ Enabled }
         Appx     = @{}   # name -> @{ Installed; Provisioned }
+        StoreGone = New-Object System.Collections.ArrayList   # Store ids Microsoft no longer offers
         Adapters = New-Object System.Collections.ArrayList   # @{ Guid; Name; Description; Wireless; LinkSpeed }
         RemovedAdapters = New-Object System.Collections.ArrayList   # interface GUIDs taken out of the machine: setting their DNS fails
         Features = @{}   # name -> @{ Enabled }
@@ -1168,10 +1317,16 @@ function New-JuicerMemoryBackend {
         NvDrsFiles = @{}    # nvdrsdb*.bin name -> content: the driver's profile store, for the backup
         Running  = New-Object System.Collections.ArrayList   # .exe names open now
         Incidents = New-Object System.Collections.ArrayList  # @{ Exe; Kind; Time; Module }
+        AppLogOldest = [datetime]'2000-01-01'   # date of the oldest record in the Application log; null = unreadable
+        ForegroundPid = 0                                    # process of the window in front
+        GpuAdapters = @()                                    # @{ Name; Luid; Memory } each, as DXGI lists them
+        GpuEngines  = @()                                    # @{ Name; Pct } each, as the «GPU Engine» counters
+        GpuMemory   = @()                                    # @{ Name; Bytes } each, as the «GPU Adapter Memory» counters
         DnsDown  = New-Object System.Collections.ArrayList   # DNS servers that do not answer
         Firewall = @{}    # rule name -> the rule, as FwRules gives it
         FwOff    = New-Object System.Collections.ArrayList   # firewall profiles turned off
-        Route    = $null                                     # @{ Name; Description; Virtual; Servers }: where traffic leaves
+        Route    = $null                                     # @{ Name; Description; Virtual; Gateway; Servers }: where traffic leaves
+        Ping     = @{}                                       # address -> ms of each ping ($null = lost); one that is not here does not answer
         Resolve  = @{}                                       # 'name|server' ('' for Windows) -> IPs
         Browsers = New-Object System.Collections.ArrayList   # @{ Name; Started }
         FwThirdParty = $false   # another program is the firewall
@@ -1182,6 +1337,8 @@ function New-JuicerMemoryBackend {
         PowerMode = '00000000-0000-0000-0000-000000000000'   # the «Power mode» overlay (all zeros = none, i.e. Balanced)
         Drivers  = New-Object System.Collections.ArrayList   # @{ Class; Name; Manufacturer; Provider; Version; Date }
         MemoryState = @{ Compression = $null; CommitPct = $null }   # what MemoryState answers
+        # What Hiberfile answers, in bytes: 16 GB of RAM, a full file (40 % of it) and 200 GB free. $null = unreadable.
+        Hiberfile = @{ Size = 6871947674; Ram = 17179869184; Free = 214748364800 }
         Compression = $true   # memory compression (Get-MMAgent), on as Windows ships; $null = unreadable
         Responsiveness = $null   # what Responsiveness answers: @{ ExplorerMs; NotepadMs }, null = not measured
         Power    = $null   # what PowerStatus answers (see ConvertFrom-JuicerPowerStatus); null = unreadable, the WMI fallback applies
@@ -1247,6 +1404,7 @@ function New-JuicerMemoryBackend {
             param($Name, $StoreId)
             if (-not $StoreId) { throw "$Name no tiene identificador de Microsoft Store." }
             [void]$script:Mem.Calls.Add("winget install --id $StoreId --source msstore")
+            if ($script:Mem.StoreGone -contains $StoreId) { throw (Format-JuicerAppGone $Name) }
             $script:Mem.Appx[$Name] = @{ Installed = $true; Provisioned = $false }
         }
         NetAdapters = { , @($script:Mem.Adapters) }
@@ -1266,6 +1424,12 @@ function New-JuicerMemoryBackend {
         HostsRead   = { $script:Mem.Hosts }
         HostsWrite  = { param($Text) $script:Mem.Hosts = $Text }
         DnsRoute    = { $script:Mem.Route }
+        PingSeries  = {
+            param($Address)
+            [void]$script:Mem.Calls.Add("ping $Address")
+            if ($script:Mem.Ping.ContainsKey($Address)) { return , @($script:Mem.Ping[$Address]) }
+            , @($null, $null, $null, $null, $null)
+        }
         ResolveName = {
             param($Name, $Server)
             $k = "$Name|$Server"
@@ -1352,9 +1516,15 @@ function New-JuicerMemoryBackend {
         PacerState  = { $script:Mem.Pacer }
         ProcRunning = { param($Exe) $script:Mem.Running -contains (ConvertTo-JuicerExeName $Exe) }
         AppIncidents = { param($Since) , @($script:Mem.Incidents | Where-Object { [datetime]$_.Time -ge $Since }) }
+        AppLogOldest = { $script:Mem.AppLogOldest }
+        ForegroundPid = { $script:Mem.ForegroundPid }
+        GpuAdapters = { $script:Mem.GpuAdapters }
+        GpuEngines  = { $script:Mem.GpuEngines }
+        GpuMemory   = { $script:Mem.GpuMemory }
         PowerStatus = { $script:Mem.Power }
         Drivers     = { , @($script:Mem.Drivers) }
         MemoryState = { $script:Mem.MemoryState }
+        Hiberfile   = { $script:Mem.Hiberfile }
         MemCompressionGet = { $script:Mem.Compression }
         MemCompressionSet = { param([bool]$On) $script:Mem.Compression = $On }
         Responsiveness = { $script:Mem.Responsiveness }

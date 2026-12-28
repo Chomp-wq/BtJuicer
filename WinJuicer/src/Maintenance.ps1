@@ -34,15 +34,33 @@ function Test-JuicerCleanupPath {
     $true
 }
 
+# When a file came to this PC or last changed, whichever is later. What comes out of an archive or an
+# installer keeps the date it had inside, years old, so by its modification date alone the files of
+# an install that is under way would look like leftovers.
+function Get-JuicerFileStamp {
+    param($Item)
+    if ($Item.CreationTimeUtc -gt $Item.LastWriteTimeUtc) { $Item.CreationTimeUtc } else { $Item.LastWriteTimeUtc }
+}
+
+# What is newer than this is left alone. 0 hours: no age limit.
+function Get-JuicerCleanupCutoff {
+    param([int]$OlderThanHours)
+    if ($OlderThanHours -le 0) { return [DateTime]::MaxValue }
+    [DateTime]::UtcNow.AddHours(-$OlderThanHours)
+}
+
 function Clear-JuicerFolder {
     param([Parameter(Mandatory)][string]$Path, [int]$OlderThanHours = 24)
     $r = @{ Freed = [int64]0; Skipped = 0 }
     if (-not (Test-Path -LiteralPath $Path)) { return $r }
     if (-not (Test-JuicerCleanupPath $Path)) { throw "Me niego a vaciar «$Path»: no parece una carpeta de temporales." }
-    $cutoff = (Get-Date).AddHours(-$OlderThanHours)
+    $cutoff = Get-JuicerCleanupCutoff $OlderThanHours
     $tree = Get-JuicerTreeItems $Path
+    # Looked at before deleting anything: emptying a folder changes its date. A new one stays even
+    # if it is empty, because a running installer may have just made it.
+    $oldDirs = @($tree.Dirs | Where-Object { (Get-JuicerFileStamp $_) -le $cutoff })
     foreach ($f in $tree.Files) {
-        if ($f.LastWriteTime -gt $cutoff) { $r.Skipped++; continue }
+        if ((Get-JuicerFileStamp $f) -gt $cutoff) { $r.Skipped++; continue }
         try {
             $len = $f.Length
             Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop
@@ -52,7 +70,7 @@ function Clear-JuicerFolder {
         }
     }
     # Deepest first, and only once empty.
-    foreach ($d in ($tree.Dirs | Sort-Object { $_.FullName.Length } -Descending)) {
+    foreach ($d in ($oldDirs | Sort-Object { $_.FullName.Length } -Descending)) {
         if (-not (Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue)) {
             Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue
         }
@@ -78,9 +96,9 @@ function Measure-JuicerFolder {
     $r = @{ Bytes = [int64]0; Files = 0; Skipped = 0; Refused = $false }
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $r }
     if (-not (Test-JuicerCleanupPath $Path)) { $r.Refused = $true; return $r }
-    $cutoff = (Get-Date).AddHours(-$OlderThanHours)
+    $cutoff = Get-JuicerCleanupCutoff $OlderThanHours
     foreach ($f in (Get-JuicerTreeItems $Path).Files) {
-        if ($f.LastWriteTime -gt $cutoff) { $r.Skipped++; continue }
+        if ((Get-JuicerFileStamp $f) -gt $cutoff) { $r.Skipped++; continue }
         $r.Bytes += [int64]$f.Length
         $r.Files++
     }
@@ -187,7 +205,7 @@ function Get-JuicerOptimizeWarning {
             if ($m -and $m.Media -eq 'HDD') { "$($v.DriveLetter):" }
         })
     if ($hdd.Count -eq 0) { return '' }
-    "Se va a desfragmentar $($hdd -join ', '), que es un disco duro: puede tardar horas en un disco duro. Puedes seguir usando el PC, pero irá más lento. Los SSD sólo se reoptimizan (TRIM), en segundos."
+    "Se va a desfragmentar $($hdd -join ', '), que es un disco duro: puede tardar horas. Puedes seguir usando el PC, pero irá más lento. Los SSD sólo se reoptimizan (TRIM), en segundos."
 }
 
 function Invoke-JuicerDriveOptimize {
@@ -202,6 +220,31 @@ function Invoke-JuicerDriveOptimize {
         }
     }
     $results
+}
+
+# Closes the Explorer of this session (the other sessions' belong to other people) and waits for the
+# new one. True when it is back. Windows restarts the shell by itself, as the signed-in user;
+# starting it from here would run it elevated.
+function Restart-JuicerExplorer {
+    param([int]$TimeoutMs = 8000)
+    $session = (Get-Process -Id $PID).SessionId
+    $old = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
+    if ($old.Count -gt 0) { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
+        $new = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $old -notcontains $_.Id })
+        if ($new.Count -gt 0) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    $false
+}
+
+# What to do when it is not back: without a taskbar nobody knows where to click.
+function Get-JuicerExplorerHelp {
+    $auto = $null
+    try { $auto = Read-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'AutoRestartShell' } catch { Write-Verbose "AutoRestartShell: $_" }
+    $why = if ($auto -and [string]$auto.Value -eq '0') { ' Este Windows está configurado para no volver a abrirlo solo (AutoRestartShell, en el registro).' } else { '' }
+    "El Explorador no ha vuelto solo.$why Pulsa Ctrl+Mayús+Esc, elige «Ejecutar nueva tarea», escribe explorer y pulsa Intro: vuelven la barra de tareas y el escritorio."
 }
 
 # DISM and SFC print their own progress: straight to the screen, so it is not

@@ -17,6 +17,12 @@ BeforeAll {
         if (Test-Path -LiteralPath $p) { [IO.File]::ReadAllText($p) } else { '' }
     }
 
+    # What it prints, in one line: where the console folds a sentence is not what is tested.
+    function Get-CliText {
+        param([object[]]$Records)
+        (@($Records | ForEach-Object { "$_" }) -join ' ') -replace '\s+', ' '
+    }
+
     # The parameter names of a script's param block, from its syntax tree (nothing runs).
     function Get-CliScriptParams {
         param([string]$Path)
@@ -220,6 +226,44 @@ Describe 'Parámetros: WinJuicer.ps1, Start-Juicer y el README no se separan' {
     It 'el README dice que los códigos de salida valen desde una consola de administrador' {
         $script:Cli | Should -BeLike '*desde una consola de administrador*'
     }
+
+    It 'cada archivo de src sale en la «Estructura» del README' {
+        $files = @(Get-ChildItem -LiteralPath (Join-Path $script:Root 'src') -Filter '*.ps1' | ForEach-Object { $_.Name })
+        $files.Count | Should -BeGreaterThan 20
+        @($files | Where-Object { -not $script:Readme.Contains("  src/$_ ") }) | Should -BeNullOrEmpty
+    }
+
+    It 'cada pestaña de la ventana sale en la tabla del README, y ninguna que no exista' {
+        $gui = [IO.File]::ReadAllText((Join-Path $script:Root 'src/Gui.ps1'))
+        # The three inside «Ajustes» are not tabs of the window.
+        $inner = 'Detalles', 'Preferencias', 'Perfiles'
+        $tabs = @([regex]::Matches($gui, '<TabItem\b[^>]*\bHeader="([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notin $inner })
+        $tabs.Count | Should -BeGreaterThan 8
+        $from = $script:Readme.IndexOf('| Pestaña | Para qué es |', [StringComparison]::Ordinal)
+        $from | Should -BeGreaterThan 0
+        $table = [regex]::Match($script:Readme.Substring($from), '^(\|[^\n]*\n)+').Value
+        $rows = @([regex]::Matches($table, '(?m)^\| \*\*([^*]+)\*\* \|') | ForEach-Object { $_.Groups[1].Value })
+        @($tabs | Where-Object { $_ -notin $rows }) | Should -BeNullOrEmpty
+        @($rows | Where-Object { $_ -notin $tabs }) | Should -BeNullOrEmpty
+        $rows | Should -Be $tabs -Because 'quien lo lee las busca de izquierda a derecha'
+    }
+
+    It 'cada opción del menú de texto sale en el README, con su número' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'src/Console.ps1'), [ref]$null, [ref]$null)
+        $menu = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Show-JuicerMainMenu' }, $true)
+        $options = @([regex]::Matches($menu.Extent.Text, "@\('(\d+)', '([^']+)', '") | ForEach-Object { '{0,4}  {1}' -f $_.Groups[1].Value, $_.Groups[2].Value })
+        $options.Count | Should -BeGreaterThan 15
+        @($options | Where-Object { $script:Readme -notmatch ('(?m)^' + [regex]::Escape($_) + '( {2}|\r?$)') }) | Should -BeNullOrEmpty
+    }
+
+    It 'los enlaces del índice del README llevan a un título que existe' {
+        # GitHub makes a title's link from its text: lower case, without punctuation, with hyphens for spaces.
+        $text = [regex]::Replace($script:Readme, '(?s)```.*?```', '')
+        $titles = @([regex]::Matches($text, '(?m)^#{1,6} (.+?)\r?$') | ForEach-Object { ($_.Groups[1].Value.ToLowerInvariant() -replace '[^\w\- ]', '') -replace ' ', '-' })
+        $links = @([regex]::Matches($text, '\]\(#([^)]+)\)') | ForEach-Object { $_.Groups[1].Value })
+        $links.Count | Should -BeGreaterThan 20
+        @($links | Where-Object { $titles -cnotcontains $_ }) | Should -BeNullOrEmpty
+    }
 }
 
 Describe 'Línea de órdenes: correcciones de la revisión' {
@@ -295,5 +339,351 @@ Describe 'Ventana: la cola de tareas' {
                 $script:Gui = $saved
             }
         }
+    }
+}
+
+Describe 'Órdenes que no van juntas' {
+    BeforeAll {
+        # Every order, with the arguments that make it one. The protection's, only to ask: a test must
+        # never turn it on where it runs.
+        $script:CliOrders = [ordered]@{
+            Perfil = @{ Perfil = 'Seguro' }; Recomendado = @{ Recomendado = $true }; Aplicar = @{ Aplicar = 'juegos.modo' }; Deshacer = @{ Deshacer = 'juegos.modo' }
+            DeshacerTodo = @{ DeshacerTodo = $true }; QuitarApps = @{ QuitarApps = 'Microsoft.BingNews' }; Dns = @{ Dns = 'Google' }; Importar = @{ Importar = 'no-existe.json' }
+            RestaurarDiario = @{ RestaurarDiario = $true }; RestaurarPerfilesNvidia = @{ RestaurarPerfilesNvidia = $true }; Lista = @{ Lista = $true }; Revisar = @{ Revisar = $true }
+            Estado = @{ Estado = $true }; Informe = @{ Informe = 'no.txt' }; Diagnostico = @{ Diagnostico = $true }; PantallaOled = @{ PantallaOled = 'Si' }; ModoMonitor = @{ ModoMonitor = 'VRR' }
+            ProteccionAdultos = @{ ProteccionAdultos = 'Estado' }; Mantener = @{ Mantener = $true }; MantenerJuegos = @{ MantenerJuegos = 'Desactivar' }; Juegos = @{ Juegos = $true }
+            OptimizarJuegos = @{ OptimizarJuegos = $true }; MotorPacer = @{ MotorPacer = 'Auto' }; ModoPrudente = @{ ModoPrudente = 'Activar' }; CalibrarJuego = @{ CalibrarJuego = 'cs2.exe' }
+            LimitarFps = @{ LimitarFps = 'cs2.exe' }; MedirJuego = @{ MedirJuego = 30 }; OlvidarAjuste = @{ OlvidarAjuste = $true }; ApuntarAjuste = @{ ApuntarAjuste = $true }
+            Medir = @{ Medir = $true }; NuevaMedida = @{ NuevaMedida = $true }; Exportar = @{ Exportar = 'no.json' }; Equipo = @{ Equipo = $true }; Instalar = @{ Instalar = 'Valve.Steam' }
+            Conexion = @{ Conexion = $true }; Novedades = @{ Novedades = $true }; Desinstalar = @{ Desinstalar = $true }
+        }
+        # What goes with an order and is not one.
+        $script:CliModifiers = 'AjusteCpu', 'AjusteGpu', 'HerramientaGpu', 'Juego', 'Prioridad', 'NivelProteccion', 'BloquearWeb', 'Fps', 'Simular', 'Si', 'AceptoRiesgos', 'SinPuntoDeRestauracion', 'Consola'
+        $script:CliChanges = 'Perfil', 'Recomendado', 'Aplicar', 'Deshacer', 'DeshacerTodo', 'QuitarApps', 'Dns', 'Importar'
+        $script:CliSetup = 'PantallaOled', 'ModoMonitor', 'MotorPacer'
+        $script:CliPace = 'LimitarFps', 'CalibrarJuego', 'OptimizarJuegos'
+
+        # Whether both run, as the README tells it.
+        function Test-CliPair {
+            param([string]$One, [string]$Two)
+            if ($One -in $script:CliChanges -and $Two -in $script:CliChanges) { return $true }
+            if ($One -in $script:CliSetup -and $Two -in ($script:CliSetup + $script:CliPace)) { return $true }
+            if ($Two -in $script:CliSetup -and $One -in $script:CliPace) { return $true }
+            ($One -in 'Medir', 'NuevaMedida') -and ($Two -in 'Medir', 'NuevaMedida')
+        }
+    }
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Clear-CliJournal
+    }
+
+    It 'cada parámetro es una orden o algo que va con una' {
+        $common = [System.Management.Automation.PSCmdlet]::CommonParameters + [System.Management.Automation.PSCmdlet]::OptionalCommonParameters
+        $known = @($CliOrders.Keys) + $CliModifiers
+        @((Get-Command Start-Juicer).Parameters.Keys | Where-Object { $_ -notin $common -and $_ -notin $known }) | Should -BeNullOrEmpty
+    }
+
+    It 'cualquier pareja o se hace entera o se rechaza' {
+        $names = @($CliOrders.Keys)
+        $wrong = @(for ($i = 0; $i -lt $names.Count; $i++) {
+                for ($j = $i + 1; $j -lt $names.Count; $j++) {
+                    $said = [string](Test-JuicerCliArguments -Asked @($names[$i], $names[$j]))
+                    if ((Test-CliPair $names[$i] $names[$j]) -ne (-not $said)) { "$($names[$i]) + $($names[$j]): $said" }
+                }
+            })
+        $wrong -join "`n" | Should -BeNullOrEmpty
+        # Three at once: one that does not fit is enough.
+        Test-JuicerCliArguments -Asked 'ModoMonitor', 'MotorPacer', 'LimitarFps' | Should -BeNullOrEmpty
+        Test-JuicerCliArguments -Asked 'ModoMonitor', 'MotorPacer', 'Perfil' | Should -BeLike '*no va junto a*'
+    }
+
+    It 'la línea de órdenes conoce cada orden, la rechaza con otra y no toca nada' {
+        $before = Get-MachineSnapshot $M
+        foreach ($name in $CliOrders.Keys) {
+            $other = if ($name -eq 'Novedades') { 'Lista' } else { 'Novedades' }
+            $call = $CliOrders[$name].Clone()
+            $call[$other] = $true
+            $out = @(Start-Juicer @call -Si 6>&1)
+            $out[-1] | Should -Be 2 -Because $name
+            $text = Get-CliText $out
+            $text | Should -BeLike '*no va junto a*ejecútalos por separado*' -Because $name
+            $text | Should -Match "-$name\b" -Because $name
+        }
+        Get-MachineSnapshot $M | Should -Be $before
+        Get-CliJournalText | Should -Be ''
+    }
+
+    It '-MedirJuego con -CalibrarJuego es cuánto medir, no otra orden' {
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerCalibration { @() }
+        Mock -ModuleName WinJuicer Get-JuicerFrameGenMeasureWarning { '' }
+        @(Start-Juicer -CalibrarJuego 'cs2.exe' -MedirJuego 90 -Si 6>$null)[-1] | Should -Be 0
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerPacerCalibration -Times 1 -Exactly -ParameterFilter { $Seconds -eq 90 }
+    }
+
+    It '-Prioridad sin nada a lo que ponérsela se dice antes de hacer lo demás' {
+        Mock -ModuleName WinJuicer Set-JuicerPacerEngine { return }
+        @(Start-Juicer -MotorPacer 'Auto' -Prioridad Latencia -Si 6>$null)[-1] | Should -Be 2
+        Should -Invoke -ModuleName WinJuicer Set-JuicerPacerEngine -Times 0 -Exactly
+    }
+
+    It 'cómo usas el monitor, el motor y todos los juegos, en una sola orden' {
+        Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { @{ Name = 'Monitor de prueba' } }
+        Mock -ModuleName WinJuicer Format-JuicerMonitor { 'Monitor de prueba' }
+        Mock -ModuleName WinJuicer Set-JuicerMonitorOled { $true }
+        Mock -ModuleName WinJuicer Set-JuicerMonitorMode { return }
+        Mock -ModuleName WinJuicer Set-JuicerPacerEngine { return }
+        Mock -ModuleName WinJuicer Get-JuicerGames { @() }
+        Mock -ModuleName WinJuicer Get-JuicerGameStatus { @() }
+        Mock -ModuleName WinJuicer Invoke-JuicerGameSetup { @{ Id = 'x'; Title = 'Juego'; Outcome = 'Aplicado'; Message = ''; Reboot = 'No'; Changes = @() } }
+        @(Start-Juicer -PantallaOled 'Si' -ModoMonitor 'VRR' -MotorPacer 'Auto' -OptimizarJuegos -Si 6>$null)[-1] | Should -Be 0
+        foreach ($f in 'Set-JuicerMonitorOled', 'Set-JuicerMonitorMode', 'Set-JuicerPacerEngine', 'Invoke-JuicerGameSetup') { Should -Invoke -ModuleName WinJuicer $f -Times 1 -Exactly }
+        # A game that could not be moved to the other engine stops the rest.
+        Mock -ModuleName WinJuicer Set-JuicerPacerEngine { @{ Id = 'x'; Title = 'Juego'; Outcome = 'Error'; Message = 'No'; Reboot = 'No'; Changes = @() } }
+        @(Start-Juicer -MotorPacer 'Auto' -OptimizarJuegos -Si 6>$null)[-1] | Should -Be 1
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerGameSetup -Times 1 -Exactly
+    }
+
+    It 'activar la protección y bloquear una web en la misma orden hace las dos' {
+        $script:CliShield = New-Object System.Collections.ArrayList
+        Mock -ModuleName WinJuicer Test-JuicerShield { $true }
+        Mock -ModuleName WinJuicer Invoke-JuicerShieldCli { [void]$script:CliShield.Add($What); 0 }
+        @(Start-Juicer -ProteccionAdultos Activar -BloquearWeb 'ejemplo.com' -Si 6>$null)[-1] | Should -Be 0
+        @($CliShield) | Should -Be @('Activar', 'Bloquear')
+        $CliShield.Clear()
+        @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>$null)[-1] | Should -Be 0
+        @($CliShield) | Should -Be @('Bloquear')
+        $CliShield.Clear()
+        @(Start-Juicer -ProteccionAdultos Estado -BloquearWeb 'ejemplo.com' -Si 6>$null)[-1] | Should -Be 2
+        $CliShield.Count | Should -Be 0
+    }
+}
+
+Describe 'Deshacer desde la línea de órdenes pregunta' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Clear-CliJournal
+        Mock -ModuleName WinJuicer Get-JuicerActiveTasks { @() }
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'pref.oscuro'))
+    }
+    AfterEach {
+        Clear-CliJournal
+        & (Get-Module WinJuicer) { $script:InputClosed = $false; $script:Interactive = $true }
+    }
+
+    It '-DeshacerTodo: con un no, nada; con un sí, todo' {
+        Mock -ModuleName WinJuicer Read-Host { 'n' }
+        $out = @(Start-Juicer -DeshacerTodo 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Modo juego*No se ha deshecho nada.*'
+        (Read-JuicerJournal).Count | Should -Be 2
+        Mock -ModuleName WinJuicer Read-Host { 's' }
+        @(Start-Juicer -DeshacerTodo 6>$null)[-1] | Should -Be 0
+        (Read-JuicerJournal).Count | Should -Be 0
+    }
+
+    It 'sin nadie que conteste no deshace nada: lo dice y sale con 2' {
+        Mock -ModuleName WinJuicer Read-Host { $null }
+        $out = @(Start-Juicer -DeshacerTodo 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*No hay nadie para contestar: añade -Si*'
+        # With powershell -NonInteractive, Read-Host throws instead.
+        Mock -ModuleName WinJuicer Read-Host { throw (New-Object System.InvalidOperationException 'NonInteractive') }
+        @(Start-Juicer -DeshacerTodo 6>$null)[-1] | Should -Be 2
+        @(Start-Juicer -Aplicar 'juegos.ventana' 6>$null)[-1] | Should -Be 2
+        (Read-JuicerJournal).Count | Should -Be 2
+    }
+
+    It '-Deshacer: uno por su nombre no pregunta; varios, sí' {
+        Mock -ModuleName WinJuicer Read-Host { 'n' }
+        @(Start-Juicer -Deshacer 'juegos.modo', 'pref.oscuro' 6>$null)[-1] | Should -Be 0
+        (Read-JuicerJournal).Count | Should -Be 2
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+        @(Start-Juicer -Deshacer 'juegos.modo' 6>$null)[-1] | Should -Be 0
+        (Read-JuicerJournal).Count | Should -Be 1
+    }
+
+    It '-Deshacer X -Aplicar Y con un no a lo segundo: lo deshecho se cuenta igual' {
+        Mock -ModuleName WinJuicer Read-Host { 'n' }
+        $out = @(Start-Juicer -Deshacer 'juegos.modo' -Aplicar 'juegos.ventana' 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -Match '\[ok\]\s+Modo juego'
+        Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.modo' | Should -BeNullOrEmpty
+        Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.ventana' | Should -BeNullOrEmpty
+    }
+
+    It 'con -Si no quita las tareas que siguen activas: dice cómo' {
+        Mock -ModuleName WinJuicer Get-JuicerActiveTasks { @{ Id = 'Upkeep'; What = 'la tarea que optimiza los juegos nuevos al iniciar sesión' }; @{ Id = 'TuneWatch'; What = 'la tarea que vigila tu ajuste fino al iniciar sesión' } }
+        Mock -ModuleName WinJuicer Disable-JuicerActiveTasks { return }
+        $out = @(Start-Juicer -DeshacerTodo -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*-MantenerJuegos Desactivar y -OlvidarAjuste*'
+        Should -Invoke -ModuleName WinJuicer Disable-JuicerActiveTasks -Times 0 -Exactly
+    }
+}
+
+Describe 'Códigos de salida y avisos de la línea de órdenes' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Clear-CliJournal
+        Mock -ModuleName WinJuicer Get-JuicerActiveTasks { @() }
+    }
+    AfterEach { Clear-CliJournal }
+
+    It 'lo que falló o Windows no mantuvo es un 1; lo que espera a un juego, no' {
+        Get-JuicerExitCode @(@{ Outcome = 'Aplicado' }, @{ Outcome = 'Pendiente' }, @{ Outcome = 'NoAplica' }) | Should -Be 0
+        Get-JuicerExitCode @() | Should -Be 0
+        Get-JuicerExitCode @(@{ Outcome = 'Aplicado' }, @{ Outcome = 'NoSeMantuvo' }) | Should -Be 1
+        Get-JuicerExitCode @(@{ Outcome = 'Error' }) | Should -Be 1
+        # A PC that takes the write and does nothing with it.
+        $M.Backend.RegWrite = { return }
+        @(Start-Juicer -Aplicar 'pref.oscuro' -Si -SinPuntoDeRestauracion 6>$null)[-1] | Should -Be 1
+    }
+
+    It '-Lista trae los nombres de las apps y de los programas, aunque las apps no se puedan leer' {
+        $text = Get-CliText @(Start-Juicer -Lista 6>&1)
+        $text | Should -BeLike '*Apps que se pueden quitar (-QuitarApps)*Microsoft.BingNews*Programas para instalar (-Instalar)*Valve.Steam*'
+        $M.Backend.AppxRead = { throw 'sin Appx' }
+        $out = @(Start-Juicer -Lista 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Microsoft.BingNews*Valve.Steam*'
+    }
+
+    It 'un nombre que casi es: dice cuál puede ser' {
+        $out = @(Start-Juicer -QuitarApps 'BingNew' -Si 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*No sé quitar «BingNew». ¿Quizá: Microsoft.BingNews (Noticias)?*'
+        $out = @(Start-Juicer -QuitarApps 'zzzzz' -Si 6>&1)
+        (Get-CliText $out) | Should -BeLike '*Los nombres salen con -Lista.*'
+        $out = @(Start-Juicer -Instalar 'Steam' -Si 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*Valve.Steam (Steam*'
+    }
+
+    It '-Importar con sólo preferencias: las enseña, pregunta, y si ya están no pregunta' {
+        $file = Join-Path $TestDrive 'preferencias.json'
+        [IO.File]::WriteAllText($file, '{ "Version": 1, "Tweaks": [], "Toggles": { "pref.oscuro": true }, "Apps": [], "Dns": null }')
+        $before = Get-MachineSnapshot $M
+        $out = @(Start-Juicer -Importar $file -Simular -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Tema oscuro*'
+        Get-MachineSnapshot $M | Should -Be $before
+        Mock -ModuleName WinJuicer Read-Host { 'n' }
+        $out = @(Start-Juicer -Importar $file 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Tema oscuro: sí*'
+        Get-MachineSnapshot $M | Should -Be $before
+        @(Start-Juicer -Importar $file -Si 6>$null)[-1] | Should -Be 0
+        Get-JuicerJournalEntry (Read-JuicerJournal) 'pref.oscuro' | Should -Not -BeNullOrEmpty
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+        $out = @(Start-Juicer -Importar $file 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Ya está todo aplicado.*'
+    }
+
+    It '-Informe, -Diagnostico y -MantenerJuegos hacen lo suyo y salen con 0' {
+        Mock -ModuleName WinJuicer Get-JuicerAudit { @{ Area = 'Windows'; Severity = 'Medio'; Title = 'Algo que mirar'; Detail = 'Detalle.'; Fix = ''; Go = '' } }
+        Mock -ModuleName WinJuicer Get-JuicerHardwareProfile { @{ Cpu = @{}; Gpus = @(); Modules = @() } }
+        Mock -ModuleName WinJuicer Format-JuicerHardwareSummary { 'Un PC de prueba' }
+        Mock -ModuleName WinJuicer Register-JuicerUpkeep { return }
+        $report = Join-Path $TestDrive 'informe.txt'
+        $out = @(Start-Juicer -Informe $report 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Informe guardado en*Revísalo antes de publicarlo*'
+        [IO.File]::ReadAllText($report) | Should -BeLike '*Win Juicer, *Algo que mirar*'
+        $out = @(Start-Juicer -Diagnostico 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Algo que mirar*'
+        $out = @(Start-Juicer -MantenerJuegos Activar -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Activado: al iniciar sesión*'
+        Should -Invoke -ModuleName WinJuicer Register-JuicerUpkeep -Times 1 -Exactly
+    }
+
+    It 'si la ventana falla donde nadie ve la consola, el menú de texto no se abre ahí' {
+        Mock -ModuleName WinJuicer Show-JuicerGui { throw 'sin WPF' }
+        Mock -ModuleName WinJuicer Test-JuicerNoConsole { $true }
+        Mock -ModuleName WinJuicer Resolve-JuicerWindowFailure { 7 }
+        Mock -ModuleName WinJuicer Show-JuicerMainMenu { throw 'no debería abrirse' }
+        Mock -ModuleName WinJuicer Update-JuicerCopy { return }
+        @(Start-Juicer 6>$null)[-1] | Should -Be 7
+        Should -Invoke -ModuleName WinJuicer Show-JuicerMainMenu -Times 0 -Exactly
+        Should -Invoke -ModuleName WinJuicer Update-JuicerCopy -Times 0 -Exactly
+    }
+
+    It 'sin carpeta de datos en la que fiarse lo dice y sale con 1; la protección sigue' {
+        Mock -ModuleName WinJuicer Get-JuicerHome { throw 'La carpeta de datos es de otra cuenta.' }
+        Mock -ModuleName WinJuicer Invoke-JuicerShieldCli { 0 }
+        $out = @(Start-Juicer -Lista 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*La carpeta de datos es de otra cuenta.*'
+        @(Start-Juicer -ProteccionAdultos Mantener 6>$null)[-1] | Should -Be 0
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerShieldCli -Times 1 -Exactly
+    }
+
+    It 'la carpeta de datos apartada se cuenta en la primera orden' {
+        [IO.File]::WriteAllText((Join-Path (Get-JuicerHome) 'carpeta-apartada.txt'), 'C:\ProgramData\WinJuicer.apartada')
+        (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -BeLike '*La carpeta de datos de Win Juicer la había creado otra cuenta*'
+        (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -Not -BeLike '*otra cuenta*'
+    }
+}
+
+Describe '-Conexion, -Novedades y -Desinstalar' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Clear-CliJournal
+        Mock -ModuleName WinJuicer Get-JuicerActiveTasks { @() }
+        Mock -ModuleName WinJuicer Invoke-JuicerUninstall { @{ Ok = $true; Results = @(); Message = 'Win Juicer se ha quitado.' } }
+        Mock -ModuleName WinJuicer Update-JuicerCopy { return }
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+    }
+    AfterEach {
+        Clear-CliJournal
+        & (Get-Module WinJuicer) { $script:InputClosed = $false; $script:Interactive = $true }
+    }
+
+    It '-Conexion: 0 si se pudo probar y 1 si no; con -Simular sólo dice con quién contactaría' {
+        Mock -ModuleName WinJuicer Invoke-JuicerConnectionTest { @{ Route = $null; Router = $null; Internet = $null; Findings = @(@{ Area = 'Conexión'; Severity = 'Ok'; Title = 'Tu conexión va bien'; Detail = ''; Fix = ''; Go = '' }) } }
+        $out = @(Start-Juicer -Conexion -Simular 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*La prueba dura*'
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerConnectionTest -Times 0 -Exactly
+        $out = @(Start-Juicer -Conexion 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Tu conexión va bien*'
+        Mock -ModuleName WinJuicer Invoke-JuicerConnectionTest { throw 'sin red' }
+        @(Start-Juicer -Conexion 6>$null)[-1] | Should -Be 1
+    }
+
+    It '-Novedades enseña las últimas' {
+        Mock -ModuleName WinJuicer Get-JuicerNews { @{ Title = 'Versión de prueba'; Lines = @('Una cosa nueva.') } }
+        $out = @(Start-Juicer -Novedades 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Versión de prueba*Una cosa nueva.*'
+    }
+
+    It '-Desinstalar enseña la lista y pregunta; sin un sí, no quita nada' {
+        $out = @(Start-Juicer -Desinstalar -Simular -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Se quitará Win Juicer de este PC.*Modo juego*Después se quita:*Se queda como está:*'
+        Mock -ModuleName WinJuicer Read-Host { 'n' }
+        $out = @(Start-Juicer -Desinstalar 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*No se ha quitado nada.*'
+        Mock -ModuleName WinJuicer Read-Host { $null }
+        @(Start-Juicer -Desinstalar 6>$null)[-1] | Should -Be 2
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerUninstall -Times 0 -Exactly
+        # Its copy in Program Files is about to go: it is not brought up to date first.
+        Should -Invoke -ModuleName WinJuicer Update-JuicerCopy -Times 0 -Exactly
+    }
+
+    It '-Desinstalar -Si no pregunta, y si algo queda sin deshacer sale con 1' {
+        Mock -ModuleName WinJuicer Read-Host { throw 'no debería preguntar' }
+        @(Start-Juicer -Desinstalar -Si 6>$null)[-1] | Should -Be 0
+        Mock -ModuleName WinJuicer Invoke-JuicerUninstall { @{ Ok = $false; Results = @(); Message = 'Win Juicer no se ha quitado.' } }
+        $out = @(Start-Juicer -Desinstalar -Si 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*Win Juicer no se ha quitado.*'
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerUninstall -Times 2 -Exactly
     }
 }

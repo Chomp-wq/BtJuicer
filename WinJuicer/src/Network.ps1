@@ -1,8 +1,9 @@
 ﻿# DNS servers and the network fixes. A DNS server does not lower ping (see
-# «Lo que no hacemos»); what one buys is privacy from the operator, blocking
-# of malware or ads, or simply working when the operator's does not. The
-# change is per physical adapter, journalled, and undoing it puts back what
-# each adapter had, DHCP or not.
+# «Lo que no hacemos»), nor hides anything from the operator: the questions
+# travel unencrypted. What one buys is choosing who answers and what it
+# filters (malware, ads, adult sites), or simply working when the operator's
+# does not. The change is per physical adapter, journalled, and undoing it
+# puts back what each adapter had, DHCP or not.
 
 $script:DnsProviders = [ordered]@{
     Automatico      = @{ Title = 'Automático (el de tu router u operador)'; V4 = @(); V6 = @(); What = 'Vuelve a los servidores que da el router por DHCP.' }
@@ -32,8 +33,8 @@ function New-JuicerDnsTweak {
         Id = 'red.dns'; Category = 'Red'; Level = 1; Impact = 'Bajo'; Reboot = 'No'
         Title = "DNS: $($p.Title)"
         What = "$($p.What) Se aplica a los adaptadores de red físicos conectados: $(@($adapters | ForEach-Object { $_.Name }) -join ', ')."
-        Gain = 'Privacidad frente a tu operador, filtrado de malware o anuncios, o simplemente un DNS que no falla. No baja el ping: el DNS sólo se consulta al conectar.'
-        Cost = 'Las redes de empresa o de hotel con portal de acceso pueden necesitar el DNS automático: si una no conecta, deshazlo.'
+        Gain = 'Eliges quién responde y qué filtra: malware, anuncios o webs para adultos, o simplemente un DNS que no falla. No baja el ping: el DNS sólo se consulta al conectar.'
+        Cost = 'Las consultas viajan sin cifrar: tu operador puede seguir viéndolas. Las redes de empresa o de hotel con portal de acceso pueden necesitar el DNS automático: si una no conecta, deshazlo.'
         Skip = { if (Test-JuicerShield) { 'La protección contra contenido adulto está activa: el DNS lo fija ella, y no se cambia.' } }
         Actions = @(foreach ($a in $adapters) {
                 @{ Type = 'Dns'; Interface = $a.Guid; Adapter = $a.Name; V4 = $p.V4; V6 = $p.V6 }
@@ -56,17 +57,123 @@ function Get-JuicerCurrentDns {
 
 # --- Fixes: not reversible, and not needed to be ------------------------------
 
+# What was set by hand in the network adapters and the reset wipes, as
+# @{ Adapter; Ip; Gateway; Dns } per adapter that has something. In the registry,
+# EnableDHCP is 0 when the address is fixed, and NameServer has the DNS set by hand:
+# https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc739819(v=ws.10)
+# With the content protection on, the DNS is left out: it is its own, and it puts it back.
+function Get-JuicerStaticNetwork {
+    $adapters = @()
+    try {
+        $list = & (Get-JuicerBackend).NetAdaptersAll
+        $adapters = @($list | Where-Object { $_ })
+    } catch {
+        Write-JuicerLog "No se pudieron leer los adaptadores de red: $_"
+    }
+    $shield = Test-JuicerShield
+    foreach ($a in $adapters) {
+        $key = "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($a.Guid)"
+        $ip = @(); $gateway = @(); $dns = @()
+        $dhcp = Read-JuicerReg $key 'EnableDHCP'
+        if ($dhcp -and [int64]$dhcp.Value -eq 0) {
+            $v = Read-JuicerReg $key 'IPAddress'
+            if ($v) { $ip = @($v.Value | Where-Object { $_ -match '\S' -and $_ -ne '0.0.0.0' }) }
+            $v = Read-JuicerReg $key 'DefaultGateway'
+            if ($v) { $gateway = @($v.Value | Where-Object { $_ -match '\S' -and $_ -ne '0.0.0.0' }) }
+        }
+        if (-not $shield) {
+            $set = Get-JuicerDnsServers $a.Guid
+            $dns = @(@($set.V4) + @($set.V6) | Where-Object { $_ })
+        }
+        if ($ip.Count + $gateway.Count + $dns.Count -gt 0) { @{ Adapter = [string]$a.Name; Ip = $ip; Gateway = $gateway; Dns = $dns } }
+    }
+}
+
+# What the network reset takes away, to be read before saying yes. The same words in the
+# window and in the console, which add their own «¿Seguir?». -Static is what
+# Get-JuicerStaticNetwork gives, read here when it is not passed.
+function Get-JuicerNetResetWarning {
+    param([object[]]$Static, [System.Collections.IList]$Journal)
+    if (-not $PSBoundParameters.ContainsKey('Static')) { $Static = @(Get-JuicerStaticNetwork) }
+    if ($null -eq $Journal) { $Journal = Read-JuicerJournalSafe }
+    $text = 'Restablece Winsock y TCP/IP: arregla «conectado, sin internet» que dejan VPN y cortafuegos antiguos, y borra lo que ellos tuvieran puesto ahí. También borra la IP fija, la puerta de enlace y el DNS que hayas puesto a mano.'
+    $found = @(foreach ($s in @($Static | Where-Object { $_ })) {
+            $parts = @()
+            if (@($s.Ip | Where-Object { $_ }).Count -gt 0) { $parts += 'IP ' + (@($s.Ip) -join ', ') }
+            if (@($s.Gateway | Where-Object { $_ }).Count -gt 0) { $parts += 'puerta de enlace ' + (@($s.Gateway) -join ', ') }
+            if (@($s.Dns | Where-Object { $_ }).Count -gt 0) { $parts += 'DNS ' + (@($s.Dns) -join ', ') }
+            if ($parts.Count -gt 0) { '{0} ({1})' -f $s.Adapter, ($parts -join ', ') }
+        })
+    if ($found.Count -gt 0) { $text += " Tienes valores a mano en: $($found -join '; ')." }
+    if (Test-JuicerShield) {
+        $text += ' La protección contra contenido adulto sigue puesta: vuelve a fijar su DNS al terminar.'
+    } elseif (Get-JuicerJournalEntry $Journal 'red.dns') {
+        $text += ' El DNS que elegiste con Win Juicer también se quita: vuelve a elegirlo después.'
+    }
+    $text + ' Antes se guarda una copia de cómo está la red, con la orden para recuperarla. Hay que reiniciar después.'
+}
+
+# The network as it is now, as the script netsh writes to put it back («netsh -f <file>», as
+# administrator): https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-dump
+# Written with the same bytes netsh gave, which is what a redirection in a command window
+# leaves and what netsh reads back: as UTF-8, an adapter called «Conexión de área local» would
+# not be found, and a BOM would spoil the first line. Returns @{ Ok; Path; Error }.
+function Save-JuicerNetworkCopy {
+    param([datetime]$Now = (Get-Date))
+    try {
+        $r = Invoke-JuicerNative 'netsh.exe' @('-c', 'interface', 'dump')
+        if ($r.Code -ne 0 -or [string]$r.Output -notmatch '\S') { throw "netsh no devolvió la configuración: $($r.Output)" }
+        $path = Join-Path (Get-JuicerHome) ('red-antes-{0}.txt' -f $Now.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture))
+        $enc = $null
+        try { $enc = [Console]::OutputEncoding } catch { Write-Verbose "Sin codificación de consola: $_" }
+        if (-not $enc) { $enc = [Text.Encoding]::Default }
+        [IO.File]::WriteAllBytes($path, $enc.GetBytes((([string]$r.Output) -replace "`r?`n", "`r`n") + "`r`n"))
+        Write-JuicerLog "Copia de la configuración de red en $path"
+        @{ Ok = $true; Path = $path; Error = '' }
+    } catch {
+        Write-JuicerLog "No se pudo guardar la copia de la configuración de red: $_"
+        @{ Ok = $false; Path = ''; Error = "$_" }
+    }
+}
+
 # What Settings > Network reset does, without removing the adapters: rebuilds
 # Winsock and the TCP/IP stack. Cures «connected but no internet» left by
-# VPNs and old firewalls.
+# VPNs and old firewalls. «int ip reset» overwrites the TCP/IP and DHCP keys, so
+# what was set by hand goes with them: https://support.microsoft.com/kb/299357
+# That is why it first keeps a copy, and changes nothing if it cannot: -WithoutCopy is for
+# whoever has been told so and wants to go on, or has already saved one.
 function Invoke-JuicerNetworkReset {
+    param([switch]$WithoutCopy)
     $out = @()
+    if (-not $WithoutCopy) {
+        $copy = Save-JuicerNetworkCopy
+        if (-not $copy.Ok) { return @{ Step = 'Guardar una copia de la red'; Ok = $false; Output = "No se ha cambiado nada, porque no se pudo guardar cómo estaba. $($copy.Error)" } }
+        $out += @{ Step = 'Guardar una copia de la red'; Ok = $true; Output = "Para recuperarla, como administrador: netsh -f `"$($copy.Path)`"" }
+    }
     foreach ($cmd in @(@('netsh.exe', @('winsock', 'reset')), @('netsh.exe', @('int', 'ip', 'reset')), @('ipconfig.exe', @('/flushdns')))) {
         $r = Invoke-JuicerNative $cmd[0] $cmd[1]
         $out += @{ Step = ($cmd[0] + ' ' + ($cmd[1] -join ' ')); Ok = ($r.Code -eq 0); Output = $r.Output }
     }
+    # The content protection's DNS went with the rest: back now, without waiting for its task
+    # (which still looks again at the next start, when the reset finishes).
+    if (Test-JuicerShield) {
+        $step = @{ Step = 'Protección contra contenido adulto'; Ok = $true; Output = 'Sigue puesta.' }
+        try {
+            $fixed = @(Repair-JuicerShield)
+            if ($fixed.Count -gt 0) { $step.Output = 'Puesta al día: ' + ($fixed -join '; ') }
+        } catch {
+            $step.Ok = $false
+            $step.Output = "La revisará su tarea al reiniciar. $_"
+        }
+        $out += $step
+    }
     Write-JuicerLog ('Red restablecida: ' + (($out | ForEach-Object { '{0} {1}' -f $_.Step, $_.Ok }) -join '; '))
     $out
+}
+
+# What the next one is about to do, for the question before it (the window and the console ask the same).
+function Get-JuicerUpdateResetWarning {
+    'Detiene Windows Update, aparta su caché (renombrada, no borrada; sólo se guarda la última copia) y lo vuelve a arrancar. Para cuando se atasca o falla siempre igual.'
 }
 
 # Windows Update stuck downloading or failing with the same error: stop its

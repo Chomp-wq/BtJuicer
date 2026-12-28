@@ -1046,14 +1046,14 @@ Describe 'El historial de medidas y lo que vale para recomendar' {
         $script:Mon = New-TestMonitor
     }
 
-    It 'guarda las últimas 10 de cada juego, no las últimas 50 de todos' {
-        1..14 | ForEach-Object { Save-JuicerFrameResult @{ Application = 'a.exe'; AvgFps = [double]$_; Date = (Get-Date).AddMinutes($_).ToString('s') } }
-        1..3 | ForEach-Object { Save-JuicerFrameResult @{ Application = 'b.exe'; AvgFps = [double](100 + $_); Date = (Get-Date).AddMinutes(20 + $_).ToString('s') } }
+    It 'guarda las últimas 20 de cada juego, no las últimas 50 de todos' {
+        1..24 | ForEach-Object { Save-JuicerFrameResult @{ Application = 'a.exe'; AvgFps = [double]$_; Date = (Get-Date).AddMinutes($_).ToString('s') } }
+        1..3 | ForEach-Object { Save-JuicerFrameResult @{ Application = 'b.exe'; AvgFps = [double](100 + $_); Date = (Get-Date).AddMinutes(30 + $_).ToString('s') } }
         $h = @(Read-JuicerFrameHistory)
-        @($h | Where-Object { $_.Application -eq 'a.exe' }).Count | Should -Be 10
+        @($h | Where-Object { $_.Application -eq 'a.exe' }).Count | Should -Be 20
         @($h | Where-Object { $_.Application -eq 'b.exe' }).Count | Should -Be 3
         (@($h | Where-Object { $_.Application -eq 'a.exe' })[0]).AvgFps | Should -Be 5
-        (Get-JuicerPreviousFrameResult 'a.exe').AvgFps | Should -Be 14
+        (Get-JuicerPreviousFrameResult 'a.exe').AvgFps | Should -Be 24
         # A busy game used to push the others out of the shared 50.
         1..60 | ForEach-Object { Save-JuicerFrameResult @{ Application = 'c.exe'; AvgFps = 1.0 } }
         @(Read-JuicerFrameHistory | Where-Object { $_.Application -eq 'b.exe' }).Count | Should -Be 3
@@ -1064,7 +1064,7 @@ Describe 'El historial de medidas y lo que vale para recomendar' {
         [IO.File]::WriteAllText((Get-JuicerFrameHistoryPath), (ConvertTo-JuicerJson $old))
         (Get-JuicerPreviousFrameResult 'viejo.exe').AvgFps | Should -Be 50
         Save-JuicerFrameResult @{ Application = 'viejo.exe'; AvgFps = 99.0 }
-        @(Read-JuicerFrameHistory).Count | Should -Be 10
+        @(Read-JuicerFrameHistory).Count | Should -Be 20
     }
 
     It 'la comparación dice con o sin frame pacer en las dos medidas' {
@@ -1077,6 +1077,9 @@ Describe 'El historial de medidas y lo que vale para recomendar' {
         $now.Cap = 171
         $cmp = @(Get-JuicerFrameFindings $now $prev 180 | Where-Object { $_.Title -like 'Respecto al*' })
         $cmp[0].Detail | Should -BeLike '*Antes, sin frame pacer; ahora, con frame pacer a 171 FPS.*'
+        # From 500 to 171 because of the cap is not the PC getting worse.
+        $cmp[0].Severity | Should -Be 'Info'
+        $cmp[0].Title | Should -BeLike 'Respecto al *: no es comparable (antes sin límite, ahora a 171 FPS)'
         $prev.Remove('Cap')
         (@(Get-JuicerFrameFindings $now $prev 180 | Where-Object { $_.Title -like 'Respecto al*' })[0]).Detail | Should -BeLike '*Antes, sin saber si había frame pacer; ahora, con frame pacer a 171 FPS.*'
     }

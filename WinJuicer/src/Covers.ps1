@@ -15,6 +15,10 @@ $script:CoverRetryDays = 7
 # or 'offline' (no answer at all). Only 'missing' may be remembered as a miss.
 $script:CoverFailure = ''
 $script:CoverOfflineAt = [datetime]::MinValue
+# Without an answer, nothing else is asked for this long.
+$script:CoverOfflineMinutes = 5
+# Whether the last cover looked for has a store that was not asked (or did not answer).
+$script:CoverNotAsked = $false
 
 function Get-JuicerCoverDir {
     $d = Join-Path (Get-JuicerHome) 'portadas'
@@ -353,9 +357,11 @@ namespace WinJuicer {
 }
 
 # @{ Path; Kind = cover | icon }, or null. NoDownload: only what is already
-# in the cache or on this PC, fast enough for drawing the gallery.
+# in the cache or on this PC, fast enough for drawing the gallery. Icon: with
+# NoDownload, taking the icon out of the .exe is allowed too (slower, but no internet).
 function Get-JuicerCover {
-    param([Parameter(Mandatory)][hashtable]$Game, [switch]$NoDownload)
+    param([Parameter(Mandatory)][hashtable]$Game, [switch]$NoDownload, [switch]$Icon)
+    $script:CoverNotAsked = $false
     $dir = Get-JuicerCoverDir
     $key = Get-JuicerCoverKey $Game.Id
     $parts = ([string]$Game.Id) -split ':', 2
@@ -374,7 +380,7 @@ function Get-JuicerCover {
         }
         return @{ Path = $p; Kind = 'cover' }
     }
-    $icon = Join-Path $dir "$key.icon.png"
+    $iconFile = Join-Path $dir "$key.icon.png"
     $miss = Join-Path $dir "$key.none"
 
     # On this PC already: it wins over any downloaded fallback.
@@ -390,10 +396,12 @@ function Get-JuicerCover {
 
     $recent = (Test-Path -LiteralPath $miss) -and ((Get-Date) - (Get-Item -LiteralPath $miss).LastWriteTime).TotalDays -lt $script:CoverRetryDays
     # Offline a moment ago: do not spend 20 s per URL on every game again.
-    $offline = ((Get-Date) - $script:CoverOfflineAt).TotalMinutes -lt 5
+    $offline = Test-JuicerCoverOffline
+    $hasStore = $store -in 'steam', 'epic games', 'gog'
     if ($NoDownload -or $recent -or $offline) {
-        if (Test-Path -LiteralPath $icon) { return @{ Path = $icon; Kind = 'icon' } }
-        if ($NoDownload) { return $null }
+        $script:CoverNotAsked = $hasStore -and -not $recent
+        if (Test-Path -LiteralPath $iconFile) { return @{ Path = $iconFile; Kind = 'icon' } }
+        if ($NoDownload -and -not $Icon) { return $null }
     } else {
         $script:CoverFailure = ''
         $urls = @(switch ($store) {
@@ -410,7 +418,7 @@ function Get-JuicerCover {
             $ext = if ($u -match '\.png($|\?)') { '.png' } else { '.jpg' }
             $target = if ($u -like '*/header.jpg') { $wide } else { Join-Path $dir "$key$ext" }
             if (Save-JuicerCoverDownload $u $target) {
-                Remove-Item -LiteralPath $icon, $miss -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $iconFile, $miss -Force -ErrorAction SilentlyContinue
                 return @{ Path = $target; Kind = 'cover' }
             }
             if ($script:CoverFailure -eq 'offline') { $script:CoverOfflineAt = Get-Date; $uncertain = $true; break }
@@ -419,7 +427,30 @@ function Get-JuicerCover {
         # Only a definite «not there» is remembered; being offline or a flaky
         # server must not block the next try for a week.
         if (-not $uncertain) { Set-Content -LiteralPath $miss -Value (Get-Date).ToString('s') }
+        $script:CoverNotAsked = $hasStore -and $script:CoverFailure -eq 'offline'
     }
-    if ((Test-Path -LiteralPath $icon) -or (Save-JuicerExeIcon $Game.Exe $icon)) { return @{ Path = $icon; Kind = 'icon' } }
+    if ((Test-Path -LiteralPath $iconFile) -or (Save-JuicerExeIcon $Game.Exe $iconFile)) { return @{ Path = $iconFile; Kind = 'icon' } }
     $null
+}
+
+function Test-JuicerCoverOffline { ((Get-Date) - $script:CoverOfflineAt).TotalMinutes -lt $script:CoverOfflineMinutes }
+
+# Several at once, for the window. Each batch of its is a new session, which does not know that the one
+# before found no internet, so that goes out in the result: @{ Covers = id -> cover; Offline;
+# Unknown = the ids that were not looked for because of it }. NoDownload: just what can be had
+# without internet, icons included.
+function Get-JuicerCoverBatch {
+    param([object[]]$Games = @(), [switch]$NoDownload)
+    $covers = @{}
+    $unknown = @()
+    foreach ($g in @($Games | Where-Object { $_ })) {
+        try {
+            $cover = Get-JuicerCover $g -NoDownload:$NoDownload -Icon
+            if ($cover) { $covers[$g.Id] = $cover }
+            if ($script:CoverNotAsked) { $unknown += [string]$g.Id }
+        } catch {
+            Write-JuicerLog "Sin portada de $($g.Name): $_"
+        }
+    }
+    @{ Covers = $covers; Offline = (Test-JuicerCoverOffline); Unknown = @($unknown) }
 }

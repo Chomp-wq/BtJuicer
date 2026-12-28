@@ -163,8 +163,31 @@ function Read-JuicerMonitorModes {
 }
 
 # Panel names of OLED monitors (the EDID rarely says «OLED»). Families, not a full list: the
-# owner can always say it by hand (Set-JuicerMonitorOled) and that wins either way.
-$script:OledNames = 'OLED|WOLED|QD-?OLED|PG32UCDM|PG27UCDM|PG27AQDM|PG27AQDP|PG34WCDM|XG27AQDMG|27GR95QE|27GS95QE|32GS95UE|45GR95QE|G(60|80|85)SD|G95SC|AW2725DF|AW3225QF|AW3423|AW2725|MAG\s*271QPX|MPG\s*321URX|271QRX|FO27Q|FO32U'
+# owner can always say it by hand (Set-JuicerMonitorOled) and that wins either way. The second line,
+# 2025's, takes the whole name: their LCD sisters differ in a letter or two (AW3425DWM, AW2725DM, MAG 322URDF).
+$script:OledNames = 'OLED|WOLED|QD-?OLED|PG32UCDM|PG27UCDM|PG27AQDM|PG27AQDP|PG34WCDM|XG27AQDMG|27GR95QE|27GS95QE|32GS95UE|45GR95QE|G(60|80|85)SD|G95SC|AW3225QF|AW3423|MAG\s*271QPX|MPG\s*321URX|271QRX|FO27Q|FO32U' +
+    '|\b(27|32|45)GX\d{3}[AB]\b|\b(27|32)2URX\b|G(60|81)SF\b|AW3425DW\b|AW2725(DF?|Q)\b'
+
+# DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY: internal, embedded DisplayPort, embedded UDI and LVDS, that is, the
+# panel of a laptop or an all-in-one. Windows gives the first one signed or unsigned.
+function Test-JuicerInternalOutput {
+    param($Technology)
+    if ($null -eq $Technology) { return $false }
+    [int64]$Technology -in 2147483648, -2147483648, 11, 13, 6
+}
+
+# Whether a display is the PC's own panel, matching its device path (\\?\DISPLAY#GSM5B7F#5&2d3b&0&UID4353#{…})
+# with the instance name WMI gives (DISPLAY\GSM5B7F\5&2d3b&0&UID4353_0). $false when it is not known.
+function Test-JuicerInternalDisplay {
+    param([string]$MonitorId, [object[]]$Connections = @())
+    $p = $MonitorId -split '#'
+    if ($p.Count -lt 3) { return $false }
+    $name = 'DISPLAY\{0}\{1}' -f $p[1], $p[2]
+    foreach ($c in @($Connections | Where-Object { $_ })) {
+        if (([string]$c.InstanceName -replace '_\d+$', '') -eq $name) { return (Test-JuicerInternalOutput $c.VideoOutputTechnology) }
+    }
+    $false
+}
 
 function Test-JuicerOledName {
     param([string]$Name)
@@ -235,11 +258,16 @@ function Resolve-JuicerMonitorUse {
 
 # Each display with what its EDID says and how its owner uses it. Windows only.
 function Get-JuicerMonitors {
-    foreach ($d in @(Get-JuicerDisplays)) {
+    $displays = @(Get-JuicerDisplays)
+    $connections = @()
+    if ($displays.Count -gt 0) {
+        try { $connections = @(Get-JuicerCimOnce 'WmiMonitorConnectionParams' 'root/wmi') } catch { Write-Verbose "Sin el tipo de conexión de las pantallas: $_" }
+    }
+    foreach ($d in $displays) {
         $path = ConvertTo-JuicerEdidKey $d.MonitorId
         $edid = if ($path) { Read-JuicerReg $path 'EDID' }
         $info = if ($edid) { ConvertFrom-JuicerEdidInfo ([byte[]]$edid.Value) }
-        $m = @{ Display = $d; Info = $info; Vrr = (Get-JuicerVrrRange $info) }
+        $m = @{ Display = $d; Info = $info; Vrr = (Get-JuicerVrrRange $info); Internal = (Test-JuicerInternalDisplay ([string]$d.MonitorId) $connections) }
         $m.Mode = Get-JuicerMonitorMode $m
         $m.Use = Resolve-JuicerMonitorUse $m
         $m
@@ -295,6 +323,8 @@ function Get-JuicerMonitorFindings {
         $hz = if ([int]$d.Hz -gt 0) { [int]$d.Hz } else { [int]$d.MaxHz }
         $use = Resolve-JuicerMonitorUse $m
         $rates = @($d.RefreshRates | Where-Object { $_ })
+        # The panel of a laptop has no menu of its own: nothing to look for in it.
+        $internal = [bool]$m.Internal
         $cap = Get-JuicerFpsCap $hz $use $null $(if ($m.Vrr) { [int]$m.Vrr.Min } else { 0 }) $rates 0 (Get-JuicerVrrTop $m)
         $strobe = if ($script:StrobeNames.Contains($i.Brand)) { $script:StrobeNames[$i.Brand] } else { 'el estroboscopio' }
         $vrrHow = switch ($GpuVendor) {
@@ -303,9 +333,10 @@ function Get-JuicerMonitorFindings {
             'Intel' { 'En Intel Graphics Software > Pantalla, activa Adaptive Sync.' }
             default { 'Actívala en el panel de tu gráfica.' }
         }
+        $osd = if ($internal) { 'En un portátil no hay menú de monitor: se activa en el panel de la gráfica.' } else { 'Comprueba también que FreeSync/Adaptive-Sync está activado en el menú del propio monitor: muchos vienen con ella apagada.' }
         switch ($use) {
             'VRR' {
-                $out += New-JuicerFinding 'Monitor' 'Info' $title ("Lo usas con frecuencia variable: sin cortes ni tirones de VSync aunque los FPS no lleguen a los Hz. $vrrHow Comprueba también que FreeSync/Adaptive-Sync está activado en el menú del propio monitor: muchos vienen con ella apagada. Ritmo: $($cap.Fps) FPS, para no salir nunca del rango (Juegos > Frame pacer lo pone por juego).")
+                $out += New-JuicerFinding 'Monitor' 'Info' $title ("Lo usas con frecuencia variable: sin cortes ni tirones de VSync aunque los FPS no lleguen a los Hz. $vrrHow $osd Ritmo: $($cap.Fps) FPS, para no salir nunca del rango (Juegos > Frame pacer lo pone por juego).")
                 if (-not $m.Vrr) {
                     $out += New-JuicerFinding 'Monitor' 'Bajo' 'Has dicho que usas VRR, pero el monitor no la anuncia' 'Por DisplayPort puede funcionar igualmente. Si el panel de la gráfica no ofrece G-SYNC/FreeSync para este monitor, cambia el modo a «Frecuencia fija» en el frame pacer: el ritmo y los consejos cambian.'
                 }
@@ -325,7 +356,8 @@ function Get-JuicerMonitorFindings {
                 if ($m.Vrr) {
                     $out += New-JuicerFinding 'Monitor' 'Info' $title "Tiene $($m.Vrr.Kind), pero lo usas a frecuencia fija. Sin VRR, cada fotograma tiene que esperar al siguiente refresco: o VSync con límite a $hz FPS (imagen limpia, algo más de latencia) o sin VSync (menos latencia, con cortes). Si no es a propósito, elige «Frecuencia variable» en el frame pacer y actívala: $vrrHow"
                 } else {
-                    $out += New-JuicerFinding 'Monitor' 'Info' $title "No anuncia FreeSync ni VRR de HDMI. Si su menú tiene «FreeSync» o «Adaptive-Sync», actívalo (por DisplayPort puede funcionar aunque no lo anuncie) y elige «Frecuencia variable» en el frame pacer. Sin VRR hay dos opciones: sin VSync y sin límite (menos latencia, con cortes en la imagen) o VSync con un límite de $hz FPS (imagen limpia, algo más de latencia)."
+                    $try = if ($internal) { 'Si el panel de tu gráfica ofrece G-SYNC, FreeSync o Adaptive Sync para esta pantalla, actívalo' } else { 'Si su menú tiene «FreeSync» o «Adaptive-Sync», actívalo (por DisplayPort puede funcionar aunque no lo anuncie)' }
+                    $out += New-JuicerFinding 'Monitor' 'Info' $title "No anuncia FreeSync ni VRR de HDMI. $try y elige «Frecuencia variable» en el frame pacer. Sin VRR hay dos opciones: sin VSync y sin límite (menos latencia, con cortes en la imagen) o VSync con un límite de $hz FPS (imagen limpia, algo más de latencia)."
                 }
             }
         }
@@ -336,15 +368,16 @@ function Get-JuicerMonitorFindings {
         if ($m.Vrr -and $use -in 'VRR', 'EstroboSync' -and (Get-JuicerVrrTop $m) -gt 0 -and $m.Vrr.Max -lt $hz) {
             $out += New-JuicerFinding 'Monitor' 'Medio' "Tu pantalla va a $hz Hz pero su VRR llega a $($m.Vrr.Max)" "Por encima de $($m.Vrr.Max) FPS la frecuencia variable se apaga y vuelven los cortes o la espera de la sincronización vertical. Win Juicer calcula el ritmo con $($m.Vrr.Max) Hz ($($cap.Fps) FPS), no con los $hz. Si el monitor tiene un modo «Overclock» o un perfil con otro rango, mira si el VRR llega a más con él."
         }
-        if (-not $oled -and $hz -ge 120 -and $use -in 'VRR', 'Fijo' -and $script:StrobeNames.Contains($i.Brand)) {
+        if (-not $oled -and -not $internal -and $hz -ge 120 -and $use -in 'VRR', 'Fijo' -and $script:StrobeNames.Contains($i.Brand)) {
             $holds = @($Games | Where-Object { $_.Low1 -ge $hz })
             $tail = if ($holds.Count -gt 0) { " En tus medidas, $(($holds | ForEach-Object { $_.Application }) -join ', ') no baja de $hz FPS: ahí te serviría." } else { '' }
             $out += New-JuicerFinding 'Monitor' 'Info' "Nitidez en movimiento: busca «$($script:StrobeNames[$i.Brand])» en el menú del monitor" ("Si tu modelo la tiene, hace parpadear la retroiluminación y el movimiento se ve mucho más nítido, a cambio de brillo y, casi siempre, sin frecuencia variable. Vale la pena en shooters donde los FPS no bajan nunca de los Hz; si bajan, mejor la VRR. Si la activas, dilo en el frame pacer («Cómo usas tu monitor») y el ritmo se ajusta.$tail")
         }
         if ($oled) {
             $out += New-JuicerFinding 'Monitor' 'Info' 'OLED: respuesta casi instantánea' 'No necesita overdrive ni estroboscopio. Con VRR puede parpadear el brillo en menús y pantallas de carga con FPS muy variables: un límite de FPS lo reduce.'
-        } elseif ($use -notin 'Estrobo') {
-            $out += New-JuicerFinding 'Monitor' 'Info' 'Overdrive en el nivel intermedio' 'En el menú del monitor (Overdrive, Trace Free, AMA, Response Time): el nivel máximo deja halos claros u oscuros detrás de lo que se mueve; el intermedio suele ser el mejor.'
+        } elseif (-not $internal -and $use -notin 'Estrobo') {
+            # Its name may not give an OLED away, and the owner is the one who knows.
+            $out += New-JuicerFinding 'Monitor' 'Info' 'Overdrive en el nivel intermedio' 'Si tu monitor es OLED, ignora esto y dilo en el frame pacer («Tu monitor es OLED»). En el menú del monitor (Overdrive, Trace Free, AMA, Response Time): el nivel máximo deja halos claros u oscuros detrás de lo que se mueve; el intermedio suele ser el mejor.'
         }
         if ($i.Hdr10) {
             if ($oled -or $i.MaxNits -ge 600) {

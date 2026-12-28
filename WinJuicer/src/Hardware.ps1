@@ -4,6 +4,38 @@
 # interprets a name, a part number or a register value is a pure function, so
 # it is tested on any OS with the strings real machines report.
 
+# --- Asking Windows once -------------------------------------------------------
+
+# The profile, the review and «Listo para jugar» ask Windows the same things one after another (graphics
+# cards, memory modules, disks, nvidia-smi). An answer is good for a minute: enough for one task of
+# the window, and short enough for the console, where the module stays loaded for hours.
+$script:QueryCache = @{}
+
+# Runs Read only when there is no recent answer; an empty answer counts as one. If Read fails, it
+# throws and nothing is remembered.
+function Get-JuicerCached {
+    param([Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][scriptblock]$Read, [int]$Seconds = 60)
+    $hit = $script:QueryCache[$Key]
+    if ($null -ne $hit -and $hit.Age.Elapsed.TotalSeconds -lt $Seconds) { return $hit.Value }
+    $value = @(& $Read)
+    $script:QueryCache[$Key] = @{ Age = [Diagnostics.Stopwatch]::StartNew(); Value = $value }
+    $value
+}
+
+# Another machine (the tests' in-memory ones) or something that has just changed.
+function Clear-JuicerQueryCache { $script:QueryCache = @{} }
+
+# Every object of a WMI class, asked once. Throws when Windows cannot answer.
+function Get-JuicerCimOnce {
+    param([Parameter(Mandatory)][string]$ClassName, [string]$Namespace = 'root/cimv2')
+    Get-JuicerCached "$Namespace|$ClassName" { Get-CimInstance -Namespace $Namespace -ClassName $ClassName -ErrorAction Stop }
+}
+
+# The graphics cards as Windows lists them, virtual ones included; none when it cannot say.
+function Get-JuicerVideoControllers {
+    try { Get-JuicerCimOnce 'Win32_VideoController' } catch { Write-Verbose "Sin gráficas: $_" }
+}
+
 # --- Processor ---------------------------------------------------------------
 
 # "Intel64 Family 6 Model 183 Stepping 1", "AMD64 Family 25 Model 97 Stepping 2"
@@ -49,12 +81,14 @@ function Get-JuicerCpuTraits {
         Microcode = $Microcode
         X3D = [bool]$x3d
         # The 7900X3D, 7950X3D, 9900X3D, 9950X3D and 7945HX3D carry the
-        # cache on one of their two CCDs only.
-        DualCcdX3D = [bool]($Name -match 'Ryzen 9 \d{4}H?X3D')
+        # cache on one of their two CCDs only. The 9950X3D2 has it on both,
+        # so nothing about «the CCD with the cache» applies to it.
+        DualCcdX3D = [bool]($Name -match 'Ryzen 9 \d{4}H?X3D(?!2)')
+        DualX3D2 = [bool]($Name -match 'Ryzen 9 \d{4}X3D2\b')
         # Raptor Lake die (CPUID model 183): the 13th/14th gen desktop chips
         # that degrade without microcode 0x12B.
         RaptorLake = [bool]($v -eq 'Intel' -and $id -and $id.Family -eq 6 -and $id.Model -eq 183 -and -not $mobile)
-        Am5 = [bool]($v -eq 'AMD' -and -not $mobile -and $Name -match 'Ryzen [3579] (?:7\d{3}|8\d{3}(?=[GF])|9\d{3})(?:X3D|XT|X|F|GT|G|E)?\b')
+        Am5 = [bool]($v -eq 'AMD' -and -not $mobile -and $Name -match 'Ryzen [3579] (?:7\d{3}|8\d{3}(?=[GF])|9\d{3})(?:X3D2|X3D|XT|X|F|GT|G|E)?\b')
         Am4 = [bool]($v -eq 'AMD' -and -not $mobile -and $Name -match 'Ryzen [3579] [1-5]\d{3}(?:X3D|XT|X|GE|G|F|E|AF)?\b')
     }
     $t
@@ -160,7 +194,9 @@ function Get-JuicerGpuTraits {
         }
     } elseif ($Name -match 'Intel') {
         $g.Vendor = 'Intel'
-        if ($Name -match 'Arc(?:\(TM\))?\s*[AB]\d{3}') { $g.Discrete = $true; $g.Arc = $true; $g.Hags = $true }
+        # Only the numbers sold as cards. «Arc B390» and «B370» (Panther Lake), «Arc 140V» and the plain
+        # «Arc(TM) Graphics» are inside the processor.
+        if ($Name -match 'Arc(?:\(TM\))?\s*(?:Pro\s*)?(?:A[3-7]\d{2}M?|B[5-7]\d{2})\b') { $g.Discrete = $true; $g.Arc = $true; $g.Hags = $true }
     }
     # Polaris (RX 400/500), Vega and Radeon VII no longer get regular driver releases either.
     if ($g.Vendor -eq 'AMD' -and $g.Discrete -and ($g.Series -eq 0 -or $Name -match '\bVega\b|Radeon\s*VII\b|\bR[579]\s*\d{3}\b')) { $g.Legacy = $true }
@@ -189,13 +225,16 @@ function Get-JuicerRamRating {
     # Pattern, multiplier for the captured digits, whether it needs XMP, brand.
     $rules = @(
         @{ P = '^F[345]-(\d{4})[A-Z]\d'; M = 1; X = $true; B = 'G.Skill' }
-        @{ P = '^CM\w*?X[345]M\d[A-Z](\d{4})C\d'; M = 1; X = $true; B = 'Corsair' }
+        # The digit after the speed is the latency: «C» on XMP kits, «Z» on EXPO ones.
+        @{ P = '^CM\w*?X[345]M\d[A-Z](\d{4})[CZ]\d'; M = 1; X = $true; B = 'Corsair' }
+        @{ P = '^(?:KHX|KF|HX)(\d{4})C\d{2}'; M = 1; X = $true; B = 'Kingston HyperX' }
         @{ P = '^(?:KF|HX)[345](\d{2})C\d{2}'; M = 100; X = $true; B = 'Kingston FURY' }
         @{ P = '^KVR(\d{2})'; M = 100; X = $false; B = 'Kingston ValueRAM' }
         @{ P = '^(?:BL|CP)\d*K?\d+G(\d{2})C\d{2}'; M = 100; X = $true; B = 'Crucial' }
         @{ P = '^CT\d+G4[A-Z0-9]*?(\d{2})A(?:[.\s]|$)'; M = 100; X = $false; B = 'Crucial' }
         @{ P = '^CT\d+G(\d{2})C\d{2}'; M = 100; X = $false; B = 'Crucial' }
         @{ P = '^TED\d+G(\d{4})C'; M = 1; X = $false; B = 'TeamGroup' }
+        @{ P = '^TEAMGROUP-UD[345]-(\d{4})\b'; M = 1; X = $true; B = 'TeamGroup' }
         @{ P = '^(?:T|FF)\w*?(\d{4})HC\d{2}'; M = 1; X = $true; B = 'TeamGroup' }
         @{ P = '^AX[45]U(\d{4})'; M = 1; X = $true; B = 'ADATA XPG' }
         @{ P = '^AD[45]U(\d{4})'; M = 1; X = $false; B = 'ADATA' }
@@ -206,7 +245,8 @@ function Get-JuicerRamRating {
             $speed = [int]$Matches[1] * $r.M
             # Two digits stand for the JEDEC speeds that are not round hundreds: 26 is 2666, 29 is 2933.
             if ($r.M -eq 100) { $speed = switch ($speed) { 2100 { 2133 } 2600 { 2666 } 2900 { 2933 } 3700 { 3733 } 5300 { 5333 } default { $speed } } }
-            if ($speed -ge 1066 -and $speed -le 12000) { return @{ Speed = $speed; Xmp = $r.X; Brand = $r.B; PartNumber = $p } }
+            # A part number read wrong must not end in «your kit is sold at…».
+            if ($speed -ge 1600 -and $speed -le 10000) { return @{ Speed = $speed; Xmp = $r.X; Brand = $r.B; PartNumber = $p } }
         }
     }
     $null
@@ -338,7 +378,7 @@ function Resolve-JuicerGpuVram {
 function Get-JuicerGpuInfo {
     if (-not (Test-JuicerWindows)) { return @() }
     $vram = Get-JuicerGpuVram
-    @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $script:VirtualGpuPattern } | ForEach-Object {
+    @(Get-JuicerVideoControllers | Where-Object { $_.Name -notmatch $script:VirtualGpuPattern } | ForEach-Object {
             $g = Get-JuicerGpuTraits $_.Name
             $g.DriverVersion = [string]$_.DriverVersion
             $g.DriverDate = $_.DriverDate
@@ -395,7 +435,7 @@ function Get-JuicerHardwareProfile {
         $hw.Gpus = @(Get-JuicerGpuInfo)
         $hw.Laptop = Test-JuicerLaptop
         try {
-            $hw.Modules = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop)
+            $hw.Modules = @(Get-JuicerCimOnce 'Win32_PhysicalMemory')
             $hw.RamBytes = [int64](($hw.Modules | Measure-Object -Property Capacity -Sum).Sum)
         } catch {
             Write-Verbose "Sin memoria: $_"
@@ -441,13 +481,13 @@ function Format-JuicerHardwareShort {
 }
 
 function Format-JuicerHardwareSummary {
-    param([hashtable]$Hw)
+    param([hashtable]$Hw, [datetime]$Now = (Get-Date))
     $lines = @()
     $c = $Hw.Cpu
     if ($c.Name) {
         $tags = @()
         if ($c.Hybrid) { $tags += 'híbrido (núcleos P y E)' }
-        if ($c.DualCcdX3D) { $tags += '3D V-Cache en un CCD' } elseif ($c.X3D) { $tags += '3D V-Cache' }
+        if ($c.DualX3D2) { $tags += '3D V-Cache en los dos CCD' } elseif ($c.DualCcdX3D) { $tags += '3D V-Cache en un CCD' } elseif ($c.X3D) { $tags += '3D V-Cache' }
         if ($c.Microcode) { $tags += ('microcódigo 0x{0:X}' -f $c.Microcode) }
         $lines += ('Procesador: {0} — {1} núcleos, {2} hilos{3}' -f $c.Name, $c.Cores, $c.Threads, $(if ($tags) { '; ' + ($tags -join ', ') } else { '' }))
     }
@@ -459,8 +499,13 @@ function Format-JuicerHardwareSummary {
     if ($Hw.Monitor) { $lines += 'Monitor: ' + (Format-JuicerMonitor $Hw.Monitor) }
     if ($Hw.SystemDisk) { $lines += ('Disco de Windows: {0} ({1}, {2})' -f $Hw.SystemDisk.Name, $Hw.SystemDisk.Media, $Hw.SystemDisk.Bus) }
     if ($Hw.Support) {
-        $state = if ($Hw.Support.End -lt (Get-Date)) { 'sin parches de seguridad desde el' } else { 'con parches de seguridad hasta el' }
-        $lines += ('Windows: {0}, {1} {2}' -f $Hw.Support.Version, $state, $Hw.Support.End.ToString('d'))
+        if ($Hw.Support.Windows10 -and -not $Hw.Support.Business -and $Now.Date -le $script:EsuHomeEnd) {
+            # Enrolled or not cannot be told: neither «sin parches» nor «con parches» would be true for everyone.
+            $lines += "Windows: Windows 10, con parches de seguridad sólo si está inscrito en ESU (hasta el $(Format-JuicerLongDate $script:EsuHomeEnd))"
+        } else {
+            $state = if ($Hw.Support.End -lt $Now) { 'sin parches de seguridad desde el' } else { 'con parches de seguridad hasta el' }
+            $lines += ('Windows: {0}, {1} {2}' -f $Hw.Support.Version, $state, $Hw.Support.End.ToString('d'))
+        }
     }
     $kind = if ($Hw.Laptop) { 'Portátil' + $(if ($Hw.OnBattery) { ', con batería' } else { ', enchufado' }) } else { 'Sobremesa' }
     if ($Hw.ModernStandby) { $kind += ', Modern Standby' }

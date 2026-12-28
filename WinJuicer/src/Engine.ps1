@@ -15,8 +15,54 @@ $script:StartLabels = @{
 
 # --- Storage ---------------------------------------------------------------
 
+# A copy from the release (only those carry version.txt) running as administrator: what it loads and
+# where it keeps its data is not up to something any program can set without asking for permission
+# (WINJUICER_HOME, PSModulePath). A checkout, the tests and an unelevated process keep both.
+$script:LockedDown = $null
+function Test-JuicerLockedDown {
+    if ($null -eq $script:LockedDown) {
+        $script:LockedDown = [bool]($script:ModuleRoot -and (Test-Path -LiteralPath (Join-Path $script:ModuleRoot 'version.txt')) -and (Test-JuicerAdmin))
+    }
+    $script:LockedDown
+}
+
+# $env:PSModulePath with only the folders a normal user cannot write: Windows PowerShell looks in the
+# user's Documents before its own modules, so a «NetAdapter» folder there would be loaded, as
+# administrator, by the window and by the sign-in task. It filters the list instead of rebuilding it:
+# PowerShell 7 needs its own folder and Windows PowerShell's.
+function Get-JuicerSafeModulePath {
+    param([string]$ModulePath = $env:PSModulePath, [string[]]$Roots = @())
+    if ($Roots.Count -eq 0) {
+        $windows = [Environment]::GetFolderPath('Windows')
+        $Roots = @("$windows\System32\WindowsPowerShell", "$windows\SysWOW64\WindowsPowerShell", [Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86'), $PSHOME)
+    }
+    $good = @($Roots | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') + '\' })
+    $keep = @(foreach ($p in ($ModulePath -split ';')) {
+            $dir = $p.Trim().Trim('"')
+            # «..» would leave the folder it starts with.
+            if (-not $dir -or $dir -match '(^|[\\/])\.\.([\\/]|$)') { continue }
+            $full = $dir.Replace('/', '\').TrimEnd('\') + '\'
+            foreach ($g in $good) { if ($full.StartsWith($g, [StringComparison]::OrdinalIgnoreCase)) { $dir; break } }
+        })
+    $keep -join ';'
+}
+
+# Why the data folder must not be used (see Protect-JuicerHome); while there is a reason, nothing is
+# read from it or written to it.
+$script:HomeRefused = ''
+$script:HomeOverrideNoted = $false
+
 function Get-JuicerHome {
+    if ($script:HomeRefused) { throw $script:HomeRefused }
     $h = $env:WINJUICER_HOME
+    if ($h -and (Test-JuicerLockedDown)) {
+        $h = ''
+        if (-not $script:HomeOverrideNoted) {
+            # Set first: the log asks for the home again.
+            $script:HomeOverrideNoted = $true
+            Write-JuicerLog 'WINJUICER_HOME no se tiene en cuenta: como administrador, Win Juicer sólo usa su propia carpeta de datos.'
+        }
+    }
     $default = -not $h
     if ($default) { $h = Join-Path $env:ProgramData 'WinJuicer' }
     if (-not (Test-Path -LiteralPath $h)) { New-Item -ItemType Directory -Path $h -Force | Out-Null }
@@ -25,8 +71,11 @@ function Get-JuicerHome {
     if ($default -and -not $script:HomeProtected -and (Test-JuicerWindows) -and (Test-JuicerAdmin)) {
         # Set first: the log below asks for the home again.
         $script:HomeProtected = $true
-        Protect-JuicerHome $h
+        $script:HomeRefused = [string](Protect-JuicerHome $h)
     }
+    # Asked again here: the log lines above come back through this same function, and one of them may
+    # have been the one to find that the folder must not be used (the log swallows the error).
+    if ($script:HomeRefused) { throw $script:HomeRefused }
     $h
 }
 
@@ -58,26 +107,88 @@ function Test-JuicerHomeAcl {
     $true
 }
 
-# Administrators and SYSTEM full control, Users read-only, no inheritance from ProgramData.
-# If the folder belongs to someone who is not an administrator, ownership is taken first: its
-# owner could change the permissions back. Does nothing when the ACL is already right (this
-# runs on every start). Never throws; a failure goes to the log.
+# Whether a file or folder belongs to an account that is not Administrators, SYSTEM or the one Win
+# Juicer runs as (with some policies, what an elevated administrator creates is his, not of the group).
+# One that does not even let an administrator see whose it is counts as someone else's.
+function Test-JuicerForeignOwner {
+    param([Parameter(Mandatory)][string]$Path)
+    $sid = [Security.Principal.WellKnownSidType]
+    $sidType = [Security.Principal.SecurityIdentifier]
+    try {
+        $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner($sidType)
+    } catch {
+        if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { return $true }
+        throw
+    }
+    foreach ($ours in (New-Object $sidType ($sid::BuiltinAdministratorsSid, $null)), (New-Object $sidType ($sid::LocalSystemSid, $null)), [Security.Principal.WindowsIdentity]::GetCurrent().User) {
+        if ($owner -eq $ours) { return $false }
+    }
+    $true
+}
+
+# Owner and permissions of everything inside the folder, back to what the folder gives them: a file
+# someone else left there could still be theirs to change. Folder by folder and never through a link:
+# «icacls /T» would follow a junction out of here and change the permissions of whatever it points to.
+# Win Juicer makes no folder links, so the ones found go (the link only, not what it points to).
+function Reset-JuicerFolderContents {
+    param([Parameter(Mandatory)][string]$Path)
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($Path)
+    while ($queue.Count -gt 0) {
+        $dir = [string]$queue.Dequeue()
+        foreach ($sub in [IO.Directory]::GetDirectories($dir)) {
+            if ([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) {
+                [IO.Directory]::Delete($sub)
+                Write-JuicerLog "Quitado un enlace que no era de Win Juicer: $sub"
+            } else {
+                $queue.Enqueue($sub)
+            }
+        }
+        if ([IO.Directory]::GetFileSystemEntries($dir).Count -eq 0) { continue }
+        # icacls takes the group by SID, so it works in any Windows language (takeown's /D answer is a
+        # localized letter); /C keeps going past files it cannot change, /L acts on a link itself.
+        [void](Invoke-JuicerNative 'icacls.exe' @("$dir\*", '/setowner', '*S-1-5-32-544', '/C', '/L', '/Q'))
+        [void](Invoke-JuicerNative 'icacls.exe' @("$dir\*", '/reset', '/C', '/L', '/Q'))
+    }
+}
+
+# Administrators and SYSTEM full control, Users read-only, no inheritance from ProgramData, and the
+# same for what is inside. Any user can create this folder before Win Juicer does, and undoing writes
+# to the registry, as administrator, whatever the journal in it says: a folder that belongs to someone
+# else, with no journal of ours in it, is set aside with another name (nothing is deleted) and a new
+# one is made. Does nothing when the ACL is already right (this runs on every start).
+# Returns '' or, when the folder must not be used, why. Never throws; other failures go to the log.
 function Protect-JuicerHome {
     param([Parameter(Mandatory)][string]$Path)
+    $aside = ''
     try {
+        # Before looking at the permissions: they would be those of the folder it points to, and
+        # whoever owns the link can point it somewhere else later.
+        if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+            return "La carpeta de datos de Win Juicer ($Path) es un enlace a otra carpeta, y Win Juicer no la usa: escribiría como administrador donde diga ese enlace. Bórralo o cámbiale el nombre (lo que hay en la otra carpeta no se toca) y abre Win Juicer de nuevo."
+        }
+        $foreign = Test-JuicerForeignOwner $Path
+        if (-not $foreign -and (Test-JuicerHomeAcl (Get-Acl -LiteralPath $Path -ErrorAction Stop))) { return '' }
+        if ($foreign) {
+            $journal = Join-Path $Path 'diario.json'
+            if (-not (Test-Path -LiteralPath $journal) -or (Test-JuicerForeignOwner $journal)) {
+                $aside = "$Path.ajeno-$((Get-Date).ToString('yyyyMMdd-HHmmss'))"
+                try {
+                    [IO.Directory]::Move($Path, $aside)
+                    # Without -Force: if someone made it again in between, it is not ours either.
+                    New-Item -ItemType Directory -Path $Path -ErrorAction Stop | Out-Null
+                } catch {
+                    return "La carpeta de datos de Win Juicer ($Path) la creó otra cuenta de este PC y no se pudo apartar. Cierra los programas que la tengan abierta o cámbiale el nombre, y abre Win Juicer de nuevo. Error: $_"
+                }
+                $foreign = $false
+            }
+        }
+        # Its owner could change the permissions back: ownership first.
+        if ($foreign) { [void](Invoke-JuicerNative 'icacls.exe' @($Path, '/setowner', '*S-1-5-32-544', '/C', '/L', '/Q')) }
         $sid = [Security.Principal.WellKnownSidType]
         $admins = New-Object Security.Principal.SecurityIdentifier ($sid::BuiltinAdministratorsSid, $null)
         $system = New-Object Security.Principal.SecurityIdentifier ($sid::LocalSystemSid, $null)
         $users = New-Object Security.Principal.SecurityIdentifier ($sid::BuiltinUsersSid, $null)
-        $current = Get-Acl -LiteralPath $Path
-        if (Test-JuicerHomeAcl $current) { return }
-        $owner = $current.GetOwner([Security.Principal.SecurityIdentifier])
-        if ($owner -ne $admins -and $owner -ne $system) {
-            # icacls takes the group by SID, so it works in any Windows language
-            # (takeown's /D answer is a localized letter); /T covers what is
-            # already inside, /C keeps going past files it cannot change.
-            [void](Invoke-JuicerNative 'icacls.exe' @($Path, '/setowner', '*S-1-5-32-544', '/T', '/C', '/Q'))
-        }
         $rights = [Security.AccessControl.FileSystemRights]
         $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
         $none = [Security.AccessControl.PropagationFlags]::None
@@ -88,8 +199,119 @@ function Protect-JuicerHome {
         foreach ($full in $admins, $system) { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule ($full, $rights::FullControl, $inherit, $none, $allow))) }
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule ($users, $rights::ReadAndExecute, $inherit, $none, $allow)))
         Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+        Reset-JuicerFolderContents $Path
     } catch {
         Write-JuicerLog "No se pudieron fijar los permisos de $Path`: $_"
+    }
+    if ($aside) {
+        Write-JuicerLog "La carpeta de datos era de otra cuenta de este PC: apartada como $aside."
+        try { [IO.File]::WriteAllText((Join-Path $Path 'carpeta-apartada.txt'), $aside, (New-Object Text.UTF8Encoding $false)) } catch { Write-JuicerLog "No se pudo anotar la carpeta apartada: $_" }
+    }
+    ''
+}
+
+# What to tell the person, once, when the data folder was set aside; '' otherwise. The note is a file
+# because the folder may be secured in one process (or in the window's background) and told in another.
+function Get-JuicerHomeNotice {
+    $note = Join-Path (Get-JuicerHome) 'carpeta-apartada.txt'
+    if (-not (Test-Path -LiteralPath $note)) { return '' }
+    try {
+        $aside = (Read-JuicerText $note).Trim()
+        Remove-Item -LiteralPath $note -Force -ErrorAction Stop
+        "La carpeta de datos de Win Juicer la había creado otra cuenta de este PC antes de que lo abrieras. Por seguridad no se ha usado nada de lo que tenía: está apartada, sin borrar, en $aside. Si tenías cambios de Win Juicer en este equipo, no saldrán en «Deshacer»."
+    } catch {
+        Write-JuicerLog "No se pudo leer la nota de la carpeta apartada: $_"
+        ''
+    }
+}
+
+# --- One process at a time ---------------------------------------------------
+# The window, the console and the sign-in task can run at once, and each one saves a file by reading
+# it whole, changing it and writing it whole: without a lock, the last one erases what the other added
+# (an undo entry, for example). A file nobody else can open is the lock: Windows lets go of it if the
+# process dies, and it needs no permissions of its own. Hold it only for read, change and save, never
+# during a restore, winget, dism or a walk through folders:
+#
+#   $lock = Enter-JuicerLock 'diario'
+#   try { read, change, save } catch { throw } finally { Exit-JuicerLock $lock }
+#
+# («catch { throw }» on purpose: the window's work runs with errors that do not stop, and there
+# a failed save would go on to the next line, and apply a change without its way back.)
+# Names in use: diario, frame-pacer, juegos, componentes, copia (the Program Files copy), revisiones.
+$script:HeldLocks = @{}
+$script:LockTimeoutSec = 15
+
+# Asking again for a lock this runspace already has just counts (saving takes it on its own).
+function Enter-JuicerLock {
+    param([Parameter(Mandatory)][string]$Name, [int]$TimeoutSec = $script:LockTimeoutSec)
+    $path = Join-Path (Get-JuicerHome) "$Name.lock"
+    $held = $script:HeldLocks[$path]
+    if ($held) { $held.Depth++; return $path }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $stream = $null
+    while ($null -eq $stream) {
+        try {
+            $stream = New-Object IO.FileStream ($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw "Win Juicer no puede escribir en su carpeta de datos ($path): $_" }
+            if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) { throw 'Otra copia de Win Juicer está guardando cambios. Espera un momento y vuelve a intentarlo.' }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    $script:HeldLocks[$path] = @{ Stream = $stream; Depth = 1 }
+    $path
+}
+
+function Exit-JuicerLock {
+    param([string]$Lock)
+    $held = if ($Lock) { $script:HeldLocks[$Lock] } else { $null }
+    if ($null -eq $held) { return }
+    $held.Depth--
+    if ($held.Depth -gt 0) { return }
+    $script:HeldLocks.Remove($Lock)
+    $held.Stream.Dispose()
+}
+
+# --- Reading and writing its files -------------------------------------------
+
+# Whether an error is one that goes away on its own: the file open in another program (another copy
+# of Win Juicer, an antivirus) or being swapped at that very moment.
+function Test-JuicerFileBusy {
+    param([Parameter(Mandatory)]$ErrorRecord)
+    $why = $ErrorRecord.Exception.GetBaseException()
+    $why -is [IO.IOException] -or $why -is [UnauthorizedAccessException]
+}
+
+# A text file whole, without getting in the way of whoever writes it (ReadAllText would make the swap
+# of Write-JuicerTextAtomic fail). It insists for a moment when the file is busy, and then throws: a
+# file that could not be read says nothing about what is in it, so it is not a damaged one.
+function Read-JuicerText {
+    param([Parameter(Mandatory)][string]$Path, [int]$Tries = 5)
+    for ($n = 1; ; $n++) {
+        try {
+            $stream = New-Object IO.FileStream ($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+            try {
+                $reader = New-Object IO.StreamReader ($stream, [Text.Encoding]::UTF8)
+                return $reader.ReadToEnd()
+            } finally {
+                $stream.Dispose()
+            }
+        } catch {
+            if ($n -ge $Tries -or -not (Test-JuicerFileBusy $_)) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+# A file that reads but holds nonsense, set aside next to it as .dañado: the next save would write
+# over it and lose any chance to recover it. Text is what was read: if the file is another by now,
+# someone has already saved a good one.
+function Move-JuicerDamagedFile {
+    param([Parameter(Mandatory)][string]$Path, [AllowEmptyString()][string]$Text)
+    try {
+        if ((Read-JuicerText $Path) -ceq $Text) { Move-Item -LiteralPath $Path -Destination "$Path.dañado" -Force -ErrorAction Stop }
+    } catch {
+        Write-JuicerLog "No se pudo apartar ${Path}: $_"
     }
 }
 
@@ -133,41 +355,65 @@ function ConvertTo-JuicerHashtable {
 function Get-JuicerJournalBackupPath { Join-Path (Get-JuicerHome) 'diario.1.json' }
 function Get-JuicerJournalAsidePath { Join-Path (Get-JuicerHome) 'diario.dañado.json' }
 
+# The text of a journal as data. Throws when it is not one: an empty file, «null» or «{}» parse
+# without a complaint, and taking them for a journal with nothing in it would lose the good copy.
+function ConvertFrom-JuicerJournalText {
+    param([AllowEmptyString()][AllowNull()][string]$Text)
+    $data = $Text | ConvertFrom-Json
+    if ($null -eq $data -or $null -eq $data.PSObject.Properties['Entries'] -or $null -eq $data.Entries) { throw 'el fichero está vacío o no tiene la lista de cambios.' }
+    $data
+}
+
 # Whether a file holds a journal that can be read. Never throws.
 function Test-JuicerJournalFile {
     param([string]$Path)
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
     try {
-        $d = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
-        return ($null -ne $d -and $null -ne $d.PSObject.Properties['Entries'])
+        [void](ConvertFrom-JuicerJournalText (Read-JuicerText $Path))
+        $true
     } catch {
-        return $false
+        $false
     }
 }
+
+# Why the last read failed: 'Dañado' (what it holds is not a journal), 'Ocupado' (it could not be
+# read now, which says nothing about what it holds) or '' when it read fine.
+$script:JournalReadKind = ''
 
 function Read-JuicerJournal {
     $path = Get-JuicerJournalPath
     $list = New-Object System.Collections.ArrayList
+    $script:JournalReadKind = ''
     if (-not (Test-Path -LiteralPath $path)) { return , $list }
     try {
-        $data = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+        $text = Read-JuicerText $path
     } catch {
+        $script:JournalReadKind = 'Ocupado'
+        throw "No se pudo leer el diario de cambios ($path): puede que lo esté usando otro programa. Eso no quiere decir que esté mal. Espera un momento y vuelve a intentarlo. Error: $_"
+    }
+    try {
+        $data = ConvertFrom-JuicerJournalText $text
+    } catch {
+        $script:JournalReadKind = 'Dañado'
         # The copy that every save leaves behind is the way out: say so, where it is, and how.
         $hint = if (Test-JuicerJournalFile (Get-JuicerJournalBackupPath)) { " Hay una copia del diario anterior (diario.1.json) y se puede restaurar. Ábrelo de nuevo: Win Juicer te ofrecerá recuperarlo (o usa Deshacer en el menú de la consola)." } else { '' }
         throw "El diario de cambios está dañado ($path). No lo borres: guarda el estado original de cada ajuste.$hint Error: $_"
     }
     foreach ($e in @($data.Entries)) {
         $h = ConvertTo-JuicerHashtable $e
+        # An empty entry, left by a version that took a damaged journal for a good one.
+        if ($h -isnot [hashtable]) { continue }
         $acts = New-Object System.Collections.ArrayList
-        foreach ($a in @($h.Actions)) { [void]$acts.Add($a) }
+        foreach ($a in @($h.Actions)) { if ($null -ne $a) { [void]$acts.Add($a) } }
         $h.Actions = $acts
         [void]$list.Add($h)
     }
     , $list
 }
 
-# The journal for screens that must keep working when it is corrupt: an empty list, with the
-# reason in $script:JournalReadError (null when it read fine). Never throws.
+# The journal for screens that must keep working when it cannot be read: an empty list, with the
+# reason in $script:JournalReadError (null when it read fine; $script:JournalReadKind tells a
+# damaged journal from a busy one). Never throws.
 $script:JournalReadError = $null
 function Read-JuicerJournalSafe {
     $script:JournalReadError = $null
@@ -257,66 +503,228 @@ function Add-JuicerJsonValue {
     [void]$Sb.Append((ConvertTo-JuicerJsonString ([string]$Value)))
 }
 
-# Write-then-swap: a power cut or a crash must never leave half a file.
-# UTF-8 without BOM, the temp file next to the target so the swap is on one volume.
+# Write-then-swap: a power cut or a crash must never leave half a file. UTF-8 without BOM, the
+# temp file next to the target so the swap is on one volume, with a name of its own (two copies of
+# Win Juicer may save at once) and written through to the disk before the swap: Windows keeps the
+# new name safe on its own, but not what the file holds.
 function Write-JuicerTextAtomic {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyString()][string]$Text)
-    $tmp = "$Path.tmp"
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyString()][string]$Text, [int]$Tries = 5)
+    if (-not $script:TempSwept) { $script:TempSwept = $true; Clear-JuicerStaleTemp }
+    $tmp = "$Path.$PID.$([guid]::NewGuid().ToString('N').Substring(0, 8)).tmp"
     try {
-        [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding $false))
-        # ([NullString] because PowerShell hands .NET an empty string for $null.)
-        if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+        [byte[]]$bytes = (New-Object Text.UTF8Encoding $false).GetBytes($Text)
+        $stream = New-Object IO.FileStream ($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally {
+            $stream.Dispose()
+        }
+        for ($n = 1; ; $n++) {
+            try {
+                # Looked at every time: a swap that fails halfway can leave the target gone.
+                # ([NullString] because PowerShell hands .NET an empty string for $null.)
+                if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+                break
+            } catch {
+                if ($n -ge $Tries -or -not (Test-JuicerFileBusy $_)) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } catch {
+        # Thrown again on purpose: see Enter-JuicerLock.
+        throw
     } finally {
-        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        # If the target is gone, the temp file is the only copy left: it stays.
+        if ((Test-Path -LiteralPath $tmp) -and (Test-Path -LiteralPath $Path)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# Temp files a process that died left in the data folder, a day later. One whose target is missing
+# is not touched: it is the only copy there is.
+$script:TempSwept = $false
+function Clear-JuicerStaleTemp {
+    param([datetime]$Now = (Get-Date))
+    try {
+        foreach ($f in [IO.Directory]::GetFiles((Get-JuicerHome), '*.tmp')) {
+            # (The «*.tmp» of .NET Framework also gives «.tmpalgo».)
+            if ($f -notmatch '\.tmp$') { continue }
+            $target = $f -replace '(\.\d+\.[0-9a-f]{8})?\.tmp$', ''
+            if ((Test-Path -LiteralPath $target) -and ($Now - [IO.File]::GetLastWriteTime($f)).TotalHours -gt 24) { [IO.File]::Delete($f) }
+        }
+    } catch {
+        Write-Verbose "Restos de guardados sin borrar: $_"
     }
 }
 
 # Before each save, the journal as it is now (if it reads fine) becomes diario.1.json, so
 # a damaged file or a bad write always leaves one step back. A corrupt current file is
-# never copied over the good backup.
+# never copied over the good backup: it is kept aside as diario.dañado.json.
 function Save-JuicerJournal {
     param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.IList]$Entries)
     $path = Get-JuicerJournalPath
     $text = ConvertTo-JuicerJson @{ Version = 1; Entries = $Entries }
-    if (Test-JuicerJournalFile $path) {
-        try {
-            $current = [IO.File]::ReadAllText($path)
-            if ($current -ne $text) { Write-JuicerTextAtomic (Get-JuicerJournalBackupPath) $current }
-        } catch {
-            Write-JuicerLog "No se pudo guardar la copia del diario: $_"
+    $lock = Enter-JuicerLock 'diario'
+    try {
+        if (Test-Path -LiteralPath $path) {
+            try {
+                $current = Read-JuicerText $path
+                $good = $true
+                try { [void](ConvertFrom-JuicerJournalText $current) } catch { $good = $false }
+                if ($good -and $current -cne $text) { Write-JuicerTextAtomic (Get-JuicerJournalBackupPath) $current }
+                if (-not $good -and $current) { [IO.File]::Copy($path, (Get-JuicerJournalAsidePath), $true) }
+            } catch {
+                Write-JuicerLog "No se pudo guardar la copia del diario: $_"
+            }
         }
+        Write-JuicerTextAtomic $path $text
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
     }
-    Write-JuicerTextAtomic $path $text
 }
 
 # Puts diario.1.json back as the journal. The current file, if there is one, is moved
 # aside as diario.dañado.json first (nothing is deleted). Ok is false, with the reason,
-# when there is no usable copy.
+# when there is no usable copy. A current journal that reads fine is left as it is, because the
+# copy is one step older and would lose the last change; -Force replaces it all the same.
 function Restore-JuicerJournal {
-    $backup = Get-JuicerJournalBackupPath
-    if (-not (Test-JuicerJournalFile $backup)) {
-        return @{ Ok = $false; Entries = 0; Message = 'No hay una copia utilizable del diario (diario.1.json).' }
-    }
+    param([switch]$Force)
     $path = Get-JuicerJournalPath
+    $backup = Get-JuicerJournalBackupPath
     $aside = Get-JuicerJournalAsidePath
+    $lock = $null
     try {
-        $text = [IO.File]::ReadAllText($backup)
+        $lock = Enter-JuicerLock 'diario'
+        if (-not $Force -and (Test-Path -LiteralPath $path)) {
+            try {
+                $n = (Read-JuicerJournal).Count
+                return @{ Ok = $true; Entries = $n; Message = 'El diario se lee bien: no hace falta restaurarlo.' }
+            } catch {
+                # Busy is not damaged: it is not set aside for that.
+                if ($script:JournalReadKind -eq 'Ocupado') { return @{ Ok = $false; Entries = 0; Message = "$_" } }
+            }
+        }
+        if (-not (Test-JuicerJournalFile $backup)) {
+            return @{ Ok = $false; Entries = 0; Message = 'No hay una copia utilizable del diario (diario.1.json).' }
+        }
+        $text = Read-JuicerText $backup
         if (Test-Path -LiteralPath $path) { Move-Item -LiteralPath $path -Destination $aside -Force -ErrorAction Stop }
         Write-JuicerTextAtomic $path $text
+        # Not @(…): the journal comes back as one list, and @() would count it as one.
+        $n = (Read-JuicerJournal).Count
     } catch {
         Write-JuicerLog "No se pudo restaurar el diario: $_"
         return @{ Ok = $false; Entries = 0; Message = "No se pudo restaurar el diario: $_" }
+    } finally {
+        Exit-JuicerLock $lock
     }
-    # Not @(…): the journal comes back as one list, and @() would count it as one.
-    $n = (Read-JuicerJournal).Count
     Write-JuicerLog "Diario restaurado desde diario.1.json ($n entradas); el anterior queda en diario.dañado.json."
-    @{ Ok = $true; Entries = $n; Message = "Diario restaurado desde la copia anterior ($(Format-JuicerCount $n 'cambio guardado' 'cambios guardados')). El que estaba dañado queda aparte en $aside." }
+    @{ Ok = $true; Entries = $n; Message = "Diario restaurado desde la copia anterior ($(Format-JuicerCount $n 'cambio guardado' 'cambios guardados')). El de antes queda aparte en $aside." }
 }
 
 function Get-JuicerJournalEntry {
     param([System.Collections.IList]$Journal, [string]$Id)
     foreach ($e in $Journal) { if ($e.Id -eq $Id) { return $e } }
     $null
+}
+
+# How things are before a tweak changes them, into the journal. Only the first capture of each
+# setting is kept. Recipe is every setting the tweak is made of now, the ones already in place
+# included: it tells what Windows undid later from what a newer version, or a new network card, adds
+# to the same tweak (Get-JuicerDrift). Returns what Remove-JuicerNewCaptures needs to take it back;
+# Conflict says why nothing may be applied ('' when it may).
+function Add-JuicerJournalCaptures {
+    param([Parameter(Mandatory)][hashtable]$Tweak, [Parameter(Mandatory)][object[]]$Captures, [Parameter(Mandatory)][string[]]$Recipe)
+    $r = @{ Conflict = ''; Added = @(); Existed = $false; Title = $null; Recipe = $null }
+    $lock = Enter-JuicerLock 'diario'
+    try {
+        $journal = Read-JuicerJournal
+        $entry = Get-JuicerJournalEntry $journal $Tweak.Id
+        if ($null -eq $entry) {
+            $entry = @{
+                Id = $Tweak.Id; Title = $Tweak.Title; Category = $Tweak.Category; Reboot = $Tweak.Reboot
+                AppliedAt = (Get-Date).ToString('s'); Actions = (New-Object System.Collections.ArrayList)
+            }
+            [void]$journal.Add($entry)
+        } else {
+            $r.Existed = $true; $r.Title = $entry.Title; $r.Recipe = $entry.Recipe
+            # One id can take different values (the DNS provider): the title says
+            # the latest, the captures keep the original.
+            $entry.Title = $Tweak.Title
+        }
+        # A game's cap set with one engine is never set again through another on top: the journal keeps
+        # the first capture only, so undo would take one limiter away and leave the other for good. It
+        # happens when the engine it was set with does not answer for a moment (NVAPI after a driver
+        # restart) and the other one is there.
+        foreach ($c in @($Captures | Where-Object { $_.Type -eq 'FpsLimit' })) {
+            $old = @($entry.Actions | Where-Object { $_.Id -eq $c.Id }) | Select-Object -First 1
+            if ($old -and $old.Backend -and $c.Backend -and $old.Backend -ne $c.Backend) {
+                $names = @{ nvidia = 'el driver de NVIDIA'; rtss = 'RivaTuner' }
+                $was = if ($names[[string]$old.Backend]) { $names[[string]$old.Backend] } else { [string]$old.Backend }
+                $now = if ($names[[string]$c.Backend]) { $names[[string]$c.Backend] } else { [string]$c.Backend }
+                $r.Conflict = "El ritmo de $($c.Exe) está puesto con $was, y ahora sólo responde ${now}: no se pone otro encima, que quedarían dos. Cuando $was vuelva a responder (al reiniciar, o tras actualizar el driver), se puede poner de nuevo; si cambiaste de motor a propósito, quita el ritmo de este juego y vuelve a ponerlo."
+                return $r
+            }
+        }
+        foreach ($c in $Captures) {
+            if (-not (@($entry.Actions) | Where-Object { $_.Id -eq $c.Id })) { [void]$entry.Actions.Add($c); $r.Added += $c.Id }
+        }
+        $entry.Recipe = @($Recipe)
+        Save-JuicerJournal $journal
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
+    $r
+}
+
+# The other way round, when the tweak could not be applied: out goes what Add-JuicerJournalCaptures
+# put in, except what is still changed (Unrestored), which would have no way back without it.
+function Remove-JuicerNewCaptures {
+    param([Parameter(Mandatory)][string]$TweakId, [Parameter(Mandatory)][hashtable]$Added, [string[]]$Unrestored = @())
+    $lock = Enter-JuicerLock 'diario'
+    try {
+        $journal = Read-JuicerJournal
+        $entry = Get-JuicerJournalEntry $journal $TweakId
+        if ($null -eq $entry) { return }
+        $keep = New-Object System.Collections.ArrayList
+        foreach ($a in $entry.Actions) { if ($Added.Added -notcontains $a.Id -or $Unrestored -contains $a.Id) { [void]$keep.Add($a) } }
+        $entry.Actions = $keep
+        if ($Added.Existed) { $entry.Title = $Added.Title }
+        if ($Added.Recipe) { $entry.Recipe = @($Added.Recipe) } else { $entry.Remove('Recipe') }
+        if ($keep.Count -eq 0) { $journal.Remove($entry) }
+        Save-JuicerJournal $journal
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
+}
+
+# Takes settings that are already as they were out of a tweak's entry (the entry goes with its last
+# one). The journal is read again here: putting things back can take minutes (winget, a Windows
+# feature), and what another copy of Win Juicer noted meanwhile must stay.
+function Remove-JuicerJournalCaptures {
+    param([Parameter(Mandatory)][string]$TweakId, [string[]]$CaptureIds = @())
+    $lock = Enter-JuicerLock 'diario'
+    try {
+        $journal = Read-JuicerJournal
+        $entry = Get-JuicerJournalEntry $journal $TweakId
+        if ($null -eq $entry) { return }
+        $keep = New-Object System.Collections.ArrayList
+        foreach ($a in $entry.Actions) { if ($CaptureIds -notcontains [string]$a.Id) { [void]$keep.Add($a) } }
+        $entry.Actions = $keep
+        if ($entry.Recipe) { $entry.Recipe = @($entry.Recipe | Where-Object { $CaptureIds -notcontains [string]$_ }) }
+        if ($keep.Count -eq 0) { $journal.Remove($entry) }
+        Save-JuicerJournal $journal
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 # --- Actions ---------------------------------------------------------------
@@ -665,6 +1073,12 @@ function Restore-JuicerActionState {
     Assert-JuicerGameClosed $c
     switch ($c.Type) {
         'Registry' {
+            # Journals from earlier versions keep a browser policy that is also one of the content
+            # protection's: undoing that change does not take away the protection's.
+            if ((Test-JuicerShield) -and @(Get-JuicerShieldPolicies (Get-JuicerShieldLevel) | Where-Object { $_.Path -eq $c.Path -and $_.Name -eq $c.Name }).Count -gt 0) {
+                Write-JuicerLog "$($c.Path)\$($c.Name) sin tocar: lo fija la protección contra contenido adulto"
+                return
+            }
             if ($null -eq $c.Old) { Remove-JuicerReg $c.Path $c.Name } else { Write-JuicerReg $c.Path $c.Name $c.Old.Kind $c.Old.Value }
             Remove-JuicerCreatedKeys $c.CreatedKeys
         }
@@ -693,7 +1107,12 @@ function Restore-JuicerActionState {
         # Gone since (the program that made it was uninstalled): nothing to put back.
         'Task' { if ($c.Exists -and $null -ne (& $b.TaskRead $c.Path $c.Name)) { & $b.TaskWrite $c.Path $c.Name ([bool]$c.Enabled) } }
         'DefenderExclusion' { if (-not $c.Existed) { & $b.DefRemove $c.Path } }
-        'Appx' { if ($c.Exists -and $null -eq (& $b.AppxRead $c.Name)) { & $b.AppxAdd $c.Name $c.StoreId } }
+        'Appx' {
+            if (-not $c.Exists) { return }
+            # Gone, or still there only for new accounts: removing it can stop halfway.
+            $now = & $b.AppxRead $c.Name
+            if ($null -eq $now -or ($c.Installed -and -not $now.Installed)) { & $b.AppxAdd $c.Name $c.StoreId }
+        }
         'Dns' {
             # Undoing an old DNS change does not undo the content protection's.
             if (Test-JuicerShield) { Write-JuicerLog "DNS de $($c.Adapter) sin tocar: lo fija la protección contra contenido adulto"; return }
@@ -721,6 +1140,19 @@ function Restore-JuicerActionState {
             & $action.Restore $c.State
         }
         default { throw "Tipo de acción desconocido en el diario: $($c.Type)" }
+    }
+}
+
+# Whether a setting is no longer as it was captured. If it cannot be told, it is taken for changed:
+# an undo entry too many does no harm, and one missing cannot be recovered.
+function Test-JuicerCaptureChanged {
+    param([Parameter(Mandatory)]$Action, [Parameter(Mandatory)]$Capture, [string]$TweakId)
+    try {
+        $now = Save-JuicerActionState $Action $TweakId
+        (ConvertTo-JuicerJson $now) -cne (ConvertTo-JuicerJson $Capture)
+    } catch {
+        Write-JuicerLog "No se pudo comprobar si $($Capture.Id) había cambiado: $_"
+        $true
     }
 }
 
@@ -764,7 +1196,9 @@ function Get-JuicerTweakState {
 # Juicer applied it: journaled tweaks whose live state is no longer in place. Left out on
 # purpose: what the engine skips (NoAplica, a state it could not read) and a game's
 # profile while the game runs, which is not touched then and would only look like drift.
-# Returns @{ Id; Title; Tweak; State; Level; Pending } per tweak, in journal order (wrap the
+# Kind 'Ampliado' is not something undone: the tweak is made of more than when it was applied
+# (a newer version of it, a network card that was not there).
+# Returns @{ Id; Title; Tweak; State; Level; Pending; Kind } per tweak, in journal order (wrap the
 # call in @(): none gives nothing).
 function Get-JuicerDrift {
     # States: what Get-JuicerTweakState already gave for each tweak id (the window reads them
@@ -774,20 +1208,36 @@ function Get-JuicerDrift {
     $out = @()
     $onBattery = $null
     foreach ($e in $Journal) {
-        $t = Resolve-JuicerJournalTweak ([string]$e.Id)
+        $id = [string]$e.Id
+        $t = Resolve-JuicerJournalTweak $id
         if (-not $t) { continue }
-        $s = if ($States -and $States.ContainsKey([string]$e.Id)) { $States[[string]$e.Id] } else { Get-JuicerTweakState $t $Journal }
+        $s = if ($States -and $States.ContainsKey($id)) { $States[$id] } else { Get-JuicerTweakState $t $Journal }
         if ($s.State -notin 'Pendiente', 'Parcial') { continue }
         $open = @($s.Pending | Where-Object { $_.Type -in 'FpsLimit', 'NvSetting' -and (Test-JuicerGameRunning ([string]$_.Exe)) })
         if ($open.Count -gt 0) { continue }
         # The power mode overlay is stored per power source: the battery one reads as undone
         # while the charger one is what Win Juicer set. Not drift on a laptop unplugged.
         $pend = @($s.Pending)
-        if ($pend.Count -gt 0 -and @($pend | Where-Object { $_.Type -eq 'Custom' -and $_.Key -eq 'overlay' }).Count -eq $pend.Count) {
+        $overlay = @($pend | Where-Object { $_.Type -eq 'Custom' -and $_.Key -eq 'overlay' })
+        if ($overlay.Count -gt 0) {
             if ($null -eq $onBattery) { $onBattery = Test-JuicerOnBattery }
-            if ($onBattery) { continue }
+            if ($onBattery) {
+                $pend = @($pend | Where-Object { -not ($_.Type -eq 'Custom' -and $_.Key -eq 'overlay') })
+                if ($pend.Count -eq 0) { continue }
+            }
         }
-        $out += @{ Id = [string]$e.Id; Title = [string]$t.Title; Tweak = $t; State = $s.State; Level = [int]$t.Level; Pending = @($s.Pending) }
+        # What it was made of when it was applied. An entry from before Recipe only knows what it
+        # changed: something that was already in place then, and is not now, reads as new.
+        $known = @(if ($e.Recipe) { $e.Recipe } else { $e.Actions | Where-Object { $_ } | ForEach-Object { $_.Id } })
+        $mine = @(if ($known.Count -eq 0) { $pend } else { $pend | Where-Object { $known -contains (Get-JuicerActionId $_ $id) } })
+        $item = @{ Id = $id; Title = [string]$t.Title; Tweak = $t; State = 'Parcial'; Level = [int]$t.Level; Pending = $mine; Kind = '' }
+        if ($mine.Count -eq 0) {
+            $item.Kind = 'Ampliado'
+            $item.Pending = $pend
+        } elseif ($s.State -eq 'Pendiente' -or ($e.Recipe -and $mine.Count -ge $known.Count)) {
+            $item.State = 'Pendiente'
+        }
+        $out += $item
     }
     # A game's frame pacer is not in the catalog, so the loop above never sees it.
     # What a clean driver install wipes is its cap: journaled, with nothing live.
@@ -805,26 +1255,37 @@ function Get-JuicerDrift {
     $out
 }
 
-# The words for a list of drifted tweaks (screens and CLI): a title with the count and one
-# line per tweak, at most Max of them.
+# The words for a list of drifted tweaks (screens and CLI): a title with the count, one line per
+# tweak (at most Max of them) and a note that says what happened. OnlyNew: nothing was undone, there
+# is only more to apply than before, so «volver a aplicar» would not be the word.
 function Format-JuicerDriftSummary {
     param([object[]]$Drift, [int]$Max = 8)
     $all = @($Drift | Where-Object { $_ })
-    if ($all.Count -eq 0) { return @{ Title = ''; Lines = @() } }
+    if ($all.Count -eq 0) { return @{ Title = ''; Lines = @(); Note = ''; OnlyNew = $false } }
     # Frame pacer caps the driver wiped are told apart: it was the driver, not Windows, and one line is enough.
     $fps = @($all | Where-Object { $_.Kind -eq 'Fps' })
-    $d = @($all | Where-Object { $_.Kind -ne 'Fps' })
+    $new = @($all | Where-Object { $_.Kind -eq 'Ampliado' })
+    $d = @($all | Where-Object { $_.Kind -notin 'Fps', 'Ampliado' })
     $fpsText = 'El driver borró el límite de {0}' -f $(if ($fps.Count -eq 1) { '1 juego' } else { "$($fps.Count) juegos" })
-    if ($d.Count -eq 0) {
+    $newText = if ($new.Count -eq 1) { '1 ajuste que ya tenías ahora puede cambiar algo más' } else { "$($new.Count) ajustes que ya tenías ahora pueden cambiar algo más" }
+    $newLine = "· ${newText}: " + (($new | Select-Object -First 5 | ForEach-Object { $_.Title }) -join ', ')
+    if ($d.Count -eq 0 -and $fps.Count -gt 0) {
         $fpsLines = @($fps | Select-Object -First $Max | ForEach-Object { '· ' + $(if ($_.Exe) { $_.Exe } else { $_.Title }) })
         if ($fps.Count -gt $Max) { $fpsLines += "· y $($fps.Count - $Max) más" }
-        return @{ Title = $fpsText; Lines = $fpsLines }
+        if ($new.Count -gt 0) { $fpsLines += $newLine }
+        return @{ Title = $fpsText; Lines = $fpsLines; Note = 'Suele pasar con una instalación limpia del driver.'; OnlyNew = $false }
+    }
+    if ($d.Count -eq 0) {
+        $newLines = @($new | Select-Object -First $Max | ForEach-Object { '· ' + $_.Title })
+        if ($new.Count -gt $Max) { $newLines += "· y $($new.Count - $Max) más" }
+        return @{ Title = $newText; Lines = $newLines; Note = 'Lo que aplicaste sigue puesto. Hay algo más que poner porque esta versión de Win Juicer amplía el ajuste, o porque en tu equipo hay algo que entonces no estaba (otro adaptador de red, por ejemplo) o estaba de otra manera.'; OnlyNew = $true }
     }
     $title = if ($d.Count -eq 1) { 'Windows ha deshecho 1 cambio tuyo' } else { "Windows ha deshecho $($d.Count) cambios tuyos" }
     $lines = @($d | Select-Object -First $Max | ForEach-Object { '· ' + $_.Title + $(if ($_.State -eq 'Parcial') { ' (en parte)' } else { '' }) })
     if ($d.Count -gt $Max) { $lines += "· y $($d.Count - $Max) más" }
+    if ($new.Count -gt 0) { $lines += $newLine }
     if ($fps.Count -gt 0) { $lines += '· ' + $fpsText.Substring(0, 1).ToLowerInvariant() + $fpsText.Substring(1) + ': ' + (($fps | Select-Object -First 5 | ForEach-Object { $_.Exe }) -join ', ') }
-    @{ Title = $title; Lines = $lines }
+    @{ Title = $title; Lines = $lines; Note = 'Una actualización de Windows u otro programa ha cambiado esto después de que lo aplicaras.'; OnlyNew = $false }
 }
 
 function New-JuicerResult {
@@ -863,38 +1324,14 @@ function Invoke-JuicerTweak {
     }
 
     # Into the journal before touching anything, so that even a crash halfway
-    # leaves a way back. Only the first capture of each setting is kept.
-    $journal = Read-JuicerJournal
-    $entry = Get-JuicerJournalEntry $journal $Tweak.Id
-    if ($null -eq $entry) {
-        $entry = @{
-            Id = $Tweak.Id; Title = $Tweak.Title; Category = $Tweak.Category; Reboot = $Tweak.Reboot
-            AppliedAt = (Get-Date).ToString('s'); Actions = (New-Object System.Collections.ArrayList)
-        }
-        [void]$journal.Add($entry)
-    } else {
-        # One id can take different values (the DNS provider): the title says
-        # the latest, the captures keep the original.
-        $entry.Title = $Tweak.Title
+    # leaves a way back. If it cannot be noted, nothing is applied.
+    try {
+        $recipe = @($actions | ForEach-Object { Get-JuicerActionId $_ $Tweak.Id })
+        $noted = Add-JuicerJournalCaptures $Tweak $captures $recipe
+    } catch {
+        return (New-JuicerResult $Tweak 'Error' "No se cambió nada, porque no se pudo apuntar cómo estaba para poder deshacerlo: $_")
     }
-    # A game's cap set with one engine is never set again through another on top: the journal keeps
-    # the first capture only, so undo would take one limiter away and leave the other for good. It
-    # happens when the engine it was set with does not answer for a moment (NVAPI after a driver
-    # restart) and the other one is there.
-    foreach ($c in @($captures | Where-Object { $_.Type -eq 'FpsLimit' })) {
-        $old = @($entry.Actions | Where-Object { $_.Id -eq $c.Id }) | Select-Object -First 1
-        if ($old -and $old.Backend -and $c.Backend -and $old.Backend -ne $c.Backend) {
-            $names = @{ nvidia = 'el driver de NVIDIA'; rtss = 'RivaTuner' }
-            $was = if ($names[[string]$old.Backend]) { $names[[string]$old.Backend] } else { [string]$old.Backend }
-            $now = if ($names[[string]$c.Backend]) { $names[[string]$c.Backend] } else { [string]$c.Backend }
-            return (New-JuicerResult $Tweak 'Error' "El ritmo de $($c.Exe) está puesto con $was, y ahora sólo responde ${now}: no se pone otro encima, que quedarían dos. Cuando $was vuelva a responder (al reiniciar, o tras actualizar el driver), se puede poner de nuevo; si cambiaste de motor a propósito, quita el ritmo de este juego y vuelve a ponerlo.")
-        }
-    }
-    $added = @()
-    foreach ($c in $captures) {
-        if (-not (@($entry.Actions) | Where-Object { $_.Id -eq $c.Id })) { [void]$entry.Actions.Add($c); $added += $c.Id }
-    }
-    Save-JuicerJournal $journal
+    if ($noted.Conflict) { return (New-JuicerResult $Tweak 'Error' $noted.Conflict) }
 
     $i = 0
     try {
@@ -902,21 +1339,22 @@ function Invoke-JuicerTweak {
     } catch {
         $err = "$_"
         $rollback = @()
-        # A setting whose rollback failed is still changed: its capture stays in the journal,
-        # or nothing could ever put it back. Not the one that failed: its change most likely
-        # never happened.
+        # A setting whose rollback failed is still changed: its capture stays in the journal, or
+        # nothing could ever put it back. The one that failed most likely never changed, but some
+        # do half their work first (the DNS is reset before it is set): it is looked at.
         $unrestored = @()
         for ($j = [Math]::Min($i, $pending.Count - 1); $j -ge 0; $j--) {
-            try { Restore-JuicerActionState $captures[$j] } catch { $rollback += "$_"; if ($j -lt $i) { $unrestored += $captures[$j].Id } }
+            try {
+                Restore-JuicerActionState $captures[$j]
+            } catch {
+                $why = "$_"
+                if ($j -lt $i -or (Test-JuicerCaptureChanged $pending[$j] $captures[$j] $Tweak.Id)) { $rollback += $why; $unrestored += $captures[$j].Id }
+            }
         }
-        $journal = Read-JuicerJournal
-        $entry = Get-JuicerJournalEntry $journal $Tweak.Id
-        if ($entry) {
-            $keep = New-Object System.Collections.ArrayList
-            foreach ($a in $entry.Actions) { if ($added -notcontains $a.Id -or $unrestored -contains $a.Id) { [void]$keep.Add($a) } }
-            $entry.Actions = $keep
-            if ($keep.Count -eq 0) { $journal.Remove($entry) }
-            Save-JuicerJournal $journal
+        try {
+            Remove-JuicerNewCaptures $Tweak.Id $noted $unrestored
+        } catch {
+            $rollback += "el ajuste sigue apuntado en Deshacer aunque no se aplicó: $_"
         }
         $msg = $err
         if ($rollback.Count -gt 0) { $msg += ' — además, no se pudo deshacer del todo: ' + ($rollback -join '; ') }
@@ -932,11 +1370,21 @@ function Invoke-JuicerTweak {
     if ($result.Outcome -eq 'Aplicado') {
         # AppliedAt is the first time (it never moves); what a restart check needs is the
         # last time the setting changed, which is what LastAppliedAt keeps.
+        $lock = $null
         try {
+            $lock = Enter-JuicerLock 'diario'
             $journal = Read-JuicerJournal
             $entry = Get-JuicerJournalEntry $journal $Tweak.Id
             if ($entry) { $entry.LastAppliedAt = (Get-Date).ToString('s'); Save-JuicerJournal $journal }
-        } catch { Write-JuicerLog "No se pudo anotar la fecha de $($Tweak.Id): $_" }
+        } catch {
+            Write-JuicerLog "No se pudo anotar la fecha de $($Tweak.Id): $_"
+        } finally {
+            Exit-JuicerLock $lock
+        }
+    }
+    # What has to be looked at once the change is in place. The tweak is applied whatever it says.
+    if ($Tweak.After) {
+        try { [void](& $Tweak.After) } catch { Write-JuicerLog "Después de $($Tweak.Id): $_" }
     }
     Write-JuicerLog "$($result.Outcome) $($Tweak.Id): $($result.Changes -join '; ')"
     $result
@@ -950,14 +1398,16 @@ function Undo-JuicerTweak {
     if ($entry) { $info.Title = $entry.Title; if ($entry.Reboot) { $info.Reboot = $entry.Reboot } }
     if ($null -eq $entry) { return (New-JuicerResult $info 'NadaQueDeshacer' 'No hay cambios de Win Juicer guardados para este ajuste.') }
 
-    $failed = New-Object System.Collections.ArrayList
+    $restored = @()
     $errors = @()
     $acts = @($entry.Actions)
     for ($i = $acts.Count - 1; $i -ge 0; $i--) {
-        try { Restore-JuicerActionState $acts[$i] } catch { [void]$failed.Insert(0, $acts[$i]); $errors += "$_" }
+        try { Restore-JuicerActionState $acts[$i]; $restored += [string]$acts[$i].Id } catch { $errors += "$_" }
     }
-    if ($failed.Count -eq 0) { $journal.Remove($entry) } else { $entry.Actions = $failed }
-    Save-JuicerJournal $journal
+    # Out of the journal only once it is back: what fails stays, to try again.
+    if ($restored.Count -gt 0 -or $acts.Count -eq 0) {
+        try { Remove-JuicerJournalCaptures $Id $restored } catch { $errors += "ya está como antes, pero sigue saliendo en Deshacer porque no se pudo guardar el diario: $_" }
+    }
 
     if ($errors.Count -gt 0) {
         Write-JuicerLog "ERROR deshacer ${Id}: $($errors -join '; ')"
@@ -979,12 +1429,9 @@ function Undo-JuicerCapture {
     if ($null -eq $entry) { return $false }
     $c = @($entry.Actions | Where-Object { $_.Id -eq $CaptureId }) | Select-Object -First 1
     if ($null -eq $c) { return $false }
-    Restore-JuicerActionState $c
-    $keep = New-Object System.Collections.ArrayList
-    foreach ($a in $entry.Actions) { if ($a.Id -ne $CaptureId) { [void]$keep.Add($a) } }
-    $entry.Actions = $keep
-    if ($keep.Count -eq 0) { $journal.Remove($entry) }
-    Save-JuicerJournal $journal
+    # Thrown again on purpose (see Enter-JuicerLock): what is not back stays in the journal.
+    try { Restore-JuicerActionState $c } catch { throw }
+    Remove-JuicerJournalCaptures $TweakId @($CaptureId)
     Write-JuicerLog "Devuelto $CaptureId de $TweakId"
     $true
 }
@@ -999,22 +1446,18 @@ function Remove-JuicerStaleCaptures {
     $entry = Get-JuicerJournalEntry $journal $Tweak.Id
     if ($null -eq $entry) { return @() }
     $want = @(foreach ($a in (Resolve-JuicerActions $Tweak)) { Get-JuicerActionId $a $Tweak.Id })
-    $keep = New-Object System.Collections.ArrayList
     $gone = @()
     foreach ($c in @($entry.Actions)) {
-        if ($want -contains $c.Id) { [void]$keep.Add($c); continue }
+        if ($want -contains $c.Id) { continue }
         try {
             Restore-JuicerActionState $c
-            $gone += $c.Id
+            $gone += [string]$c.Id
         } catch {
             Write-JuicerLog "No se pudo devolver $($c.Id) de $($Tweak.Id): $_"
-            [void]$keep.Add($c)
         }
     }
     if ($gone.Count -eq 0) { return @() }
-    $entry.Actions = $keep
-    if ($keep.Count -eq 0) { $journal.Remove($entry) }
-    Save-JuicerJournal $journal
+    Remove-JuicerJournalCaptures $Tweak.Id $gone
     Write-JuicerLog "Devuelto de $($Tweak.Id), que ya no lo usa: $($gone -join ', ')"
     $gone
 }
@@ -1023,7 +1466,7 @@ function Undo-JuicerAll {
     $journal = Read-JuicerJournal
     $ids = @($journal | ForEach-Object { $_.Id })
     [array]::Reverse($ids)
-    foreach ($id in $ids) { Undo-JuicerTweak $id }
+    foreach ($id in $ids) { Undo-JuicerEntry $id }
 }
 
 # --- What a confirmation shows before doing it -----------------------------------
@@ -1045,21 +1488,55 @@ function Format-JuicerPreviewLines {
     @{ Lines = $lines; Note = $note }
 }
 
-# Text of the question before applying these tweaks (the «Optimizar Windows» button).
+# Text of the question before applying these tweaks (the «Optimizar Windows» button). Windows makes
+# the restore point or not (one a day at most, and none with System Restore off): the text never takes
+# it for granted. SystemRestoreOff: what Test-JuicerSystemRestoreOff said.
 function Format-JuicerApplyConfirm {
-    param([object[]]$Tweaks, [switch]$NoQuestion)
+    param([object[]]$Tweaks, [switch]$NoQuestion, [switch]$SystemRestoreOff)
     $t = @($Tweaks | Where-Object { $_ })
     $p = Format-JuicerPreviewLines $t
     $head = if ($t.Count -eq 1) { 'Se aplicará 1 ajuste que conviene a tu equipo:' } else { "Se aplicarán $($t.Count) ajustes que convienen a tu equipo:" }
     $out = "$head`n`n" + ($p.Lines -join "`n")
     if ($p.Note) { $out += "`n`n$($p.Note)" }
-    $out + "`n`nAntes se crea un punto de restauración de Windows, y cada cambio se puede deshacer desde Win Juicer (Deshacer).$(if (-not $NoQuestion) { "`n`n¿Seguir?" })"
+    $out += "`n`n" + $(if ($SystemRestoreOff) {
+            'Parece que Restaurar sistema está apagado en este PC: lo normal es que Windows no cree un punto de restauración. Win Juicer guarda igualmente cómo estaba cada ajuste, y cada cambio se puede deshacer desde Win Juicer (Deshacer).'
+        } else {
+            'Antes se intenta crear un punto de restauración de Windows (te diré si lo ha creado), y cada cambio se puede deshacer desde Win Juicer (Deshacer).'
+        })
+    $out + $(if (-not $NoQuestion) { "`n`n¿Seguir?" })
+}
+
+# Whether System Restore is clearly off: a policy, or the switch Windows itself keeps. False also when
+# it cannot be told, so what depends on it says «se intenta».
+function Test-JuicerSystemRestoreOff {
+    try {
+        $policy = Read-JuicerReg 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore' 'DisableSR'
+        if ($policy -and [string]$policy.Value -eq '1') { return $true }
+        $on = Read-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'RPSessionInterval'
+        $null -ne $on -and [string]$on.Value -eq '0'
+    } catch {
+        Write-Verbose "No se pudo ver si Restaurar sistema está encendido: $_"
+        $false
+    }
+}
+
+# The question before going on without a restore point, and only when it matters: Windows did not make
+# it and something Extremo is about to be applied. '' when there is nothing to ask.
+# RestorePoint is what New-JuicerRestorePoint returned.
+function Format-JuicerNoRestorePointConfirm {
+    param($RestorePoint, [object[]]$Tweaks)
+    $risky = @($Tweaks | Where-Object { $_ -and [int]$_.Level -ge 3 })
+    if ($null -eq $RestorePoint -or $RestorePoint.Ok -or $risky.Count -eq 0) { return '' }
+    $p = Format-JuicerPreviewLines $risky
+    $what = if ($risky.Count -eq 1) { 'Vas a aplicar un ajuste Extremo:' } else { "Vas a aplicar $($risky.Count) ajustes Extremo:" }
+    "Windows no ha creado el punto de restauración: $($RestorePoint.Message)`n`n$what`n`n$($p.Lines -join "`n")`n`nWin Juicer guarda cómo estaba cada ajuste y se puede deshacer, pero sin punto de restauración no hay otra vuelta atrás si Windows dejase de arrancar.`n`n¿Seguir sin él?"
 }
 
 # What «Deshacer todo» will and will not do, from what the journal really holds: each entry
 # is put back as it was before Win Juicer first touched it (Undo-JuicerAll), most recent first.
+# ActiveTasks: what Get-JuicerActiveTasks said, the tasks that go on after undoing everything.
 function Format-JuicerUndoAllConfirm {
-    param([object[]]$Journal, [switch]$NoQuestion)
+    param([object[]]$Journal, [switch]$NoQuestion, [object[]]$ActiveTasks = @())
     $j = @($Journal | Where-Object { $_ })
     $undo = @($j)
     [array]::Reverse($undo)
@@ -1069,7 +1546,7 @@ function Format-JuicerUndoAllConfirm {
     if ($p.Note) { $out += "`n`n$($p.Note)" }
     $apps = @($j | Where-Object { [string]$_.Id -like 'app:*' })
     if ($apps.Count -gt 0) { $out += "`n`nLas apps quitadas se reinstalan desde Microsoft Store con winget (hace falta internet); si alguna no tiene identificador en la Tienda, tendrás que reinstalarla tú." }
-    $out + "`n`nLo que Win Juicer no puede deshacer se queda como está: la protección contra contenido adulto (es para siempre), la limpieza y el resto de Mantenimiento (temporales borrados, restablecer la red o Windows Update) y los programas que instalaste con winget. Los puntos de restauración tampoco se borran.$(if (-not $NoQuestion) { "`n`n¿Seguir?" })"
+    $out + "`n`nLo que Win Juicer no puede deshacer se queda como está: la protección contra contenido adulto (es para siempre), la limpieza y el resto de Mantenimiento (temporales borrados, restablecer la red o Windows Update) y los programas que instalaste con winget. Los puntos de restauración tampoco se borran.$(Format-JuicerActiveTasks $ActiveTasks)$(if (-not $NoQuestion) { "`n`n¿Seguir?" })"
 }
 
 # --- Toggles -----------------------------------------------------------------
@@ -1180,6 +1657,60 @@ function Repair-JuicerTaskWindows {
     }
 }
 
+# --- The window, without a console behind it ------------------------------------
+# WinJuicer.ps1 opens the window from a process of its own whose console nobody sees, and waits for
+# that process to say that the window is on screen before closing the visible console. If it never
+# says so, WinJuicer.ps1 stops it and opens the window itself, with its console, as always.
+$script:WindowSignal = ''
+$script:NoConsole = $false
+
+# Token: what WinJuicer.ps1 was given; the name of the event is made here, never taken from outside.
+function Set-JuicerWindowSignal {
+    param([Parameter(Mandatory)][string]$Token)
+    if ($Token -notmatch '^[0-9a-f]{32}$') { return }
+    $script:WindowSignal = "Local\WinJuicer-ventana-$Token"
+    $script:NoConsole = $true
+}
+
+# Whether nobody can see the console of this process: what is written there, or asked, gets lost.
+function Test-JuicerNoConsole { $script:NoConsole }
+
+# The window calls it once it has been drawn. Without a signal to give (tests, or a visible console), nothing.
+function Send-JuicerWindowSignal {
+    param($Window)
+    if (-not $script:WindowSignal) { return }
+    $name = $script:WindowSignal
+    $script:WindowSignal = ''
+    # A process that is not the one in use cannot take the focus, and its window could open behind
+    # the others: on top of all for an instant, which leaves it in front, and then a normal one.
+    if ($Window) {
+        try {
+            $Window.Topmost = $true
+            [void]$Window.Activate()
+            $Window.Topmost = $false
+        } catch {
+            Write-JuicerLog "La ventana puede haberse abierto detrás de otras: $_"
+        }
+    }
+    try {
+        $handle = [Threading.EventWaitHandle]::OpenExisting($name)
+        [void]$handle.Set()
+        $handle.Dispose()
+    } catch {
+        Write-JuicerLog "La consola que abrió la ventana ya no estaba esperando: $_"
+    }
+}
+
+# The window failed in a process without a visible console: the text menu cannot open here. Returns
+# the exit code. Before the window was on screen, ending is enough: WinJuicer.ps1 is waiting and
+# opens it itself, with its console. After that nobody is waiting: the text menu goes in a new console.
+function Resolve-JuicerWindowFailure {
+    if ($script:WindowSignal) { return 1 }
+    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Start-Process -FilePath $exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$(Join-Path $script:ModuleRoot 'WinJuicer.ps1')`" -Consola" | Out-Null
+    0
+}
+
 # System Restore is the safety net for whatever the journal cannot see. Windows
 # silently skips creating a point if another was made in the last 24 hours, so
 # the result says what actually happened instead of assuming.
@@ -1198,7 +1729,7 @@ function New-JuicerRestorePoint {
         return @{ Ok = $false; Message = 'Restaurar sistema no está disponible o está desactivado en esta unidad.' }
     }
     if ($r.ReturnValue -ne 0) {
-        return @{ Ok = $false; Message = "Windows no creó el punto de restauración (código $($r.ReturnValue)). ¿Está activada la protección del sistema en $env:SystemDrive?" }
+        return @{ Ok = $false; Message = "Windows no creó el punto de restauración (código $($r.ReturnValue)). ¿Está activada la protección del sistema en ${env:SystemDrive}?" }
     }
     $after = @(Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction SilentlyContinue | Sort-Object SequenceNumber)[-1]
     if ($after -and (-not $before -or $after.SequenceNumber -ne $before.SequenceNumber)) {

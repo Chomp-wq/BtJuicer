@@ -207,6 +207,35 @@ function Test-JuicerEdgeInstalled {
     $false
 }
 
+# A browser by its program, installed for everyone or only for this user (Chrome and Brave can be).
+function Test-JuicerBrowserInstalled {
+    param([string]$Exe)
+    foreach ($view in 'HKLM\SOFTWARE', 'HKLM\SOFTWARE\WOW6432Node', 'HKCU\Software') {
+        if (Test-JuicerRegKey "$view\Microsoft\Windows\CurrentVersion\App Paths\$Exe") { return $true }
+    }
+    $false
+}
+
+# «Keep running once the window is closed»: the same policy in Edge, Chrome and Brave. The content
+# protection sets it as well, and for good, so this one is not a plain registry action: with the
+# protection on, undoing it leaves the policy alone instead of deleting what the protection needs.
+function Test-JuicerBackgroundOff {
+    param([string]$Path)
+    Test-JuicerRegValueEqual (Read-JuicerReg $Path 'BackgroundModeEnabled') @{ Kind = 'DWord'; Value = 0 }
+}
+
+function Save-JuicerBackgroundMode {
+    param([string]$Path)
+    @{ Path = $Path; Old = (ConvertTo-JuicerStoredRegValue (Read-JuicerReg $Path 'BackgroundModeEnabled')); CreatedKeys = (Get-JuicerMissingKeys $Path) }
+}
+
+function Restore-JuicerBackgroundMode {
+    param($State)
+    if (Test-JuicerShield) { Write-JuicerLog "$($State.Path)\BackgroundModeEnabled sin tocar: lo fija la protección contra contenido adulto"; return }
+    if ($null -eq $State.Old) { Remove-JuicerReg $State.Path 'BackgroundModeEnabled' } else { Write-JuicerReg $State.Path 'BackgroundModeEnabled' $State.Old.Kind $State.Old.Value }
+    Remove-JuicerCreatedKeys $State.CreatedKeys
+}
+
 # Home ignores the Windows Update for Business policies.
 function Test-JuicerHomeEdition {
     $e = Read-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID'
@@ -217,6 +246,35 @@ function Test-JuicerHomeEdition {
 function Test-JuicerServerEdition {
     $p = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions' 'ProductType'
     $null -ne $p -and [string]$p.Value -in 'ServerNT', 'LanmanNT'
+}
+
+# Where the Windows Update policies live. A constant and not a local of New-JuicerCatalog: the
+# Ok blocks of its actions run long after that function has returned.
+$script:UpdatePolicyKey = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+
+# An update server that is this same PC, or a blank: the tricks some tools use to leave Windows
+# Update with nobody to ask. Anything else may be the server of a company. The blank is how Microsoft
+# itself cuts it off: https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services
+function Test-JuicerDeadUpdateServer {
+    param([string]$Url)
+    if ($Url -match '^\s+$') { return $true }
+    $Url.Trim() -match '^https?://(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)([:/]|$)'
+}
+
+# Whether the updates of this PC are decided elsewhere: it belongs to a domain (its name is
+# the primary DNS suffix), or gets them from a company server. Its policies are not ours to touch.
+function Test-JuicerUpdateManaged {
+    $domain = Get-JuicerRegString (Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' 'Domain')
+    if ($domain.Trim() -ne '') { return $true }
+    $server = Get-JuicerRegString (Read-JuicerReg $script:UpdatePolicyKey 'WUServer')
+    $server.Trim() -ne '' -and -not (Test-JuicerDeadUpdateServer $server)
+}
+
+# A policy some tool wrote to switch updates off: the four of them do it with a 1.
+function Test-JuicerUpdateBlock {
+    param($Current)
+    if ($null -eq $Current -or $Current.Kind -ne 'DWord' -or [int64]$Current.Value -ne 1) { return $false }
+    -not (Test-JuicerUpdateManaged)
 }
 
 function Test-JuicerInsider {
@@ -306,10 +364,12 @@ function New-JuicerCatalog {
     }
     @{
         Id = 'reparar.reloj'; Category = 'Reparación'; Level = 1; Impact = 'Medio'; Reboot = 'Reinicio'
-        Title = 'Quitar el reloj de plataforma forzado (HPET)'
-        What = 'Borra «useplatformclock» de la configuración de arranque si otro optimizador lo dejó puesto.'
-        Gain = 'Forzar el HPET encarece cada lectura del reloj, y un juego hace miles por segundo: menos FPS y más latencia.'
+        Title = 'Quitar los ajustes de reloj de arranque que ponen las guías'
+        What = 'Borra de la configuración de arranque «useplatformclock» (forzar el HPET), «useplatformtick», «disabledynamictick» y «tscsyncpolicy», si una guía u otro optimizador los dejó puestos.'
+        Gain = 'Microsoft los documenta sólo para buscar fallos. Forzar el HPET encarece cada lectura del reloj, y un juego hace miles por segundo: menos FPS y más latencia. Los demás le quitan a Windows la elección del reloj o el descanso del procesador en reposo.'
         Cost = 'Ninguno: Windows vuelve a elegir el mejor reloj disponible. Si BitLocker está activo, se suspende durante un reinicio para que no pida la clave de recuperación.'
+        # «This option should only be used for debugging», all four:
+        # https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--set
         Actions = @(
             @{
                 Type = 'Custom'; Key = 'useplatformclock'; Label = 'Arranque: borrar useplatformclock'
@@ -317,6 +377,28 @@ function New-JuicerCatalog {
                 Capture = { @{ Value = (Get-JuicerBcdValue 'useplatformclock') } }
                 Apply = { Set-JuicerBcdValue 'useplatformclock' $null }
                 Restore = { param($s) if ($s.Value) { Set-JuicerBcdValue 'useplatformclock' (ConvertTo-JuicerBcdBool $s.Value) } }
+            }
+            @{
+                Type = 'Custom'; Key = 'useplatformtick'; Label = 'Arranque: borrar useplatformtick'
+                Test = { $null -eq (Get-JuicerBcdValue 'useplatformtick') }
+                Capture = { @{ Value = (Get-JuicerBcdValue 'useplatformtick') } }
+                Apply = { Set-JuicerBcdValue 'useplatformtick' $null }
+                Restore = { param($s) if ($s.Value) { Set-JuicerBcdValue 'useplatformtick' (ConvertTo-JuicerBcdBool $s.Value) } }
+            }
+            @{
+                Type = 'Custom'; Key = 'disabledynamictick'; Label = 'Arranque: borrar disabledynamictick'
+                Test = { $null -eq (Get-JuicerBcdValue 'disabledynamictick') }
+                Capture = { @{ Value = (Get-JuicerBcdValue 'disabledynamictick') } }
+                Apply = { Set-JuicerBcdValue 'disabledynamictick' $null }
+                Restore = { param($s) if ($s.Value) { Set-JuicerBcdValue 'disabledynamictick' (ConvertTo-JuicerBcdBool $s.Value) } }
+            }
+            @{
+                # Not a yes or no: Default, Legacy or Enhanced, and the same word goes back.
+                Type = 'Custom'; Key = 'tscsyncpolicy'; Label = 'Arranque: borrar tscsyncpolicy'
+                Test = { $null -eq (Get-JuicerBcdValue 'tscsyncpolicy') }
+                Capture = { @{ Value = (Get-JuicerBcdValue 'tscsyncpolicy') } }
+                Apply = { Set-JuicerBcdValue 'tscsyncpolicy' $null }
+                Restore = { param($s) if ($s.Value) { Set-JuicerBcdValue 'tscsyncpolicy' $s.Value } }
             }
         )
     }
@@ -364,13 +446,48 @@ function New-JuicerCatalog {
         )
     }
     @{
+        Id = 'reparar.ipv6'; Category = 'Reparación'; Level = 1; Impact = 'Bajo'; Reboot = 'Reinicio'
+        Title = 'Reactivar IPv6'
+        What = 'Borra «DisabledComponents» del registro si una guía u otro programa lo usó para apagar IPv6 entero. Si sólo está puesto para preferir IPv4, que es lo que Microsoft recomienda en lugar de apagarlo, no lo toca.'
+        Gain = 'Apagar IPv6 no baja el ping. Microsoft no lo recomienda: hay partes de Windows que cuentan con él y pueden dejar de funcionar.'
+        Cost = 'Ninguno en casa. Si te lo pidió tu empresa o el programa de una VPN, déjalo como está.'
+        # 0xFF switches it off (some guides write 0xFFFFFFFF); 0x20 prefers IPv4 and stays. Needs a restart:
+        # https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/configure-ipv6-in-windows
+        Actions = @(
+            @{
+                Type = 'Registry'; Path = 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters'; Name = 'DisabledComponents'; Delete = $true
+                Ok = { param($c) $null -eq $c -or $c.Kind -ne 'DWord' -or [int64]$c.Value -notin 255, 4294967295 }
+            }
+        )
+        # The content protection fixes the DNS of each adapter for IPv6 too: checked now, so that
+        # it is in place before IPv6 comes back with the restart.
+        After = { if (Test-JuicerShield) { [void](Repair-JuicerShield) } }
+    }
+    @{
         Id = 'reparar.update'; Category = 'Reparación'; Level = 1; Impact = 'Bajo'; Reboot = 'No'
         Title = 'Reactivar Windows Update'
-        What = 'Pone el servicio de Windows Update en manual si estaba deshabilitado; Windows lo arranca cuando lo necesita.'
+        What = 'Si otro programa o una guía apagó las actualizaciones, las devuelve: saca de «deshabilitado» sus dos servicios (wuauserv y UsoSvc) y borra las directivas que las bloquean o que las mandan a un servidor que no existe.'
         Gain = 'Desactivarlo no da rendimiento: sólo deja el equipo sin parches de seguridad ni drivers. El modo juego ya impide que se instale nada mientras juegas.'
-        Cost = 'Las actualizaciones vuelven a llegar.'
+        Cost = 'Las actualizaciones vuelven a llegar, también los reinicios que piden. Si el equipo es del dominio de una empresa o recibe las actualizaciones de un servidor suyo, sus directivas no se tocan.'
+        # The values, and that NoAutoUpdate = 1 and AUOptions = 1 are «off» (2 to 5 are choices, and stay):
+        # https://learn.microsoft.com/en-us/windows/deployment/update/waas-wu-settings
+        # DisableWindowsUpdateAccess: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-icm
+        # The HKCU one is its half for one user, in WindowsUpdate.admx («Remove access to use all Windows Update features»).
+        # Values are deleted, never keys: other settings of Win Juicer live in the same ones.
         Actions = @(
             @{ Type = 'Service'; Name = 'wuauserv'; Start = 'Manual'; Ok = { param($c) $c.Start -ne 'Disabled' } }
+            @{ Type = 'Service'; Name = 'UsoSvc'; Start = 'AutomaticDelayed'; Ok = { param($c) $c.Start -ne 'Disabled' } }
+            @{ Type = 'Registry'; Path = "$($script:UpdatePolicyKey)\AU"; Name = 'NoAutoUpdate'; Delete = $true; Ok = { param($c) -not (Test-JuicerUpdateBlock $c) } }
+            @{ Type = 'Registry'; Path = "$($script:UpdatePolicyKey)\AU"; Name = 'AUOptions'; Delete = $true; Ok = { param($c) -not (Test-JuicerUpdateBlock $c) } }
+            @{ Type = 'Registry'; Path = $script:UpdatePolicyKey; Name = 'DisableWindowsUpdateAccess'; Delete = $true; Ok = { param($c) -not (Test-JuicerUpdateBlock $c) } }
+            @{ Type = 'Registry'; Path = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\WindowsUpdate'; Name = 'DisableWindowsUpdateAccess'; Delete = $true; Ok = { param($c) -not (Test-JuicerUpdateBlock $c) } }
+            # Before the server itself: whether this one is a leftover is told by where the server points.
+            @{
+                Type = 'Registry'; Path = "$($script:UpdatePolicyKey)\AU"; Name = 'UseWUServer'; Delete = $true
+                Ok = { param($c) -not ((Test-JuicerUpdateBlock $c) -and (Test-JuicerDeadUpdateServer (Get-JuicerRegString (Read-JuicerReg $script:UpdatePolicyKey 'WUServer')))) }
+            }
+            @{ Type = 'Registry'; Path = $script:UpdatePolicyKey; Name = 'WUServer'; Delete = $true; Ok = { param($c) -not (Test-JuicerDeadUpdateServer (Get-JuicerRegString $c)) -or (Test-JuicerUpdateManaged) } }
+            @{ Type = 'Registry'; Path = $script:UpdatePolicyKey; Name = 'WUStatusServer'; Delete = $true; Ok = { param($c) -not (Test-JuicerDeadUpdateServer (Get-JuicerRegString $c)) -or (Test-JuicerUpdateManaged) } }
         )
     }
     @{
@@ -411,11 +528,18 @@ function New-JuicerCatalog {
     @{
         Id = 'reparar.optimizar'; Category = 'Reparación'; Level = 1; Impact = 'Medio'; Reboot = 'No'
         Title = 'Reactivar la optimización semanal de unidades'
-        What = 'Vuelve a habilitar la tarea programada de «Optimizar unidades» (ScheduledDefrag) si alguien la deshabilitó.'
+        What = 'Vuelve a habilitar la tarea programada de «Optimizar unidades» (ScheduledDefrag) si alguien la deshabilitó, y el mantenimiento automático de Windows, que es quien la lanza, si lo apagó.'
         Gain = 'En un SSD no desfragmenta: repasa el TRIM de todo el espacio libre, lo que mantiene su velocidad de escritura. En un disco duro sí desfragmenta, y eso acorta las cargas. Windows decide qué hace falta en cada unidad.'
         Cost = 'Ninguno: corre en el mantenimiento automático, con el equipo sin usar.'
         Actions = @(
             @{ Type = 'Task'; Path = '\Microsoft\Windows\Defrag\'; Name = 'ScheduledDefrag'; Enabled = $true }
+            # Not in Microsoft's documentation: it is the value the guides write to stop automatic maintenance
+            # (https://winaero.com/how-to-disable-automatic-maintenance-in-windows-10/).
+            # Windows does not create it, so deleting it leaves things as Windows ships them.
+            @{
+                Type = 'Registry'; Path = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'; Name = 'MaintenanceDisabled'; Delete = $true
+                Ok = { param($c) $null -eq $c -or $c.Kind -ne 'DWord' -or [int64]$c.Value -ne 1 }
+            }
         )
     }
     @{
@@ -496,12 +620,12 @@ function New-JuicerCatalog {
     @{
         Id = 'energia.inicio'; Category = 'Energía'; Level = 1; Impact = 'Medio'; Reboot = 'No'
         Title = 'Inicio rápido'
-        What = 'Activa el inicio rápido de Windows y, si la hibernación estaba apagada, crea el archivo reducido que necesita.'
+        What = 'Activa el inicio rápido de Windows y, si la hibernación estaba apagada, la enciende: en un portátil con el archivo completo, para que también pueda hibernar, y en un sobremesa con el reducido, que es lo único que necesita el inicio rápido.'
         Gain = 'Al encender después de «Apagar», el núcleo se restaura desde disco en lugar de arrancar de cero: suele ahorrar varios segundos.'
-        Cost = 'Con arranque dual, Linux verá la partición de Windows como en uso. «Reiniciar» no lo usa nunca, que es lo que conviene tras instalar drivers.'
+        Cost = 'Con arranque dual, Linux verá la partición de Windows como en uso. «Reiniciar» no lo usa nunca, que es lo que conviene tras instalar drivers. Si la hibernación estaba apagada, su archivo ocupa en el disco cerca del 40 % de tu RAM en un portátil y del 20 % en un sobremesa.'
         Actions = @(
             @{
-                Type = 'Custom'; Key = 'hibernate'; Label = 'Hibernación activada (archivo reducido si estaba apagada)'
+                Type = 'Custom'; Key = 'hibernate'; Label = 'Hibernación activada'
                 Test = { $h = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled'; $h -and $h.Value -eq 1 }
                 Capture = {
                     $h = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled'
@@ -511,9 +635,10 @@ function New-JuicerCatalog {
                     param($s)
                     $r = Invoke-JuicerNative 'powercfg.exe' @('/hibernate', 'on')
                     if ($r.Code -ne 0) { throw "powercfg no pudo activar la hibernación: $($r.Output)" }
-                    # Nobody was using full hibernation, so the reduced file, about half the
-                    # size, is all fast startup needs.
-                    if (-not $s.Enabled) { [void](Invoke-JuicerNative 'powercfg.exe' @('/hibernate', '/type', 'reduced')) }
+                    # Nobody was using full hibernation, so on a desktop the reduced file, about half
+                    # the size, is all fast startup needs. A laptop gets the full one: with the reduced
+                    # one it cannot hibernate, and «Hibernar tras 3 horas» would do nothing.
+                    if (-not $s.Enabled) { [void](Invoke-JuicerNative 'powercfg.exe' @('/hibernate', '/type', $(if (Test-JuicerLaptop) { 'full' } else { 'reduced' }))) }
                 }
                 Restore = {
                     param($s)
@@ -533,15 +658,33 @@ function New-JuicerCatalog {
     @{
         Id = 'energia.hibernar'; Category = 'Energía'; Level = 0; Impact = 'Bajo'; Reboot = 'No'
         Title = 'Hibernar tras 3 horas de suspensión con batería'
-        What = 'En el plan de energía activo, pone «Hibernar después de», con batería, en 3 horas. Un portátil suspendido pasa solo a hibernación pasado ese tiempo. Sólo el lado de la batería: enchufado no cambia. No desactiva la hibernación (eso no se hace: se lleva por delante el inicio rápido); al contrario, la necesita activada.'
+        What = 'En el plan de energía activo, pone «Hibernar después de», con batería, en 3 horas. Un portátil suspendido pasa solo a hibernación pasado ese tiempo. Sólo el lado de la batería: enchufado no cambia. No desactiva la hibernación (eso no se hace: se lleva por delante el inicio rápido); al contrario, la necesita activada, y con el archivo completo: si es el reducido, que sólo sirve para el inicio rápido, lo amplía.'
         Gain = 'Un portátil suspendido en la mochila gasta batería (más con Modern Standby) y puede encontrarte con la batería a cero tras un fin de semana. Con la hibernación no gasta nada y al abrirlo vuelves a donde estabas.'
-        Cost = 'Si lo abres pasadas esas 3 horas, tarda unos segundos más en volver, porque lee el archivo de hibernación. Aplica sólo al plan activo ahora; si cambias de plan, ese tiene su propio valor.'
+        Cost = 'Si lo abres pasadas esas 3 horas, tarda unos segundos más en volver, porque lee el archivo de hibernación. Aplica sólo al plan activo ahora; si cambias de plan, ese tiene su propio valor. El archivo completo ocupa en el disco cerca del 40 % de tu RAM.'
         Skip = {
             if (-not (Test-JuicerLaptop)) { return 'Sólo para portátiles: un equipo de sobremesa no tiene batería que se vacíe en la mochila.' }
             if (-not (Test-JuicerHibernateAvailable)) { return 'La hibernación no está disponible o está desactivada en este equipo (el ajuste «Inicio rápido» la activa), así que no hay a qué pasar tras unas horas.' }
             if ($null -eq (Get-JuicerHibernateIdle)) { return 'No se pudo leer el tiempo de hibernación del plan de energía activo.' }
         }
         Actions = @(
+            @{
+                # HibernateEnabled is 1 with either file, but with the reduced one Windows cannot hibernate.
+                Type = 'Custom'; Key = 'tipo'; Label = 'Archivo de hibernación completo (el reducido sólo sirve para el inicio rápido)'
+                Test = { (Test-JuicerHiberfileFull) -eq $true }
+                Capture = { @{ Full = (Test-JuicerHiberfileFull) } }
+                Apply = {
+                    Assert-JuicerHiberfileSpace
+                    $r = Invoke-JuicerNative 'powercfg.exe' @('/hibernate', '/type', 'full')
+                    if ($r.Code -ne 0) { throw "powercfg no pudo ampliar el archivo de hibernación: $($r.Output)" }
+                }
+                Restore = {
+                    param($s)
+                    # Only what was surely reduced goes back to it: a size that could not be read is not one.
+                    if ($null -eq $s.Full -or $s.Full) { return }
+                    $r = Invoke-JuicerNative 'powercfg.exe' @('/hibernate', '/type', 'reduced')
+                    if ($r.Code -ne 0) { throw "powercfg no pudo devolver el archivo de hibernación reducido: $($r.Output)" }
+                }
+            }
             @{
                 Type = 'Custom'; Key = 'idle'; Label = 'Hibernar tras 3 horas de suspensión con batería'
                 Test = { $v = Get-JuicerHibernateIdle; $null -ne $v -and $v -gt 0 -and $v -le $script:HibernateIdleSeconds }
@@ -609,7 +752,7 @@ function New-JuicerCatalog {
         Id = 'juegos.vrr'; Category = 'Juegos'; Level = 2; Impact = 'Medio'; Reboot = 'No'
         Title = 'Frecuencia variable (VRR) también en juegos que no la piden'
         What = 'El ajuste «Frecuencia de actualización variable» de Configuración > Pantalla > Gráficos: G-Sync o FreeSync también en juegos DirectX 11 que no la activan por sí mismos.'
-        Gain = 'Sin cortes en la imagen y sin el tartamudeo de VSync cuando los FPS no llegan a los Hz de la pantalla: los frametimes se ven más uniformes.'
+        Gain = 'Sin cortes en la imagen y sin el tartamudeo de la V-Sync cuando los FPS no llegan a los Hz de la pantalla: los frametimes se ven más uniformes.'
         Cost = 'Sólo hace algo con una pantalla G-Sync/FreeSync. En algunos paneles VA, la VRR a pocos FPS hace parpadear el brillo en menús y pantallas de carga.'
         Skip = { if ((Get-JuicerWindowsBuild) -lt 18362) { 'Necesita Windows 10 1903 o posterior.' } }
         Actions = @(
@@ -653,11 +796,16 @@ function New-JuicerCatalog {
         )
     }
     @{
-        Id = 'juegos.mmcss'; Category = 'Juegos'; Level = 1; Impact = 'Bajo'; Reboot = 'Reinicio'
+        # A la carta: the gain is next to nothing and it can make the audio crackle.
+        # SystemResponsiveness is what is kept for low priority tasks, 20 % by default, and only while a program is
+        # registered with the scheduler: https://learn.microsoft.com/en-us/windows/win32/procthread/multimedia-class-scheduler-service
+        # The network limit is there so that audio and video do not skip while the network is busy:
+        # https://learn.microsoft.com/en-us/archive/blogs/markrussinovich/vista-multimedia-playback-and-network-throughput
+        Id = 'juegos.mmcss'; Category = 'Juegos'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'
         Title = 'Reserva multimedia para segundo plano'
         What = 'Baja del 20 % al 10 % la CPU que el planificador multimedia reserva a tareas de fondo, y quita su límite de red mientras suena audio.'
-        Gain = 'Pequeña. Está aquí porque no cuesta nada, no porque haga milagros.'
-        Cost = 'Ninguno.'
+        Gain = 'Casi nunca se nota: Windows reserva el 20 % del procesador para tareas de fondo sólo cuando un programa usa su planificador multimedia.'
+        Cost = 'Con descargas rápidas mientras suena audio puede haber chasquidos: ese límite de red existe para evitarlos.'
         Actions = @(
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'; Name = 'SystemResponsiveness'; Value = 10 }
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'; Name = 'NetworkThrottlingIndex'; Value = 0xFFFFFFFFL }
@@ -696,7 +844,7 @@ function New-JuicerCatalog {
         Gain = 'El menú nuevo de Windows 11 tarda en aparecer cuando hay extensiones instaladas; el clásico es instantáneo y lo tiene todo a la vista.'
         Cost = 'Estética: vuelve el menú de Windows 10.'
         # The CLSID only exists in Windows 11: on Windows 10 the key would be written and do nothing.
-        Skip = { if ((Get-JuicerWindowsBuild) -lt 22000) { 'Solo en Windows 11: Windows 10 ya tiene el menú clásico.' } }
+        Skip = { if ((Get-JuicerWindowsBuild) -lt 22000) { 'Sólo en Windows 11: Windows 10 ya tiene el menú clásico.' } }
         Actions = @(
             @{ Type = 'Registry'; Path = 'HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'; Name = ''; Kind = 'String'; Value = '' }
         )
@@ -810,10 +958,10 @@ function New-JuicerCatalog {
     }
     @{
         Id = 'privacidad.consumidor'; Category = 'Privacidad'; Level = 2; Impact = 'Bajo'; Reboot = 'Reinicio'
-        Title = 'Sin apps de fabricantes al conectar dispositivos'
-        What = 'Impide que Windows descargue por su cuenta las apps «de acompañamiento» de lo que conectas (monitores, ratones, auriculares) y desactiva las «experiencias del consumidor».'
-        Gain = 'Se acabó que enchufar un ratón instale un programa del fabricante que luego arranca con Windows.'
-        Cost = 'Si quieres la app del fabricante, la instalas tú desde su web. «Experiencias del consumidor» sólo se respeta del todo en Enterprise y Education; en Home y Pro lo cubre «Sin apps promocionadas».'
+        Title = 'Sin apps sugeridas ni fichas de dispositivos'
+        What = 'Desactiva las «experiencias del consumidor», con las que Windows instala apps promocionales, e impide que descargue de internet la ficha (nombre, foto y app recomendada) de lo que conectas: monitores, ratones, auriculares.'
+        Gain = 'Windows no instala apps promocionales ni descarga fichas de los dispositivos que conectas. No evita los instaladores que trae el propio driver (Razer, Logitech…).'
+        Cost = 'Algún dispositivo puede salir con un nombre o un icono genérico. «Experiencias del consumidor» sólo se respeta del todo en Enterprise y Education; en Home y Pro lo cubre «Sin apps promocionadas».'
         Actions = @(
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Device Metadata'; Name = 'PreventDeviceMetadataFromNetwork'; Value = 1 }
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Name = 'DisableWindowsConsumerFeatures'; Value = 1 }
@@ -852,11 +1000,15 @@ function New-JuicerCatalog {
     # --- Segundo plano ---------------------------------------------------
 
     @{
-        Id = 'fondo.telemetria'; Category = 'Segundo plano'; Level = 1; Impact = 'Bajo'; Reboot = 'No'
+        # Windows 10 out of support gets its patches through ESU, and people report that enrolling fails without this
+        # service (answers on Microsoft's forum, not documentation, hence «puede»):
+        # https://learn.microsoft.com/en-us/answers/questions/5766974/i-cannot-enroll-w10-esu-message-something-went-wro
+        # So there it is in no profile; not a Skip, or one already applied could not be seen.
+        Id = 'fondo.telemetria'; Category = 'Segundo plano'; Level = $(if ($win10) { 0 } else { 1 }); Impact = 'Bajo'; Reboot = 'No'
         Title = 'Desactivar el servicio de telemetría'
         What = 'Deshabilita «Experiencias del usuario y telemetría asociadas» (DiagTrack).'
-        Gain = 'Evita la recogida y el envío periódico de datos de diagnóstico. Poca ganancia, pero sin efectos secundarios en un equipo doméstico.'
-        Cost = 'El programa Windows Insider lo necesita.'
+        Gain = 'Evita la recogida y el envío periódico de datos de diagnóstico. Poca ganancia: un proceso menos.'
+        Cost = $(if ($win10) { 'El programa Windows Insider lo necesita. En Windows 10, sin este servicio puede que no puedas inscribirte en las actualizaciones de seguridad extendidas (ESU).' } else { 'El programa Windows Insider lo necesita.' })
         Skip = { if (Test-JuicerInsider) { 'Estás en Windows Insider, que necesita los datos de diagnóstico.' } }
         Actions = @(
             @{ Type = 'Service'; Name = 'DiagTrack'; Start = 'Disabled' }
@@ -928,11 +1080,46 @@ function New-JuicerCatalog {
         Skip = { if (-not (Test-JuicerEdgeInstalled)) { 'Microsoft Edge no está instalado.' } }
         Actions = @(
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Edge'; Name = 'StartupBoostEnabled'; Value = 0 }
-            @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Edge'; Name = 'BackgroundModeEnabled'; Value = 0 }
+            @{
+                Type = 'Custom'; Key = 'segundoplano'; Label = 'Edge: se cierra del todo al cerrarlo (directiva BackgroundModeEnabled = 0)'
+                Test = { Test-JuicerBackgroundOff 'HKLM\SOFTWARE\Policies\Microsoft\Edge' }
+                Capture = { Save-JuicerBackgroundMode 'HKLM\SOFTWARE\Policies\Microsoft\Edge' }
+                Apply = { param($s) Write-JuicerReg $s.Path 'BackgroundModeEnabled' 'DWord' 0 }
+                Restore = { param($s) Restore-JuicerBackgroundMode $s }
+            }
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Edge'; Name = 'HideFirstRunExperience'; Value = 1 }
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ShowRecommendationsEnabled'; Value = 0 }
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Edge'; Name = 'EdgeShoppingAssistantEnabled'; Value = 0 }
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ShowMicrosoftRewards'; Value = 0 }
+        )
+    }
+    @{
+        Id = 'fondo.chrome'; Category = 'Segundo plano'; Level = 0; Impact = 'Bajo'; Reboot = 'No'
+        Title = 'Chrome y Brave: cerrarlos del todo al cerrar la ventana'
+        What = 'Impide que Google Chrome y Brave sigan abiertos en segundo plano después de cerrar la ventana.'
+        Gain = 'Con algunas extensiones y apps web, el navegador puede seguir en memoria aunque hayas cerrado la ventana. Así deja de ocupar RAM y procesador cuando no lo usas.'
+        Cost = 'Las notificaciones y las extensiones de esos navegadores no funcionan con la ventana cerrada, y el navegador dirá que lo administra tu organización: es esta directiva.'
+        # Both, whichever is installed: a policy for a browser that is not there does nothing, and
+        # one installed later does not make this look undone.
+        Skip = {
+            if (Test-JuicerShield) { return 'La protección contra contenido adulto ya cierra del todo los navegadores.' }
+            if (-not (Test-JuicerBrowserInstalled 'chrome.exe') -and -not (Test-JuicerBrowserInstalled 'brave.exe')) { return 'Ni Google Chrome ni Brave están instalados.' }
+        }
+        Actions = @(
+            @{
+                Type = 'Custom'; Key = 'chrome'; Label = 'Chrome: se cierra del todo al cerrarlo (directiva BackgroundModeEnabled = 0)'
+                Test = { Test-JuicerBackgroundOff 'HKLM\SOFTWARE\Policies\Google\Chrome' }
+                Capture = { Save-JuicerBackgroundMode 'HKLM\SOFTWARE\Policies\Google\Chrome' }
+                Apply = { param($s) Write-JuicerReg $s.Path 'BackgroundModeEnabled' 'DWord' 0 }
+                Restore = { param($s) Restore-JuicerBackgroundMode $s }
+            }
+            @{
+                Type = 'Custom'; Key = 'brave'; Label = 'Brave: se cierra del todo al cerrarlo (directiva BackgroundModeEnabled = 0)'
+                Test = { Test-JuicerBackgroundOff 'HKLM\SOFTWARE\Policies\BraveSoftware\Brave' }
+                Capture = { Save-JuicerBackgroundMode 'HKLM\SOFTWARE\Policies\BraveSoftware\Brave' }
+                Apply = { param($s) Write-JuicerReg $s.Path 'BackgroundModeEnabled' 'DWord' 0 }
+                Restore = { param($s) Restore-JuicerBackgroundMode $s }
+            }
         )
     }
 
@@ -951,11 +1138,14 @@ function New-JuicerCatalog {
     @{
         Id = 'disco.ultimoacceso'; Category = 'Disco'; Level = 2; Impact = 'Bajo'; Reboot = 'Reinicio'
         Title = 'No registrar la fecha de último acceso'
-        What = 'NTFS deja de escribir en disco cada vez que se lee un archivo.'
+        What = 'NTFS deja de escribir en disco cada vez que se lee un archivo. En muchos equipos Windows ya lo decide así por su cuenta: entonces sale como aplicado y no se cambia nada.'
         Gain = 'Menos escrituras al cargar juegos con muchos archivos.'
         Cost = 'El Sensor de almacenamiento usa esa fecha para borrar descargas que no abres desde hace tiempo y dejará de acertar.'
         Actions = @(
-            @{ Type = 'Registry'; Path = $fs; Name = 'NtfsDisableLastAccessUpdate'; Value = 0x80000001L }
+            # A field of bits since Windows 10 1803: 1 is «off», 2 «Windows decides» (it sets or clears the 1 at each
+            # start) and 0x80000000 «initialized». So any odd value is already off, 0x80000003 being the usual one:
+            # https://learn.microsoft.com/en-us/openspecs/windows_protocols/MS-FSA/4e3695bd-7574-4f24-a223-b4679c065b63
+            @{ Type = 'Registry'; Path = $fs; Name = 'NtfsDisableLastAccessUpdate'; Value = 0x80000001L; Ok = { param($c) $null -ne $c -and $c.Kind -eq 'DWord' -and ([int64]$c.Value -band 1) -eq 1 } }
         )
     }
 
@@ -994,7 +1184,7 @@ function New-JuicerCatalog {
     #
     # Updates stay on: what changes is what comes through them and when.
 
-    $wu = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    $wu = $script:UpdatePolicyKey
     @{
         Id = 'update.drivers'; Category = 'Actualizaciones'; Level = 2; Impact = 'Bajo'; Reboot = 'No'
         Title = 'Windows Update no instala drivers'
@@ -1007,9 +1197,13 @@ function New-JuicerCatalog {
     }
     @{
         Id = 'update.reinicio'; Category = 'Actualizaciones'; Level = 2; Impact = 'Bajo'; Reboot = 'No'
-        Title = 'Sin reinicios automáticos con la sesión abierta'
-        What = 'Windows Update no reinicia el equipo por su cuenta mientras haya alguien con la sesión iniciada.'
-        Gain = 'Ninguna partida, descarga o render a medias perdido por un reinicio de madrugada.'
+        # Not a promise: Microsoft documents it for scheduled installs, and past a deadline Windows restarts anyway.
+        # The active hours policy is not added to it: with this one on, it has no effect.
+        # https://learn.microsoft.com/en-us/windows/deployment/update/waas-restart
+        # https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-update#activehoursend
+        Title = 'Menos reinicios automáticos con la sesión abierta'
+        What = 'Activa la directiva que pide a Windows Update no reiniciar por su cuenta mientras haya alguien con la sesión iniciada.'
+        Gain = 'Reduce los reinicios por sorpresa con la sesión abierta. No los impide del todo: si una actualización lleva días esperando, Windows puede reiniciar igualmente.'
         Cost = 'Las actualizaciones que necesitan reinicio esperan a que reinicies tú: no lo dejes semanas.'
         Actions = @(
             @{ Type = 'Registry'; Path = "$wu\AU"; Name = 'NoAutoRebootWithLoggedOnUsers'; Value = 1 }
@@ -1238,7 +1432,7 @@ function New-JuicerCatalog {
         Off = @(@{ Type = 'Feature'; Name = 'DirectPlay'; Enabled = $false })
     }
     @{
-        Id = 'comp.wsl'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'
+        Id = 'comp.wsl'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'; Ask = $true
         Title = 'Subsistema de Windows para Linux (WSL)'
         What = 'Activa WSL y la plataforma de máquina virtual que necesita WSL 2.'
         Gain = 'Linux dentro de Windows, para programar o usar herramientas de Linux.'
@@ -1254,7 +1448,7 @@ function New-JuicerCatalog {
         )
     }
     @{
-        Id = 'comp.sandbox'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'
+        Id = 'comp.sandbox'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'; Ask = $true
         Title = 'Espacio aislado de Windows (Sandbox)'
         What = 'Un Windows desechable en una ventana, para probar programas sospechosos sin riesgo.'
         Gain = 'Abres ese instalador dudoso sin que toque tu sistema.'
@@ -1264,7 +1458,7 @@ function New-JuicerCatalog {
         Off = @(@{ Type = 'Feature'; Name = 'Containers-DisposableClientVM'; Enabled = $false })
     }
     @{
-        Id = 'comp.hyperv'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'
+        Id = 'comp.hyperv'; Category = 'Componentes'; Level = 0; Impact = 'Bajo'; Reboot = 'Reinicio'; Ask = $true
         Title = 'Hyper-V'
         What = 'Las máquinas virtuales de Microsoft.'
         Gain = 'Máquinas virtuales completas sin programas de terceros.'
@@ -1277,6 +1471,7 @@ function New-JuicerCatalog {
     # --- Apps: the Store apps are in Debloat.ps1, built per machine ----------
 
     New-JuicerAudioTweak
+    New-JuicerTurboTweak
     New-JuicerOneDriveTweak
 }
 
@@ -1295,20 +1490,21 @@ function Get-JuicerMyths {
         @{ Title = 'Desactivar las mitigaciones de Spectre y Meltdown'; Why = 'En procesadores de 2019 en adelante la protección es por hardware y casi no cuesta nada; quitarla abre una vulnerabilidad real a cambio de nada medible.' }
         @{ Title = 'Desactivar Windows Update'; Why = 'No da rendimiento. Deja el equipo sin parches de seguridad ni drivers. El modo juego ya evita instalaciones y reinicios mientras juegas.' }
         @{ Title = 'Borrar la caché de shaders'; Why = 'La siguiente partida tendrá tirones mientras cada shader se vuelve a compilar. Sólo tiene sentido si un juego concreto falla y su soporte lo pide.' }
-        @{ Title = 'Forzar el HPET con bcdedit'; Why = '«useplatformclock» hace más lento cada acceso al reloj, y los juegos lo leen miles de veces por segundo. Si otro programa lo dejó puesto, Reparación lo quita.' }
+        @{ Title = 'Forzar el HPET con bcdedit'; Why = '«useplatformclock» hace más lento cada acceso al reloj, y los juegos lo leen miles de veces por segundo. «useplatformtick», «disabledynamictick» y «tscsyncpolicy» circulan en las mismas guías, y Microsoft los documenta sólo para buscar fallos. Si otro programa los dejó puestos, Reparación los quita.' }
         @{ Title = 'Desactivar las optimizaciones de pantalla completa'; Why = 'En Windows 11, el modelo flip da la misma latencia que la pantalla completa exclusiva, con alt-tab instantáneo. Lo que sí activamos son las optimizaciones para juegos en ventana.' }
         @{ Title = 'Las claves «Games» de MMCSS (GPU Priority, Scheduling Category)'; Why = 'Sólo afectan a procesos que se registran en esa tarea del planificador multimedia, y casi ningún juego lo hace. Circulan en todas las guías sin una sola medición detrás.' }
+        @{ Title = 'SystemResponsiveness y NetworkThrottlingIndex'; Why = 'Casi nunca se nota: Windows reserva el 20 % del procesador para tareas de fondo sólo cuando un programa usa su planificador multimedia. Y con descargas rápidas mientras suena audio puede haber chasquidos: ese límite de red existe para evitarlos. Está a la carta en Juegos («Reserva multimedia para segundo plano»), y no en ningún perfil.' }
         @{ Title = 'Win32PrioritySeparation y valores «mágicos» del planificador'; Why = 'Las cifras que circulan no vienen con mediciones. El planificador de Windows 11, con los procesadores híbridos, ya hace lo que esos valores pretenden.' }
         @{ Title = 'Limpiadores de registro'; Why = 'Un registro con claves de más no es más lento: Windows no lo lee entero. Borrar claves «sobrantes» sí puede romper programas.' }
         @{ Title = 'Quitar todas las apps de la Tienda de golpe'; Why = 'Se lleva la Calculadora, Fotos, la propia Tienda y la pila de Xbox que usan Game Pass y Game Bar; algunas no se pueden reinstalar sin la Tienda. Debloat quita app por app, dice qué es cada una, marca las que tu equipo necesita y las reinstala al deshacer.' }
         @{ Title = 'Desactivar servicios en masa'; Why = 'Los servicios en manual no consumen nada hasta que algo los necesita. Desactivarlos en bloque rompe la impresora, el Bluetooth, el punto de acceso móvil o la Tienda sin ganar nada medible. Win Juicer sólo toca unos pocos, cada uno con su porqué, y la cola de impresión sólo si no tienes impresora.' }
-        @{ Title = 'Apagar la hibernación «para ganar espacio»'; Why = 'Se lleva por delante el inicio rápido. Si la hibernación no se usa, Win Juicer la deja en el modo reducido, que ocupa la mitad.' }
-        @{ Title = 'Cambiar de DNS «para bajar el ping»'; Why = 'El DNS sólo interviene al buscar la dirección del servidor, una vez al conectar. No toca ni un paquete de la partida. Win Juicer permite elegir DNS, pero por privacidad, filtrado de malware o anuncios, o porque el de tu operador falle; no por el ping.' }
+        @{ Title = 'Apagar la hibernación «para ganar espacio»'; Why = 'Se lleva por delante el inicio rápido, y en un portátil, volver a donde estabas sin gastar batería. Si en un sobremesa estaba apagada, «Inicio rápido» la enciende con el archivo reducido, que ocupa la mitad.' }
+        @{ Title = 'Cambiar de DNS «para bajar el ping»'; Why = 'El DNS sólo interviene al buscar la dirección del servidor, una vez al conectar. No toca ni un paquete de la partida. Win Juicer permite elegir DNS, pero para filtrar malware, anuncios o webs para adultos, o porque el de tu operador falle; no por el ping, ni por privacidad: las consultas viajan sin cifrar y tu operador puede seguir viéndolas.' }
         @{ Title = 'Desactivar el ahorro de energía de la tarjeta de red o la moderación de interrupciones'; Why = 'Gana microsegundos que no ve nadie y sube el uso de CPU. La latencia que notas está en internet, no en tu adaptador.' }
         @{ Title = 'Desinstalar Microsoft Edge a la fuerza'; Why = 'Windows Update lo vuelve a instalar, y hay partes de Windows y programas que lo abren igualmente. Lo que cuesta de Edge son sus procesos de fondo, y eso se apaga en Segundo plano. En el Espacio Económico Europeo se puede desinstalar desde Configuración.' }
         @{ Title = 'Prioridad o afinidad de audiodg.exe («para bajar la latencia del audio»)'; Why = 'audiodg.exe es el motor de audio de Windows y ya corre con prioridad alta y sus hilos de mezcla se registran en el planificador multimedia. Subirla más, o fijarlo a un núcleo, no acorta el período de mezcla, que es lo que fija la latencia; fijar la afinidad sólo lo hace competir con el juego por ese núcleo. Lo que sí acorta el período es el ajuste «Audio de baja latencia», sólo si el driver lo admite.' }
         @{ Title = 'Desactivar el HPET (BIOS o Administrador de dispositivos) «para bajar la latencia»'; Why = 'Windows 11 elige solo el mejor reloj, y lo que cuesta es forzar el HPET (que Reparación quita), no tenerlo disponible. Desactivarlo no cambia ni el audio ni la latencia de forma medible: es otro valor mágico de foro.' }
-        @{ Title = 'Desactivar IPv6 o Teredo'; Why = 'No da rendimiento, y Teredo es lo que usan el chat de grupo y el multijugador de Xbox para atravesar el router: sin él, «NAT estricta».' }
+        @{ Title = 'Desactivar IPv6 o Teredo'; Why = 'No da rendimiento, y Teredo es lo que usan el chat de grupo y el multijugador de Xbox para atravesar el router: sin él, «NAT estricta». Si otro optimizador apagó IPv6, Reparación lo devuelve.' }
         @{ Title = 'Desactivar Cortana por directiva en Windows 10 22H2'; Why = 'Cortana ya no está en la búsqueda de esa versión: no hay nada que apagar y no ahorra nada. Lo que sí quita lo de Bing en Inicio es el ajuste «Búsqueda de Inicio sin resultados web».' }
         @{ Title = 'Poner el procesador al 100 % mínimo con batería, o forzar el máximo rendimiento permanente en un portátil'; Why = 'Con batería, un procesador que nunca baja de frecuencia gasta la carga en horas y se calienta sin que el juego lo pida: tirones por temperatura y menos autonomía. Lo que sirve es rendir al máximo enchufado: el plan de Win Juicer lo hace y deja valores de ahorro moderados con batería, y el «Modo de energía» se aplica con el cargador puesto.' }
         @{ Title = 'Desactivar los servicios de Xbox, BITS u Optimización de distribución'; Why = 'Están en manual: no arrancan ni gastan nada hasta que algo los pide. Desactivados, Game Pass no inicia sesión, las partidas no se guardan en la nube y las descargas de la Tienda y de Windows Update se atascan. Si otro optimizador los desactivó, Reparación los devuelve.' }

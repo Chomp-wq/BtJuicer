@@ -1,0 +1,24 @@
+# Novedades de Win Juicer
+
+Qué ha cambiado en cada versión, la más nueva primero.
+
+## 28 de diciembre de 2026
+
+- Al optimizar Windows ves cuánto falta y, al acabar, una tarjeta en «Empezar» dice qué se ha hecho, qué ha fallado y si hace falta reiniciar.
+- En «Listo para jugar», lo que Win Juicer puede arreglar lleva su botón al lado.
+- Nueva prueba de conexión, en «Equipo»: te dice si el retraso o los cortes empiezan dentro de casa o de tu router hacia fuera. Y el informe para pedir ayuda en un foro sale sin tu nombre de usuario ni el de tu PC.
+- Ya puedes quitar Win Juicer de tu PC, en «Deshacer»: primero devuelve todos tus cambios y, sólo si todo ha vuelto a su sitio, borra lo suyo. La protección contra contenido adulto se queda, porque es para siempre.
+- Win Juicer dice de qué día es tu versión y qué trae de nuevo, y desde ésta se guardan las 10 últimas, por si quieres volver a una anterior.
+- Ya no se queda una ventana negra detrás de Win Juicer, que al cerrarla lo apagaba en mitad de un cambio.
+- Empezar, Equipo, Juegos y Deshacer son siempre las cuatro primeras pestañas, también en el modo avanzado. «Ajustes» se abre por lo que queda sin aplicar, y «Deshacer» agrupa los cambios por cuándo los hiciste.
+- «Deshacer todo» con un juego abierto ya no da error: el ritmo de ese juego se quita en cuanto lo cierras. Y tener Win Juicer abierto dos veces ya no borra lo que hace falta para deshacer.
+- Al medir los FPS se mide el juego que tienes delante, aunque haya un vídeo en la otra pantalla, y puedes cancelar la medida.
+- Sólo se dice que un juego va mejor o peor cuando las dos medidas se hicieron en las mismas condiciones, y su página enseña cómo ha ido con el tiempo.
+- Se encuentran más juegos: Roblox, Minecraft (Java) y los de Xbox instalados en otra carpeta. En World of Warcraft y Call of Duty se optimiza el juego, no su lanzador.
+- Si un juego ya se cerraba con errores antes de optimizarlo, Win Juicer te avisa en vez de quitarle los cambios.
+- En Windows 10, el diagnóstico explica que los parches de seguridad siguen hasta el 12 de octubre de 2027 para los equipos inscritos en ESU, y ya no se recomienda apagar un servicio que puede impedir inscribirse.
+- Se arreglan más cosas que dejan otros optimizadores: el procesador limitado, IPv6 apagado o Windows Update bloqueado.
+- Antes de restablecer la red se guarda una copia de cómo estaba, con la orden para recuperarla. Y la limpieza ya no toca los archivos temporales que acaban de llegar.
+- En «Debloat», «Seleccionar las seguras» ya no marca las apps que quizá no se puedan volver a instalar.
+- El menú de texto hace casi todo lo que la ventana: guardar el informe, exportar e importar tu configuración, crear un punto de restauración y optimizar solos los juegos nuevos.
+- Si usas órdenes en un script: `-DeshacerTodo`, o `-Deshacer` con varios ajustes, ahora enseña la lista y pregunta, así que añade `-Si`; sin él se para con el código 2. Dos órdenes que no pueden ir juntas también se rechazan con el 2, antes de tocar nada.

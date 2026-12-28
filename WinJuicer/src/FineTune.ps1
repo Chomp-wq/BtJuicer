@@ -103,7 +103,8 @@ function Get-JuicerGpuArch {
     if ($Name -match '\bRX\s*7\d{3}') { return 'rdna3' }
     if ($Name -match '\bRX\s*6\d{3}') { return 'rdna2' }
     if ($Name -match '\bRX\s*5\d{3}\b') { return 'rdna1' }
-    if ($Name -match 'Arc(?:\(TM\))?\s*[AB]\d{3}') { return 'arc' }
+    # Only the cards: a B390 is the graphics inside a laptop's processor, with nothing to tune here.
+    if ($Name -match 'Arc(?:\(TM\))?\s*(?:A[3-7]|B[5-7])\d{2}') { return 'arc' }
     $null
 }
 
@@ -223,7 +224,7 @@ function Read-JuicerTuneRecord {
 function Get-JuicerBiosVersion {
     if (-not (Test-JuicerWindows)) { return '' }
     try {
-        $b = Get-CimInstance Win32_BIOS -ErrorAction Stop
+        $b = Get-JuicerCimOnce 'Win32_BIOS'
         return ('{0} {1}' -f $b.SMBIOSBIOSVersion, $(if ($b.ReleaseDate) { ([datetime]$b.ReleaseDate).ToString('yyyy-MM-dd') })).Trim()
     } catch {
         return ''
@@ -232,7 +233,7 @@ function Get-JuicerBiosVersion {
 
 function Get-JuicerRamSpeed {
     if (-not (Test-JuicerWindows)) { return 0 }
-    try { [int](@(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop | ForEach-Object { $_.ConfiguredClockSpeed }) | Measure-Object -Minimum).Minimum } catch { 0 }
+    try { [int](@(Get-JuicerCimOnce 'Win32_PhysicalMemory' | ForEach-Object { $_.ConfiguredClockSpeed }) | Measure-Object -Minimum).Minimum } catch { 0 }
 }
 
 # Cpu and Gpu are free text («Curve Optimizer -30», «curva 900 mV a 1900 MHz,
@@ -250,8 +251,8 @@ function Save-JuicerTuneRecord {
 
 function Remove-JuicerTuneRecord { Remove-Item -LiteralPath (Get-JuicerTunePath) -Force -ErrorAction SilentlyContinue }
 
-# Whea and Tdr count since the record's date; ToolStarts is null when there
-# is no GPU tool to check.
+# Whea and Tdr count since the record's date (Tdr -1: it could not be read, and nothing is said);
+# ToolStarts is null when there is no GPU tool to check.
 function Get-JuicerTuneCheckFindings {
     param([hashtable]$Record, [string]$Bios, [int]$RamSpeed, [int]$Whea, [int]$Tdr, $ToolStarts)
     $area = 'Ajuste fino'
@@ -275,8 +276,8 @@ function Get-JuicerTuneCheckFindings {
     }
     if ($Record.Gpu) {
         if ($Tdr -gt 0) {
-            $out += New-JuicerFinding $area 'Alto' "El driver de la gráfica se ha reiniciado $Tdr veces desde que apuntaste tu ajuste" 'Es lo que pasa cuando el overclock o el undervolt de la gráfica es demasiado: vuelve un paso atrás (menos frecuencia o más voltaje en ese punto de la curva).'
-        } else {
+            $out += New-JuicerFinding $area 'Alto' "El driver de la gráfica se ha reiniciado $(if ($Tdr -eq 1) { 'una vez' } else { "$Tdr veces" }) desde que apuntaste tu ajuste" 'Es lo que pasa cuando el overclock o el undervolt de la gráfica es demasiado: vuelve un paso atrás (menos frecuencia o más voltaje en ese punto de la curva).'
+        } elseif ($Tdr -eq 0) {
             $out += New-JuicerFinding $area 'Ok' 'Sin cuelgues del driver de la gráfica desde que apuntaste tu ajuste'
         }
         if ($Record.GpuTool -eq 'Afterburner' -and $ToolStarts -eq $false) {
@@ -295,7 +296,9 @@ function Get-JuicerTuneCheck {
         # Only the ones that point at an unstable undervolt or memory (18 fatal, 19 CPU corrected,
         # 47 memory corrected), as the stability audit does: WHEA also logs harmless informational events.
         $whea = Get-JuicerEventCount @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = 18, 19, 47; StartTime = $since }
-        $tdr = Get-JuicerEventCount @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $since }
+        $gpu = Get-JuicerGpuIncidents $since
+        $tdr = @($gpu.Times).Count
+        if ($tdr -eq 0 -and -not $gpu.Complete) { $tdr = -1 }
         if ($r.GpuTool -eq 'Afterburner') {
             $tool = @(Get-JuicerStartupItems | Where-Object { $_.Enabled -and "$($_.Name) $($_.Command)" -match 'Afterburner' }).Count -gt 0
         }

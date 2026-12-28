@@ -35,7 +35,7 @@ Describe 'Windows 10: ajustes que sólo existen en Windows 11' {
     It 'el menú contextual clásico no aplica: Windows 10 ya lo tiene' {
         $s = Get-JuicerTweakState (Find-JuicerTweak 'ui.menu')
         $s.State | Should -Be 'NoAplica'
-        $s.Reason | Should -Be 'Solo en Windows 11: Windows 10 ya tiene el menú clásico.'
+        $s.Reason | Should -Be 'Sólo en Windows 11: Windows 10 ya tiene el menú clásico.'
         (Invoke-JuicerTweak (Find-JuicerTweak 'ui.menu')).Outcome | Should -Be 'NoAplica'
         Read-JuicerReg 'HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32' '' | Should -BeNullOrEmpty
         Set-FakeBuild 22631
@@ -385,24 +385,25 @@ Describe 'Debloat: apps de Windows 10' {
         (New-JuicerAppxTweak (Find-JuicerDebloatApp 'microsoft.windowscommunicationsapps')).Level | Should -Be 3
         (New-JuicerAppxTweak (Find-JuicerDebloatApp 'Microsoft.People')).Level | Should -Be 1
         $m = New-FakeMachine
-        $m.Backend.State.Appx['Microsoft.Getstarted'] = @{ Installed = $true; Provisioned = $false }
+        $m.Backend.State.Appx['Microsoft.MixedReality.Portal'] = @{ Installed = $true; Provisioned = $false }
         $m.Backend.State.Appx['Microsoft.People'] = @{ Installed = $true; Provisioned = $false }
         $m.Backend.State.Appx['microsoft.windowscommunicationsapps'] = @{ Installed = $true; Provisioned = $false }
         $state = @(Get-JuicerDebloatState @{ Cpu = @{}; GamePass = $false })
-        ($state | Where-Object { $_.Name -eq 'Microsoft.Getstarted' }).Recommended | Should -BeTrue
+        ($state | Where-Object { $_.Name -eq 'Microsoft.MixedReality.Portal' }).Recommended | Should -BeTrue
         # Retired by Microsoft: it may not come back, so never in the batch.
         ($state | Where-Object { $_.Name -eq 'Microsoft.People' }).Recommended | Should -BeFalse
         ($state | Where-Object { $_.Name -eq 'microsoft.windowscommunicationsapps' }).Recommended | Should -BeFalse
     }
 
     It 'las que Microsoft retiró de la Tienda avisan de que quitarlas puede ser para siempre' {
-        foreach ($n in 'Microsoft.MSPaint', 'microsoft.windowscommunicationsapps', 'Microsoft.People', 'Microsoft.WindowsMaps', 'Microsoft.SkypeApp', 'Microsoft.3DBuilder') {
+        foreach ($n in 'Microsoft.MSPaint', 'microsoft.windowscommunicationsapps', 'Microsoft.People', 'Microsoft.WindowsMaps', 'Microsoft.SkypeApp', 'Microsoft.3DBuilder',
+            'Microsoft.Microsoft3DViewer', 'Microsoft.Print3D', 'Microsoft.OneConnect', 'Microsoft.549981C3F5F10', 'Microsoft.Getstarted') {
             $a = Find-JuicerDebloatApp $n
             $a.Retired | Should -Not -BeNullOrEmpty -Because $n
             (New-JuicerAppxTweak $a).Cost | Should -BeLike '*para siempre*' -Because $n
             (New-JuicerAppxTweak $a).Cost | Should -Not -BeLike '*Deshacer la reinstala*' -Because $n
         }
-        (New-JuicerAppxTweak (Find-JuicerDebloatApp 'Microsoft.Getstarted')).Cost | Should -BeLike '*Deshacer la reinstala*'
+        (New-JuicerAppxTweak (Find-JuicerDebloatApp 'Microsoft.BingNews')).Cost | Should -BeLike '*Deshacer la reinstala*'
         (Find-JuicerDebloatApp 'Microsoft.3DBuilder').StoreId | Should -Be '9WZDNCRFJ3T6'
         (Find-JuicerDebloatApp 'microsoft.windowscommunicationsapps').What | Should -BeLike '*1 de enero de 2025*'
     }
@@ -414,14 +415,15 @@ Describe 'Windows 10: fin de soporte y nombres' {
         $f.Count | Should -Be 1
         $f[0].Severity | Should -Be 'Medio'
         $f[0].Title | Should -BeLike 'Windows 10*'
-        $f[0].Detail | Should -BeLike 'Terminó el *'
+        $f[0].Detail | Should -BeLike 'Los parches normales terminaron el *'
         $f[0].Detail | Should -BeLike '*navegador*'
         $f[0].Detail | Should -BeLike '*cuenta estándar*'
         $f[0].Detail | Should -BeLike '*copias de seguridad*'
         $f[0].Detail | Should -BeLike '*Comprobación de estado del PC*'
         $f[0].Detail | Should -BeLike '*Get-Tpm*'
         $f[0].Detail | Should -BeLike '*Confirm-SecureBootUEFI*'
-        $f[0].Detail | Should -BeLike '*13 de octubre de 2026*'
+        $f[0].Detail | Should -BeLike '*12 de octubre de 2027*'
+        $f[0].Detail | Should -Not -BeLike '*octubre de 2026*'
         $e = @(Get-JuicerSupportFindings (Get-JuicerWindowsSupport 19045 'Enterprise') -Now ([datetime]'2026-11-26'))
         $e.Count | Should -Be 1
         $e[0].Detail | Should -BeLike '*ESU*'

@@ -24,6 +24,10 @@ BeforeAll {
     # stops trigger-started ones like wuauserv on its own.
     function Get-RealSnapshot {
         $lines = foreach ($t in (Get-JuicerCatalog)) {
+            # Windows turns Storage Sense on by itself at some moment of the run, and no profile touches
+            # it: compared here, it would say that Win Juicer left something behind. Catalog.Tests.ps1
+            # has its own way there and back, on the simulated machine.
+            if ($t.Id -eq 'disco.sensor') { continue }
             if (Get-JuicerSkipReason $t) { continue }
             foreach ($a in (Resolve-JuicerActions $t)) {
                 try {
@@ -361,6 +365,8 @@ Import-Module '$psm' -Force
     # Advanced mode: one tweak's details, searching, a level, a whole category.
     Show-JuicerGuiTweakDetail 'ui.carpetas'
     `$detail = `$script:Gui.C.TweakDetail.Children.Count
+    # All of them, and not only what is left to apply, which depends on the machine.
+    `$script:Gui.C.TweakShow.SelectedIndex = 1
     `$script:Gui.C.TweakSearch.Text = 'carpetas'
     `$searched = @(`$script:Gui.Checks.Values | Where-Object { `$_.Visibility -eq 'Visible' }).Count
     `$script:Gui.C.TweakSearch.Text = ''

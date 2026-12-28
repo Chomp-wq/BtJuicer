@@ -108,12 +108,30 @@ function Get-JuicerConfigTweaks {
     if ($Config.Dns) { New-JuicerDnsTweak $Config.Dns }
 }
 
+# The toggles of an imported configuration that are not already as it asks, always in the same order:
+# @{ Tweak; On; Target; Text }. Target is the tweak that would run (the inverse one for a «no»).
+function Get-JuicerConfigToggles {
+    param([Parameter(Mandatory)][hashtable]$Config)
+    $journal = Read-JuicerJournal
+    foreach ($k in @($Config.Toggles.Keys | Sort-Object)) {
+        $t = Find-JuicerTweak $k
+        if (-not $t) { continue }
+        $on = [bool]$Config.Toggles[$k]
+        $target = if ($on) { $t } else { Get-JuicerInverseTweak $t }
+        if ((Get-JuicerTweakState $target $journal).State -notin 'Pendiente', 'Parcial') { continue }
+        @{ Tweak = $t; On = $on; Target = $target; Text = '{0}: {1}' -f $t.Title, $(if ($on) { 'sí' } else { 'no' }) }
+    }
+}
+
 function Format-JuicerConfigSummary {
     param([Parameter(Mandatory)][hashtable]$Config)
     $l = @()
     foreach ($id in $Config.Tweaks) { $l += '· ' + (Find-JuicerTweak $id).Title }
     foreach ($k in ($Config.Toggles.Keys | Sort-Object)) { $l += '· {0}: {1}' -f (Find-JuicerTweak $k).Title, $(if ($Config.Toggles[$k]) { 'sí' } else { 'no' }) }
-    foreach ($n in $Config.Apps) { $l += '· Quitar ' + (Find-JuicerDebloatApp $n).Title }
+    foreach ($n in $Config.Apps) {
+        $app = Find-JuicerDebloatApp $n
+        $l += '· Quitar ' + $app.Title + $(if ($app.Retired) { ' (puede que no se pueda volver a instalar)' } else { '' })
+    }
     if ($Config.Dns) { $l += '· DNS: ' + (Get-JuicerDnsProviders)[$Config.Dns].Title }
     if ($Config.Unknown.Count -gt 0) { $l += ''; $l += 'Esta versión no conoce, y se ignora: ' + ($Config.Unknown -join ', ') }
     $l -join "`n"

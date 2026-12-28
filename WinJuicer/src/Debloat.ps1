@@ -4,6 +4,10 @@
 # install more of the same. Each removal is a tweak like any other: it goes
 # into the journal, and undoing it reinstalls the app from Microsoft Store.
 #
+# StoreId was checked against the Store's own page of each app (December 2026): it names the
+# package beside it. Retired is what that page no longer lets anyone install: those may be gone
+# for good, so they are never in the one-click batch and the text says it.
+#
 # Class: Seguro      nobody misses it (discontinued, ads, promoted installs).
 #        Opcional    some people use it; read what it is.
 #        Cuidado     something else depends on it; asked one by one.
@@ -15,15 +19,13 @@ $script:DebloatApps = @(
     @{ Name = 'Microsoft.BingSearch'; StoreId = '9NZBF4GT040C'; Title = 'Búsqueda de Bing'; Class = 'Seguro'; What = 'La app de Bing que se integra en la búsqueda. La búsqueda de archivos de Windows sigue funcionando.' }
     @{ Name = 'Microsoft.GetHelp'; StoreId = '9PKDZBMV1H3T'; Title = 'Obtener ayuda'; Class = 'Seguro'; What = 'Chat de soporte de Microsoft. Si algún día lo necesitas, está en la web.' }
     @{ Name = 'Microsoft.WindowsFeedbackHub'; StoreId = '9NBLGGH4R32N'; Title = 'Centro de opiniones'; Class = 'Seguro'; What = 'Para enviar comentarios a Microsoft. Windows Insider lo necesita.' }
-    @{ Name = 'Microsoft.MicrosoftOfficeHub'; StoreId = '9WZDNCRD29V9'; Title = 'Microsoft 365 (Office)'; Class = 'Seguro'; What = 'Un acceso a la web de Office y publicidad de la suscripción. No es Office: si lo tienes instalado, no se toca.' }
+    @{ Name = 'Microsoft.MicrosoftOfficeHub'; StoreId = '9WZDNCRD29V9'; Title = 'Microsoft 365 Copilot (antes Office)'; Class = 'Seguro'; What = 'Acceso a Office en la web y a Copilot, con publicidad de la suscripción. No es Word ni Excel instalados: esos no se tocan.' }
     @{ Name = 'Microsoft.MicrosoftSolitaireCollection'; StoreId = '9WZDNCRFHWD2'; Title = 'Microsoft Solitaire Collection'; Class = 'Seguro'; What = 'Solitarios con anuncios y suscripción.' }
     @{ Name = 'Clipchamp.Clipchamp'; StoreId = '9P1J8S7CCWWT'; Title = 'Clipchamp'; Class = 'Seguro'; What = 'Editor de vídeo en la web de Microsoft. Si editas vídeo con él, déjalo.' }
     @{ Name = 'Microsoft.PowerAutomateDesktop'; StoreId = '9NFTCH6J7FHV'; Title = 'Power Automate'; Class = 'Seguro'; What = 'Automatización de tareas para empresas.' }
-    @{ Name = 'Microsoft.Windows.DevHome'; StoreId = '9N8MHTPHNGVV'; Title = 'Dev Home'; Class = 'Seguro'; What = 'Panel para programadores que Microsoft ya ha abandonado.' }
-    @{ Name = 'Microsoft.StartExperiencesApp'; StoreId = '9PC1H9VN18CM'; Title = 'Experiencias de Inicio'; Class = 'Seguro'; What = 'Recomendaciones y paneles extra del menú Inicio.' }
     @{ Name = 'Microsoft.ZuneVideo'; StoreId = '9WZDNCRFJ3P2'; Title = 'Películas y TV'; Class = 'Seguro'; What = 'La tienda de vídeo de Microsoft, cerrada. Para reproducir vídeos está el Reproductor multimedia.' }
     @{ Name = 'Microsoft.WindowsMaps'; StoreId = '9WZDNCRDTBVB'; Title = 'Mapas'; Class = 'Seguro'; What = 'Mapas de Windows, retirados por Microsoft.'; Retired = 'Microsoft la retiró en 2025 y ya no la ofrece en la Tienda' }
-    @{ Name = 'Microsoft.549981C3F5F10'; StoreId = '9NFFX4SZZ23L'; Title = 'Cortana'; Class = 'Seguro'; What = 'El asistente de Microsoft, retirado.' }
+    @{ Name = 'Microsoft.549981C3F5F10'; StoreId = '9NFFX4SZZ23L'; Title = 'Cortana'; Class = 'Seguro'; What = 'El asistente de Microsoft, retirado.'; Retired = 'Microsoft la retiró y ya no la ofrece en la Tienda' }
     @{ Name = 'SpotifyAB.SpotifyMusic'; StoreId = '9NCBCSZSJRSB'; Title = 'Spotify (preinstalado)'; Class = 'Seguro'; What = 'Promoción preinstalada. Si usas Spotify, déjalo.' }
     @{ Name = '4DF9E0F8.Netflix'; StoreId = '9WZDNCRFJ3TJ'; Title = 'Netflix (preinstalado)'; Class = 'Seguro'; What = 'Promoción preinstalada.' }
     @{ Name = 'Disney.37853FC22B2CE'; StoreId = '9NXQXXLFST89'; Title = 'Disney+ (preinstalado)'; Class = 'Seguro'; What = 'Promoción preinstalada.' }
@@ -31,14 +33,16 @@ $script:DebloatApps = @(
     @{ Name = 'BytedancePte.Ltd.TikTok'; StoreId = '9NH2GPH4JZS4'; Title = 'TikTok (preinstalado)'; Class = 'Seguro'; What = 'Promoción preinstalada.' }
     @{ Name = 'king.com.CandyCrushSaga'; StoreId = '9NBLGGH18846'; Title = 'Candy Crush Saga'; Class = 'Seguro'; What = 'Promoción preinstalada.' }
     # Windows 10 inbox apps (they are not there on a clean Windows 11, and only installed ones are listed).
-    @{ Name = 'Microsoft.Getstarted'; StoreId = '9WZDNCRDTBJJ'; Title = 'Consejos'; Class = 'Seguro'; What = 'Consejos y trucos de Windows 10 que a veces saltan como aviso. Lo mismo está en la web de soporte de Microsoft.' }
+    @{ Name = 'Microsoft.Getstarted'; StoreId = '9WZDNCRDTBJJ'; Title = 'Consejos'; Class = 'Seguro'; What = 'Consejos y trucos de Windows 10 que a veces saltan como aviso. Lo mismo está en la web de soporte de Microsoft.'; Retired = 'Microsoft ya no la ofrece en la Tienda' }
     @{ Name = 'Microsoft.People'; StoreId = '9NBLGGH10PG8'; Title = 'Contactos'; Class = 'Seguro'; What = 'La libreta de contactos de Windows 10, que casi nadie abre. Tus contactos siguen en tu cuenta de correo.'; Retired = 'Microsoft dejó de darle soporte el 31 de diciembre de 2024, junto con Correo y Calendario' }
     @{ Name = 'Microsoft.MixedReality.Portal'; StoreId = '9NG1H8B3ZC7M'; Title = 'Portal de realidad mixta'; Class = 'Seguro'; What = 'Sólo sirve con unas gafas de realidad mixta de Windows. Sin ellas, no hace nada.' }
     @{ Name = 'Microsoft.3DBuilder'; StoreId = '9WZDNCRFJ3T6'; Title = '3D Builder'; Class = 'Seguro'; What = 'Un modelador 3D sencillo para imprimir, que Microsoft dejó de mantener.'; Retired = 'Microsoft la abandonó y puede que la Tienda ya no la ofrezca' }
-    @{ Name = 'Microsoft.Microsoft3DViewer'; StoreId = '9NBLGGH42THS'; Title = 'Visor 3D'; Class = 'Seguro'; What = 'Abre modelos 3D (.glb, .obj, .fbx). Si no trabajas con ellos, sobra.' }
-    @{ Name = 'Microsoft.Print3D'; StoreId = '9NBLGGH5CMV9'; Title = 'Print 3D'; Class = 'Seguro'; What = 'Prepara modelos para una impresora 3D. Sin impresora 3D, no hace nada.' }
-    @{ Name = 'Microsoft.OneConnect'; StoreId = '9NBLGGH5Z7JG'; Title = 'Planes móviles'; Class = 'Seguro'; What = 'Para contratar datos móviles con eSIM. Sin módem móvil en el equipo, no sirve de nada.' }
+    @{ Name = 'Microsoft.Microsoft3DViewer'; StoreId = '9NBLGGH42THS'; Title = 'Visor 3D'; Class = 'Seguro'; What = 'Abre modelos 3D (.glb, .obj, .fbx). Si no trabajas con ellos, sobra.'; Retired = 'Microsoft la quitó de la Tienda el 1 de julio de 2026' }
+    @{ Name = 'Microsoft.Print3D'; StoreId = '9PBPCH085S3S'; Title = 'Print 3D'; Class = 'Seguro'; What = 'Prepara modelos para una impresora 3D. Sin impresora 3D, no hace nada.'; Retired = 'Microsoft ya no la ofrece en la Tienda' }
+    @{ Name = 'Microsoft.OneConnect'; StoreId = '9NBLGGH5PNB1'; Title = 'Planes móviles'; Class = 'Seguro'; What = 'Para contratar datos móviles con eSIM. Sin módem móvil en el equipo, no sirve de nada.'; Retired = 'Microsoft retiró la app en febrero de 2026' }
     # --- Opcional ---
+    @{ Name = 'Microsoft.Windows.DevHome'; StoreId = '9N8MHTPHNGVV'; Title = 'Configuración avanzada de Windows (antes Dev Home)'; Class = 'Opcional'; What = 'Añade opciones a Configuración > Sistema > Avanzado, como ver los cambios de Git en el Explorador. En versiones antiguas es el panel Dev Home, ya abandonado.' }
+    @{ Name = 'Microsoft.StartExperiencesApp'; StoreId = '9PC1H9VN18CM'; Title = 'Experiencias de Inicio'; Class = 'Opcional'; What = 'Según la Tienda, es la que alimenta los Widgets: noticias, tiempo, deportes y finanzas. Si los usas, déjala.' }
     @{ Name = 'Microsoft.Copilot'; StoreId = '9NHT9RB2F4HD'; Title = 'Copilot'; Class = 'Opcional'; What = 'El asistente de IA de Microsoft. Sigue disponible en la web.' }
     @{ Name = 'Microsoft.OutlookForWindows'; StoreId = '9NRX63209R7B'; Title = 'Outlook (nuevo)'; Class = 'Opcional'; What = 'El correo nuevo de Windows. Si lees el correo aquí, déjalo.' }
     @{ Name = 'MSTeams'; StoreId = 'XP8BT8DW290MPQ'; Title = 'Microsoft Teams'; Class = 'Opcional'; What = 'Videollamadas y chat. Si lo usas para el trabajo o los estudios, déjalo.' }
@@ -123,6 +127,29 @@ function Get-JuicerDebloatState {
 function Get-JuicerRemovedApps {
     $journal = Read-JuicerJournal
     @($journal | Where-Object { $_.Id -like 'app:*' })
+}
+
+# Whether a removed app (its journal id) is one Microsoft no longer offers, so that its undo can
+# only fail: the screens offer to take it off the list instead.
+function Test-JuicerAppGone {
+    param([string]$Id)
+    if ($Id -notlike 'app:*') { return $false }
+    $app = Find-JuicerDebloatApp $Id.Substring(4)
+    [bool]($app -and $app.Retired)
+}
+
+# Takes a removed app off the undo list without reinstalling it. Without this, one that is no
+# longer in the Store would fail in «Deshacer todo» for ever. It changes nothing in Windows, and
+# it is only done when the person asks for it: with the entry gone, Win Juicer cannot bring it back.
+function Clear-JuicerRemovedApp {
+    param([Parameter(Mandatory)][string]$Id)
+    if ($Id -notlike 'app:*') { throw "«$Id» no es una app quitada: no se puede sacar de la lista de Deshacer sin deshacerlo." }
+    $entry = Get-JuicerJournalEntry (Read-JuicerJournal) $Id
+    $info = @{ Id = $Id; Title = $(if ($entry) { "Sacar de Deshacer: $($entry.Title)" } else { $Id }); Reboot = 'No' }
+    if ($null -eq $entry) { return (New-JuicerResult $info 'NadaQueDeshacer' 'No hay cambios de Win Juicer guardados para esta app.') }
+    Remove-JuicerJournalCaptures $Id @($entry.Actions | Where-Object { $_ } | ForEach-Object { [string]$_.Id })
+    Write-JuicerLog "Fuera de la lista de Deshacer, sin reinstalar: $Id"
+    New-JuicerResult $info 'Aplicado' 'Ya no sale en Deshacer. La app sigue quitada.'
 }
 
 # --- OneDrive: not a Store app, but the most asked-for removal ---------------

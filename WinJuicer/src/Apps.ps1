@@ -3,6 +3,12 @@
 # hardware review talks about. Installs run in their own console window, so
 # winget's progress and questions are visible and the window stays usable.
 # Not journalled: uninstalling is the undo.
+#
+# Two optional fields, for winget's install command only:
+#   Location       folder under Program Files (x86), for the ones whose package makes winget stop
+#                  and ask where to install (InstallLocationRequired in its manifest).
+#   InstallerType  for a package that has several kinds of installer and winget would not take
+#                  the one that is meant here.
 
 $script:WingetApps = @(
     @{ Id = 'Google.Chrome'; Name = 'Google Chrome'; Category = 'Navegadores'; What = 'El navegador de Google.' }
@@ -15,7 +21,7 @@ $script:WingetApps = @(
     @{ Id = 'GOG.Galaxy'; Name = 'GOG Galaxy'; Category = 'Juegos'; What = 'Juegos sin DRM de GOG, y biblioteca unificada.' }
     @{ Id = 'Ubisoft.Connect'; Name = 'Ubisoft Connect'; Category = 'Juegos'; What = 'Lanzador de los juegos de Ubisoft.' }
     @{ Id = 'ElectronicArts.EADesktop'; Name = 'EA app'; Category = 'Juegos'; What = 'Lanzador de los juegos de EA.' }
-    @{ Id = 'Blizzard.BattleNet'; Name = 'Battle.net'; Category = 'Juegos'; What = 'Lanzador de Blizzard y Activision (Call of Duty).' }
+    @{ Id = 'Blizzard.BattleNet'; Name = 'Battle.net'; Category = 'Juegos'; What = 'Lanzador de Blizzard y Activision (Call of Duty).'; Location = 'Battle.net' }
     @{ Id = 'Playnite.Playnite'; Name = 'Playnite'; Category = 'Juegos'; What = 'Todas tus bibliotecas en una sola, libre.' }
     @{ Id = 'HeroicGamesLauncher.HeroicGamesLauncher'; Name = 'Heroic Games Launcher'; Category = 'Juegos'; What = 'Epic, GOG y Amazon sin sus lanzadores oficiales.' }
     @{ Id = 'Nvidia.GeForceNow'; Name = 'GeForce NOW'; Category = 'Juegos'; What = 'Juego en la nube de NVIDIA.' }
@@ -64,8 +70,18 @@ $script:WingetApps = @(
 
     @{ Id = 'Microsoft.VCRedist.2015+.x64'; Name = 'Visual C++ 2015-2022 (64 bits)'; Category = 'Runtimes'; What = 'Casi todos los juegos lo necesitan: sin él, errores como «falta VCRUNTIME140.dll».' }
     @{ Id = 'Microsoft.VCRedist.2015+.x86'; Name = 'Visual C++ 2015-2022 (32 bits)'; Category = 'Runtimes'; What = 'Lo mismo para juegos y programas de 32 bits.' }
-    @{ Id = 'Microsoft.DotNet.DesktopRuntime.8'; Name = '.NET Desktop Runtime 8'; Category = 'Runtimes'; What = 'Muchos programas y lanzadores modernos lo piden.' }
-    @{ Id = 'Microsoft.DotNet.DesktopRuntime.10'; Name = '.NET Desktop Runtime 10'; Category = 'Runtimes'; What = 'La versión más reciente, para los programas que ya la piden.' }
+    @{ Id = 'Microsoft.DotNet.DesktopRuntime.8'; Name = '.NET Desktop Runtime 8'; Category = 'Runtimes'; What = 'Sin parches desde noviembre de 2026: instálalo sólo si un programa lo pide.' }
+    @{ Id = 'Microsoft.DotNet.DesktopRuntime.10'; Name = '.NET Desktop Runtime 10'; Category = 'Runtimes'; What = 'La versión con soporte largo, para los programas que la piden.' }
+
+    # Windows 10 and 11 do not include these, and the newer Visual C++ does not replace them. Old
+    # games are 32 bit almost always, also on a 64 bit Windows: that is why the x86 one goes first.
+    @{ Id = 'Microsoft.DirectX'; Name = 'DirectX de juegos antiguos (junio de 2010)'; Category = 'Juegos antiguos (sólo si te lo piden)'; What = 'Para errores como «falta d3dx9_43.dll» o «XINPUT1_3.dll». No da rendimiento ni cambia el DirectX de Windows. Si luego lo desinstalas, sus archivos se quedan.'; InstallerType = 'exe' }
+    @{ Id = 'Microsoft.VCRedist.2013.x86'; Name = 'Visual C++ 2013 (32 bits)'; Category = 'Juegos antiguos (sólo si te lo piden)'; What = 'Para el error «falta MSVCR120.dll». Casi todos los juegos antiguos son de 32 bits: prueba primero éste. No da rendimiento.' }
+    @{ Id = 'Microsoft.VCRedist.2013.x64'; Name = 'Visual C++ 2013 (64 bits)'; Category = 'Juegos antiguos (sólo si te lo piden)'; What = 'El mismo, para juegos de 64 bits que piden «MSVCR120.dll». No da rendimiento.' }
+    @{ Id = 'Microsoft.VCRedist.2012.x86'; Name = 'Visual C++ 2012 (32 bits)'; Category = 'Juegos antiguos (sólo si te lo piden)'; What = 'Para el error «falta MSVCR110.dll». Prueba primero éste, el de 32 bits. No da rendimiento.' }
+    @{ Id = 'Microsoft.VCRedist.2012.x64'; Name = 'Visual C++ 2012 (64 bits)'; Category = 'Juegos antiguos (sólo si te lo piden)'; What = 'El mismo, para juegos de 64 bits que piden «MSVCR110.dll». No da rendimiento.' }
+    @{ Id = 'Microsoft.VCRedist.2010.x86'; Name = 'Visual C++ 2010 (32 bits)'; Category = 'Juegos antiguos (sólo si te lo piden)'; What = 'Para el error «falta MSVCR100.dll». Prueba primero éste, el de 32 bits. No da rendimiento.' }
+    @{ Id = 'Microsoft.VCRedist.2010.x64'; Name = 'Visual C++ 2010 (64 bits)'; Category = 'Juegos antiguos (sólo si te lo piden)'; What = 'El mismo, para juegos de 64 bits que piden «MSVCR100.dll». No da rendimiento.' }
 
     @{ Id = 'Git.Git'; Name = 'Git'; Category = 'Desarrollo'; What = 'Control de versiones.' }
     @{ Id = 'Microsoft.VisualStudioCode'; Name = 'Visual Studio Code'; Category = 'Desarrollo'; What = 'Editor de código.' }
@@ -74,7 +90,7 @@ $script:WingetApps = @(
     @{ Id = 'OpenJS.NodeJS.LTS'; Name = 'Node.js LTS'; Category = 'Desarrollo'; What = 'JavaScript fuera del navegador.' }
 )
 
-$script:WingetCategories = @('Navegadores', 'Juegos', 'Comunicación', 'Multimedia', 'Utilidades', 'Hardware', 'Runtimes', 'Desarrollo')
+$script:WingetCategories = @('Navegadores', 'Juegos', 'Comunicación', 'Multimedia', 'Utilidades', 'Hardware', 'Runtimes', 'Juegos antiguos (sólo si te lo piden)', 'Desarrollo')
 
 # winget's «nothing to update» when asked to install what is already there.
 $script:WingetAlreadyInstalled = -1978335189
@@ -127,6 +143,22 @@ function Test-JuicerWingetId {
     $Id -match '^[A-Za-z0-9][\w\.\-\+]*\.[\w\.\-\+]+$'
 }
 
+# What some apps need besides their id to install without stopping (see Location and InstallerType
+# in the table), as the lines of the install script that build it: id -> arguments. The folder is
+# worked out there, where it is used.
+function Get-JuicerWingetExtraLines {
+    param([string[]]$Ids = @())
+    $lines = @('$pf = if (${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }', '$extra = @{}')
+    foreach ($app in $script:WingetApps) {
+        if ($Ids -notcontains $app.Id) { continue }
+        $parts = @()
+        if ($app.InstallerType) { $parts += "'--installer-type', '$($app.InstallerType)'" }
+        if ($app.Location) { $parts += "'--location', (Join-Path `$pf '$($app.Location)')" }
+        if ($parts.Count -gt 0) { $lines += "`$extra['$($app.Id)'] = @($($parts -join ', '))" }
+    }
+    $lines -join "`n"
+}
+
 # The script the install window runs. Ids are checked and quoted, never
 # pasted raw into the command line.
 function New-JuicerWingetScript {
@@ -146,12 +178,17 @@ Write-Host 'Actualizando todo lo que winget conoce…' -ForegroundColor Yellow
 winget upgrade --all --accept-package-agreements --accept-source-agreements
 "@
     } else {
+        $extra = if ($Action -eq 'install') { Get-JuicerWingetExtraLines $Ids } else { '$extra = @{}' }
         @"
+$extra
 `$ok = @(); `$bad = @()
 foreach (`$id in @($list)) {
     Write-Host ''
     Write-Host "$verb `$id" -ForegroundColor Yellow
-    & winget.exe $per
+    Write-Host 'Si pide algo, contesta en esta ventana.' -ForegroundColor DarkGray
+    `$argv = $per
+    if (`$extra[`$id]) { `$argv += `$extra[`$id] }
+    & winget.exe `$argv
     if (`$LASTEXITCODE -eq 0 -or `$LASTEXITCODE -eq $script:WingetAlreadyInstalled) { `$ok += `$id } else { `$bad += ('{0} (código {1})' -f `$id, `$LASTEXITCODE) }
 }
 Write-Host ''

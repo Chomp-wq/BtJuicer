@@ -551,3 +551,54 @@ namespace WinJuicer {
 }
 '@
 }
+
+# --- What Windows sees of the window ---------------------------------------------------
+#
+# A small type of its own: the big one above takes longer to compile, and the window waits for this one.
+
+function Initialize-JuicerShell {
+    if ('WinJuicer.Shell' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace WinJuicer {
+    public static class Shell {
+        [DllImport("shell32.dll")]
+        static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+        public static int SetAppId(string id) { return SetCurrentProcessExplicitAppUserModelID(id); }
+
+        // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 since Windows 10 2004, and 19 in the ones before.
+        public static bool SetDarkTitle(IntPtr window) {
+            int on = 1;
+            if (DwmSetWindowAttribute(window, 20, ref on, 4) == 0) return true;
+            return DwmSetWindowAttribute(window, 19, ref on, 4) == 0;
+        }
+    }
+}
+'@
+}
+
+# A button of its own in the taskbar, instead of sharing PowerShell's. It is only looks: if it cannot
+# be done, the window opens the same.
+function Set-JuicerAppIdentity {
+    try {
+        Initialize-JuicerShell
+        $code = ('WinJuicer.Shell' -as [type])::SetAppId('WinJuicer.App')
+        if ($code -ne 0) { Write-Verbose "Windows no aceptó el identificador de la ventana (código $code)." }
+    } catch {
+        Write-Verbose "Sin identificador propio en la barra de tareas: $_"
+    }
+}
+
+# Whether Windows accepted it. A window that has no handle yet cannot be asked for.
+function Set-JuicerDarkTitle {
+    param([IntPtr]$Handle)
+    if ($Handle -eq [IntPtr]::Zero) { return $false }
+    Initialize-JuicerShell
+    ('WinJuicer.Shell' -as [type])::SetDarkTitle($Handle)
+}

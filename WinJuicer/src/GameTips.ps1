@@ -146,9 +146,9 @@ function Get-JuicerGameTips {
     $fg = Get-JuicerFrameGenName $Tech
     if ($fg) {
         $capNow = if ($WjFps -gt 0) { $WjFps } elseif ($Hz -gt 0 -and $Use -in 'VRR', 'EstroboSync') { Get-JuicerVrrPacerCap $Hz } elseif ($Hz -gt 0) { $Hz } else { 0 }
-        $real = if ($capNow -gt 0) { " Por ejemplo, un límite de $capNow FPS son unos $([int][Math]::Floor($capNow / 2)) reales." } else { '' }
+        $real = if ($capNow -gt 0) { " Por ejemplo, un límite de $capNow FPS son unos $([int][Math]::Floor($capNow / 2)) reales con la generación al doble." } else { '' }
         $forces = if ($Tech.DlssFG) { ' La generación de DLSS fuerza NVIDIA Reflex, así que su tope con G-SYNC también cuenta.' } else { '' }
-        $out += New-JuicerFinding $area 'Info' 'Generación de fotogramas: el límite cuenta los generados' "La carpeta del juego trae los archivos de ${fg}: el juego puede usarla (que esté activada lo decides tú, y su ausencia no prueba que no la tenga). Si la activas, el límite de FPS cuenta también los fotogramas generados: con la generación al doble, la mitad son reales y el ratón responde a ese ritmo.$real$forces"
+        $out += New-JuicerFinding $area 'Info' 'Generación de fotogramas: el límite cuenta los generados' "La carpeta del juego trae los archivos de ${fg}: el juego puede usarla (que esté activada lo decides tú, y su ausencia no prueba que no la tenga). Si la activas, el límite de FPS cuenta también los fotogramas generados: el ratón sólo responde al ritmo de los reales (la mitad al doble, un tercio al triple, un cuarto al cuádruple).$real$forces"
     }
     $out += New-JuicerFinding $area 'Info' 'Pantalla completa, o sin bordes con la optimización de Windows' 'Pantalla completa, o «ventana sin bordes» con «Optimizaciones para juegos en ventana» (Win Juicer la activa en Ajustes): así el juego presenta directo a la pantalla, sin pasar por el escritorio.'
 

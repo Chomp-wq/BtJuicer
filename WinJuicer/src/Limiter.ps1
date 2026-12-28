@@ -151,12 +151,16 @@ function Select-JuicerCalibration {
     @($PerSignature.Values | Where-Object { $_ -is [hashtable] } | Sort-Object { ConvertTo-JuicerSortDate $_.Date } -Descending)[0]
 }
 
+# Throws when the file is there and cannot be read now: taking it for an empty one would save the
+# defaults over the games, the calibrations and what waits for a game to close.
+# Whoever changes it reads, changes and saves with the lock (Enter-JuicerLock 'frame-pacer').
 function Read-JuicerPacer {
     $p = Get-JuicerPacerPath
     $s = @{ Engine = 'Auto'; Calibrated = @{}; Games = @{}; Pending = @{}; Recipe = 0; NvBackup = @{} }
     if (Test-Path -LiteralPath $p) {
+        try { $text = Read-JuicerText $p } catch { throw "No se pudo leer frame-pacer.json: puede que lo esté usando otro programa. Espera un momento y vuelve a intentarlo. Error: $_" }
         try {
-            $d = ConvertTo-JuicerHashtable ([IO.File]::ReadAllText($p) | ConvertFrom-Json)
+            $d = ConvertTo-JuicerHashtable ($text | ConvertFrom-Json)
             if ($d.Engine -in 'Auto', 'nvidia', 'rtss') { $s.Engine = [string]$d.Engine }
             if ($d.Calibrated -is [hashtable]) { $s.Calibrated = ConvertTo-JuicerCalibrationMap $d.Calibrated }
             if ($d.Games -is [hashtable]) { $s.Games = $d.Games }
@@ -165,8 +169,7 @@ function Read-JuicerPacer {
             if ($d.NvBackup -is [hashtable]) { $s.NvBackup = $d.NvBackup }
         } catch {
             Write-JuicerLog "frame-pacer.json dañado, se aparta como .dañado y se empieza de cero: $_"
-            # Keep the bad file: the next save would overwrite it with defaults and lose any chance to recover it.
-            try { Move-Item -LiteralPath $p -Destination "$p.dañado" -Force -ErrorAction Stop } catch { Write-JuicerLog "No se pudo apartar frame-pacer.json: $_" }
+            Move-JuicerDamagedFile $p $text
         }
     }
     $s
@@ -192,6 +195,7 @@ function Get-JuicerNvBackupRoot { Join-Path (Get-JuicerHome) 'respaldo-nvidia' }
 function Backup-JuicerNvProfilesOnce {
     $b = Get-JuicerBackend
     if (-not $b.NvBackup) { return }
+    $lock = $null
     try {
         $state = Read-JuicerPacer
         if ($state.NvBackup -is [hashtable] -and $state.NvBackup.Date) { return }
@@ -203,11 +207,16 @@ function Backup-JuicerNvProfilesOnce {
             Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
             return
         }
+        # Read again: the copy takes a moment.
+        $lock = Enter-JuicerLock 'frame-pacer'
+        $state = Read-JuicerPacer
         $state.NvBackup = @{ Date = (Get-Date).ToString('s'); Path = $dest; Files = $files }
         Save-JuicerPacer $state
         Write-JuicerLog "Perfiles de NVIDIA copiados antes del primer cambio: $dest ($($files -join ', '))."
     } catch {
         Write-JuicerLog "No se pudo copiar los perfiles de NVIDIA antes del primer cambio: $_"
+    } finally {
+        Exit-JuicerLock $lock
     }
 }
 
@@ -265,11 +274,18 @@ function Get-JuicerPacerPriority {
 function Set-JuicerPacerPriority {
     param([Parameter(Mandatory)][string]$Exe, [ValidateSet('Fluidez', 'Latencia')][string]$Priority, [hashtable]$Monitor)
     $exe = ConvertTo-JuicerExeName $Exe
-    $state = Read-JuicerPacer
-    Set-JuicerPacerGameField $state $exe 'Priority' $(if ($Priority -eq 'Latencia') { 'Latencia' } else { $null })
-    # A calibration made for the other priority does not hold for this one.
-    $state.Calibrated.Remove($exe)
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        Set-JuicerPacerGameField $state $exe 'Priority' $(if ($Priority -eq 'Latencia') { 'Latencia' } else { $null })
+        # A calibration made for the other priority does not hold for this one.
+        $state.Calibrated.Remove($exe)
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     if (@(Get-JuicerFpsLimits | Where-Object { $_.Exe -eq $exe }).Count -gt 0) {
         # Without a screen to read, it is saved and applies at the next recalculation.
         try { Add-JuicerFpsLimit $exe 0 $Monitor } catch { Write-JuicerLog "Prioridad de $exe guardada; el ritmo se recalculará cuando se pueda leer la pantalla: $_" }
@@ -290,9 +306,18 @@ function Set-JuicerPacerGameField {
 function Set-JuicerPacerFps {
     param([Parameter(Mandatory)][string]$Exe, [int]$Fps, [hashtable]$Monitor, [string]$Use)
     $exe = ConvertTo-JuicerExeName $Exe
-    $state = Read-JuicerPacer
-    Set-JuicerPacerGameField $state $exe 'Fps' $(if ($Fps -gt 0) { $Fps } else { $null })
-    Save-JuicerPacer $state
+    # A rate that is not going to be set is not kept either: this says why.
+    if ((Test-JuicerSharedExe $exe) -and $null -eq (Get-JuicerJournalEntry (Read-JuicerJournal) "fps:$exe")) { return (Add-JuicerFpsLimit $exe $Fps $Monitor $Use) }
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        Set-JuicerPacerGameField $state $exe 'Fps' $(if ($Fps -gt 0) { $Fps } else { $null })
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     Add-JuicerFpsLimit $exe $Fps $Monitor $Use
 }
 
@@ -300,6 +325,35 @@ function Get-JuicerPacerFps {
     param([string]$Exe)
     $g = (Read-JuicerPacer).Games[(ConvertTo-JuicerExeName $Exe)]
     if ($g -is [hashtable] -and [int]$g.Fps -gt 0) { [int]$g.Fps } else { 0 }
+}
+
+# What is saved for a game (its own rate, priority, prudent mode, the note of a protected one) under
+# another .exe name; what the new name already has wins. The calibration stays behind: it was made on
+# another program. Returns whether a cap was waiting for the old one to close. Keep: another game has the old name.
+function Move-JuicerPacerGame {
+    param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To, [switch]$Keep)
+    $old = ConvertTo-JuicerExeName $From
+    $new = ConvertTo-JuicerExeName $To
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        $p = $state.Pending[$old]
+        $waiting = $p -is [hashtable] -and $p.Op -eq 'Set'
+        $g = $state.Games[$old]
+        if ($g -is [hashtable] -and $g.Count -gt 0) {
+            $fields = @{}
+            foreach ($k in $g.Keys) { $fields[$k] = $g[$k] }
+            if ($state.Games[$new] -is [hashtable]) { foreach ($k in $state.Games[$new].Keys) { $fields[$k] = $state.Games[$new][$k] } }
+            $state.Games[$new] = $fields
+            if (-not $Keep) { $state.Games.Remove($old) }
+            Save-JuicerPacer $state
+        }
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
+    [bool]$waiting
 }
 
 # Which engines this PC has: nvidia, rtss, both or none.
@@ -314,9 +368,16 @@ function Set-JuicerPacerEngine {
         throw $(if ($Engine -eq 'rtss') { 'RivaTuner Statistics Server no está instalado. Es gratis: Win Juicer lo instala (Instalar programas) o se descarga de guru3d.com.' } else { 'No hay una gráfica NVIDIA con su driver.' })
     }
     $before = Get-JuicerFpsBackend
-    $state = Read-JuicerPacer
-    $state.Engine = $Engine
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        $state.Engine = $Engine
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     & (Get-JuicerBackend).FpsReset
     if ((Get-JuicerFpsBackend) -eq $before) { return @() }
     $games = @(Get-JuicerFpsLimits)
@@ -358,7 +419,8 @@ function Set-JuicerRtssLimit {
 # top of the monitor's variable refresh range: some run a refresh rate
 # the VRR does not reach (165 Hz with a 48-144 Hz range), and above that range
 # VRR switches off, so the cap goes under the range's top, not under the Hz.
-# Returns Fps, Why, VSync (whether to force it in the driver) and Warn.
+# Returns Fps, Why, VSync (whether to force it in the driver), Warn and Short: the why in one line,
+# of what this function worked out and nothing else.
 function Get-JuicerFpsCap {
     param([int]$Hz, [string]$Use = 'Fijo', [hashtable]$Measured, [int]$VrrMin = 0, [int[]]$Rates = @(), [double]$ExactHz = 0, [int]$VrrMax = 0)
     if ($Hz -le 0) { return $null }
@@ -372,6 +434,12 @@ function Get-JuicerFpsCap {
     }
     $exact = 0
     $lowered = $true
+    # The same in one line, for where the whole explanation does not fit.
+    $short = "A frecuencia fija, más FPS que los $Hz Hz de tu pantalla no se ven enteros."
+    if ($Use -eq 'VRR') { $short = "Un poco por debajo de los $vrrTop Hz, tu pantalla sigue al juego sin cortes ni esperas." }
+    if ($Use -eq 'EstroboSync') { $short = "Un poco por debajo de los $vrrTop Hz, el destello sigue a cada fotograma sin salirse del rango de tu pantalla." }
+    if ($Use -eq 'Estrobo') { $short = "Con estroboscopio, un fotograma nuevo en cada destello: los mismos que los $Hz Hz de tu pantalla." }
+    if ($vrrNote) { $short += " Aunque va a $Hz Hz, su VRR sólo llega a $VrrMax." }
     switch ($Use) {
         'VRR' {
             $fps = Get-JuicerVrrPacerCap $vrrTop
@@ -412,10 +480,11 @@ function Get-JuicerFpsCap {
         $floor = [Math]::Max(30, $(if ($Use -in 'VRR', 'EstroboSync' -and $VrrMin -gt 0) { $VrrMin + 3 } else { 0 }))
         if ($held -lt $fps -and $held -ge $floor) {
             $fps = $held
+            $short = "Este juego sostiene unos $held FPS casi todo el tiempo: constante se nota más fluido que una media más alta con tirones."
             $why = "Este juego sostiene unos $held FPS el 90 % del tiempo y sus frametimes oscilan: un objetivo de {0:N2} ms por fotograma deja un ritmo constante, que se nota más fluido que una media más alta con tirones, y con la gráfica por debajo del 100 % no se forma cola de fotogramas, así que la latencia baja en vez de subir." -f (1000 / $held)
         }
     }
-    @{ Fps = $fps; Exact = $exact; Why = $why; VSync = $vsync; Warn = $warn; Use = $Use }
+    @{ Fps = $fps; Exact = $exact; Why = $why; Short = $short; VSync = $vsync; Warn = $warn; Use = $Use }
 }
 
 # --- INI files (RTSS profiles) ---------------------------------------------
@@ -513,14 +582,31 @@ function Get-JuicerRecommendedFps {
     $vrrMin = if ($vrr) { [int]$vrr.Min } else { 0 }
     $vrrMax = Get-JuicerVrrTop $Monitor
     $sig = Get-JuicerLimitSignature $Monitor
-    # A measurement from another screen or refresh rate, over 60 days old or with the card throttled
-    # says nothing about this one.
-    $measured = Get-JuicerUsableFrameResult $exe $sig $hz
-    $cap = Get-JuicerFpsCap $hz $use $measured $vrrMin @($Monitor.Display.RefreshRates | Where-Object { $_ }) ([double]$Monitor.Display.ExactHz) $vrrMax
+    $latency = (Get-JuicerPacerPriority $exe) -eq 'Latencia'
+    # A measurement from another screen or refresh rate, over 60 days old, on battery or with the
+    # card throttled says nothing about this one.
+    if ($use -eq 'Estrobo') {
+        # Under strobing the rate is the refresh: the measurement only words the warning.
+        $cap = Get-JuicerFpsCap $hz $use (Get-JuicerUsableFrameResult $exe $sig $hz) $vrrMin @($Monitor.Display.RefreshRates | Where-Object { $_ }) ([double]$Monitor.Display.ExactHz) $vrrMax
+    } else {
+        $seen = Get-JuicerPaceEvidence $exe $sig $hz $(if ($latency) { 'Latencia' } else { 'Fluidez' })
+        $cap = Get-JuicerFpsCap $hz $use $seen.Result $vrrMin @() 0 $vrrMax
+        $held = 0
+        if ($cap -and $seen.Result) {
+            # It has held more than that since then: what that measurement said no longer stands.
+            if ($seen.Proven -gt $cap.Fps) { $held = $seen.Proven; $cap = Get-JuicerFpsCap $hz $use $null $vrrMin @() 0 $vrrMax }
+        } else {
+            $held = $seen.Held
+        }
+        if ($cap -and $held -gt 0 -and $held -lt $cap.Fps) {
+            # Neither up, which nobody has seen it reach, nor down.
+            $cap.Fps = $held
+            $cap.Why = 'Este juego aguanta {0} FPS con tu límite ({1:N2} ms por fotograma); para saber si da más, mídelo sin límite.' -f $held, (1000 / $held)
+        }
+    }
     # A calibration on this same screen, used the same way, knows better
     # than one measurement: it was taken under the cap.
     $cal = Get-JuicerCalibrationEntry (Read-JuicerPacer) $exe $sig
-    $latency = (Get-JuicerPacerPriority $exe) -eq 'Latencia'
     if ($cap) { $cap.Priority = $(if ($latency) { 'Latencia' } else { 'Fluidez' }) }
     if ($cap -and $cal -and ($use -ne 'Estrobo' -or $latency) -and [int]$cal.Fps -gt 0) {
         # At a fixed refresh, calibrating may go up to four times the refresh;
@@ -545,10 +631,14 @@ function Get-JuicerRecommendedFps {
 }
 
 # Use overrides how the monitor is used, for when it cannot be read. A game
-# that is open gets it when it closes: the result says so (Pendiente).
+# that is open gets it when it closes: the result says so (Pendiente). The program
+# every Java game runs with does not get one (one set before is still kept up to date).
 function Add-JuicerFpsLimit {
     param([Parameter(Mandatory)][string]$Exe, [int]$Fps, [hashtable]$Monitor, [string]$Use)
     $exeName = ConvertTo-JuicerExeName $Exe
+    if ((Test-JuicerSharedExe $exeName) -and $null -eq (Get-JuicerJournalEntry (Read-JuicerJournal) "fps:$exeName")) {
+        return (New-JuicerResult @{ Id = "fps:$exeName"; Title = "Frame pacer: $exeName"; Reboot = 'No' } 'NoAplica' (Get-JuicerSharedExeNote $exeName))
+    }
     if (Test-JuicerGameRunning $exeName) { return (Add-JuicerPacerPending $exeName 'Set' $Fps $Use) }
     Clear-JuicerPacerPending $exeName
     if (-not $Monitor) { try { $Monitor = Get-JuicerPrimaryMonitor } catch { Write-JuicerLog "Sin monitor: $_" } }
@@ -629,6 +719,22 @@ function Remove-JuicerFpsLimit {
     if ($has) { Undo-JuicerTweak "fps:$exe" }
 }
 
+# Undoes one entry of the journal, whatever it is: what «Deshacer» and «Deshacer todo» call. A game's
+# frame pacer waits for the game to close, as when it is taken away from the game's page (Outcome
+# 'Pendiente', and it stays in the journal until then); everything else goes back now.
+function Undo-JuicerEntry {
+    param([Parameter(Mandatory)][string]$Id)
+    if ($Id -like 'fps:?*') {
+        $exe = ConvertTo-JuicerExeName $Id.Substring(4)
+        # Only an id that reads back the same: the limiter looks its entry up by that name.
+        if ("fps:$exe" -eq $Id) {
+            $r = Remove-JuicerFpsLimit $exe
+            if ($r) { return $r }
+        }
+    }
+    Undo-JuicerTweak $Id
+}
+
 # Prudent mode for one game: the cap alone, with VSync and the frame queue
 # as the game leaves them. For a game that misbehaved with the whole recipe,
 # and what a game gets after Win Juicer took its changes away.
@@ -641,9 +747,16 @@ function Test-JuicerPacerMinimal {
 function Set-JuicerPacerMinimal {
     param([Parameter(Mandatory)][string]$Exe, [bool]$On, [hashtable]$Monitor)
     $exe = ConvertTo-JuicerExeName $Exe
-    $state = Read-JuicerPacer
-    Set-JuicerPacerGameField $state $exe 'Minimal' $(if ($On) { $true } else { $null })
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        Set-JuicerPacerGameField $state $exe 'Minimal' $(if ($On) { $true } else { $null })
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     if (@(Get-JuicerFpsLimits | Where-Object { $_.Exe -eq $exe }).Count -gt 0) { Add-JuicerFpsLimit $exe 0 $Monitor }
 }
 
@@ -656,10 +769,17 @@ function Set-JuicerPacerMinimal {
 function Add-JuicerPacerPending {
     param([Parameter(Mandatory)][string]$Exe, [ValidateSet('Set', 'Remove')][string]$Op, [int]$Fps = 0, [string]$Use = '', [switch]$Reset)
     $exe = ConvertTo-JuicerExeName $Exe
-    $state = Read-JuicerPacer
-    $old = $state.Pending[$exe]
-    $state.Pending[$exe] = @{ Op = $Op; Fps = $Fps; Use = $Use; Reset = ([bool]$Reset -or ($old -is [hashtable] -and [bool]$old.Reset)); Since = (Get-Date).ToString('s') }
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        $old = $state.Pending[$exe]
+        $state.Pending[$exe] = @{ Op = $Op; Fps = $Fps; Use = $Use; Reset = ([bool]$Reset -or ($old -is [hashtable] -and [bool]$old.Reset)); Since = (Get-Date).ToString('s') }
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     Write-JuicerLog "Frame pacer de $exe en espera ($Op): el juego está abierto."
     $what = if ($Op -eq 'Remove') { 'se quitará' } else { 'se aplicará' }
     New-JuicerResult @{ Id = "fps:$exe"; Title = "Frame pacer: $exe"; Reboot = 'No' } 'Pendiente' "$exe está abierto: el cambio $what en cuanto lo cierres. Win Juicer no toca un juego en marcha, para que no se congele."
@@ -667,8 +787,15 @@ function Add-JuicerPacerPending {
 
 function Clear-JuicerPacerPending {
     param([string]$Exe)
-    $state = Read-JuicerPacer
-    if ($state.Pending.ContainsKey($Exe)) { $state.Pending.Remove($Exe); Save-JuicerPacer $state }
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        if ($state.Pending.ContainsKey($Exe)) { $state.Pending.Remove($Exe); Save-JuicerPacer $state }
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 function Get-JuicerPacerPending { @((Read-JuicerPacer).Pending.Keys) }
@@ -685,11 +812,19 @@ function Invoke-JuicerPacerPending {
     $out = @()
     foreach ($exe in @((Read-JuicerPacer).Pending.Keys)) {
         if (Test-JuicerGameRunning $exe) { continue }
-        $state = Read-JuicerPacer
-        $p = $state.Pending[$exe]
-        # Off the list first: if the game opens again meanwhile, it goes back on.
-        $state.Pending.Remove($exe)
-        Save-JuicerPacer $state
+        $lock = Enter-JuicerLock 'frame-pacer'
+        try {
+            $state = Read-JuicerPacer
+            $p = $state.Pending[$exe]
+            # Off the list first: if the game opens again meanwhile, it goes back on.
+            if ($p) { $state.Pending.Remove($exe); Save-JuicerPacer $state }
+        } catch {
+            throw
+        } finally {
+            Exit-JuicerLock $lock
+        }
+        # Another copy of Win Juicer took it first.
+        if (-not $p) { continue }
         try {
             if ($p.Op -eq 'Remove' -or $p.Reset) {
                 if (Get-JuicerJournalEntry (Read-JuicerJournal) "fps:$exe") { $out += Undo-JuicerTweak "fps:$exe" }
@@ -704,13 +839,20 @@ function Invoke-JuicerPacerPending {
                 $out += New-JuicerResult $info 'Error' "No se pudo aplicar tras $n intentos y Win Juicer deja de intentarlo: $why Vuelve a pedirlo desde la página del juego."
             } else {
                 # Back on the list unless a newer request for this game came in meanwhile (that one wins).
-                $again = Read-JuicerPacer
-                if (-not $again.Pending.ContainsKey($exe)) {
-                    $q = @{}
-                    foreach ($k in $p.Keys) { $q[$k] = $p[$k] }
-                    $q.Attempts = $n
-                    $again.Pending[$exe] = $q
-                    Save-JuicerPacer $again
+                $lock = Enter-JuicerLock 'frame-pacer'
+                try {
+                    $again = Read-JuicerPacer
+                    if (-not $again.Pending.ContainsKey($exe)) {
+                        $q = @{}
+                        foreach ($k in $p.Keys) { $q[$k] = $p[$k] }
+                        $q.Attempts = $n
+                        $again.Pending[$exe] = $q
+                        Save-JuicerPacer $again
+                    }
+                } catch {
+                    throw
+                } finally {
+                    Exit-JuicerLock $lock
                 }
                 Write-JuicerLog "Frame pacer de ${exe}: intento $n de $script:PacerPendingMaxAttempts sin éxito, se reintentará: $why"
                 $out += New-JuicerResult $info 'Pendiente' "No se pudo aplicar (intento $n de $script:PacerPendingMaxAttempts) y se reintentará: $why"
@@ -1053,7 +1195,7 @@ function Get-JuicerPacerFindings {
         $out += New-JuicerFinding $area 'Ok' 'Sin cola delante de la gráfica: la latencia es la mínima para este ritmo' ($lat -join ' ')
     }
     if ($Result.Generated -ge 30) {
-        $fg = 'Con generación de fotogramas (el {0} % son generados), el ritmo cuenta también los generados: el juego calcula la mitad, y el ratón responde a ese ritmo. Calibrar sólo baja el ritmo si no se cumple; la cola y el margen no se pueden leer bien con fotogramas generados.' -f $Result.Generated
+        $fg = 'Con generación de fotogramas (el {0} % son generados), puede que el límite cuente también los generados: el ratón sólo responde al ritmo de los que calcula el juego ({1:N0} FPS en esta medida). Calibrar sólo baja el ritmo si no se cumple; la cola y el margen no se pueden leer bien con fotogramas generados.' -f $Result.Generated, $Result.AvgFps
         if ($Backend -eq 'rtss') { $out += New-JuicerFinding $area 'Medio' 'Generación de fotogramas con RivaTuner como motor' "$fg RivaTuner limita los fotogramas que el juego presenta y se pelea con la generación (tirones): para este juego, mejor el driver de NVIDIA como motor, o el limitador del propio juego." }
         else { $out += New-JuicerFinding $area 'Info' 'Generación de fotogramas activa' $fg }
     }
@@ -1180,7 +1322,7 @@ function Get-JuicerMeasureNoise {
     if ($Result.Throttled) { return ('la gráfica se frenó{0}' -f $(if ($Result.ThrottleReason) { " ($($Result.ThrottleReason))" } else { '' })) }
     if ($null -ne $Result.MaxTemp -and $Result.MaxTemp -ge 85) { return ('la gráfica llegó a {0:N0} °C' -f $Result.MaxTemp) }
     $hog = @($Result.Hogs | Where-Object { $_ -and $_.Pct -ge $HogPct }) | Select-Object -First 1
-    if ($hog) { return ('{0} usaba el {1:N0} % del procesador en segundo plano' -f $hog.Name, $hog.Pct) }
+    if ($hog) { return ('{0} usaba el {1:N0} % del procesador en segundo plano' -f (Format-JuicerCpuHog $hog), $hog.Pct) }
     ''
 }
 
@@ -1315,13 +1457,20 @@ function Save-JuicerPacerCalibration {
     if (-not $Monitor) { $Monitor = Get-JuicerPrimaryMonitor }
     if (-not $Monitor) { throw 'No se pudo leer la pantalla.' }
     $sig = if ($Proposal.Signature) { [string]$Proposal.Signature } else { Get-JuicerLimitSignature $Monitor }
-    $state = Read-JuicerPacer
-    # What was there, to put it back if the verification says no.
-    $Proposal.Previous = Get-JuicerCalibrationEntry $state $exe $sig
-    $Proposal.PreviousManual = Get-JuicerPacerFps $exe
-    Set-JuicerCalibrationEntry $state $exe $sig @{ Fps = [int]$Proposal.New; Why = [string]$Proposal.Why; Signature = $sig; Date = (Get-Date).ToString('s'); Fingerprint = $Proposal.Fingerprint }
-    Set-JuicerPacerGameField $state $exe 'Fps' $null
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        # What was there, to put it back if the verification says no.
+        $Proposal.Previous = Get-JuicerCalibrationEntry $state $exe $sig
+        $Proposal.PreviousManual = Get-JuicerPacerFps $exe
+        Set-JuicerCalibrationEntry $state $exe $sig @{ Fps = [int]$Proposal.New; Why = [string]$Proposal.Why; Signature = $sig; Date = (Get-Date).ToString('s'); Fingerprint = $Proposal.Fingerprint }
+        Set-JuicerPacerGameField $state $exe 'Fps' $null
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     $r = Add-JuicerFpsLimit $exe 0 $Monitor
     $sev = if ($r.Outcome -in 'Aplicado', 'YaEstaba', 'Pendiente') { 'Ok' } else { 'Medio' }
     $when = if ($r.Outcome -eq 'Pendiente') { ' Se aplicará en cuanto cierres el juego: Win Juicer no lo cambia con el juego abierto, para que no se congele. Para verificarlo, ábrelo de nuevo con el ritmo puesto.' } else { '' }
@@ -1338,10 +1487,17 @@ function Restore-JuicerPacerCalibration {
     $exe = ConvertTo-JuicerExeName $Proposal.Exe
     if (-not $Monitor) { $Monitor = Get-JuicerPrimaryMonitor }
     $sig = if ($Proposal.Signature) { [string]$Proposal.Signature } elseif ($Monitor) { Get-JuicerLimitSignature $Monitor } else { '' }
-    $state = Read-JuicerPacer
-    Set-JuicerCalibrationEntry $state $exe $sig $Proposal.Previous
-    if ([int]$Proposal.PreviousManual -gt 0) { Set-JuicerPacerGameField $state $exe 'Fps' ([int]$Proposal.PreviousManual) }
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        Set-JuicerCalibrationEntry $state $exe $sig $Proposal.Previous
+        if ([int]$Proposal.PreviousManual -gt 0) { Set-JuicerPacerGameField $state $exe 'Fps' ([int]$Proposal.PreviousManual) }
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
     if ($Monitor) { try { [void](Add-JuicerFpsLimit $exe 0 $Monitor) } catch { Write-JuicerLog "No se pudo volver a poner el ritmo de ${exe}: $_" } }
     Write-JuicerLog "Calibración de ${exe}: deshecha ($($Proposal.New) -> $($Proposal.Old))"
 }
@@ -1412,9 +1568,16 @@ function Invoke-JuicerPacerVerify {
     $next = $null
     switch ($d.Action) {
         'Confirmado' {
-            $state = Read-JuicerPacer
-            $e = Get-JuicerCalibrationEntry $state $exe $sig
-            if ($e) { $e.Verified = (Get-Date).ToString('s'); Save-JuicerPacer $state }
+            $lock = Enter-JuicerLock 'frame-pacer'
+            try {
+                $state = Read-JuicerPacer
+                $e = Get-JuicerCalibrationEntry $state $exe $sig
+                if ($e) { $e.Verified = (Get-Date).ToString('s'); Save-JuicerPacer $state }
+            } catch {
+                throw
+            } finally {
+                Exit-JuicerLock $lock
+            }
             $out += New-JuicerFinding $area 'Ok' ('Verificado a {0} FPS' -f $Proposal.New) $d.Why
         }
         'Bajar' {
@@ -1481,9 +1644,16 @@ function Get-JuicerCalibrationAge {
 # Forgets what calibrating found, for one game or all.
 function Clear-JuicerPacerCalibration {
     param([string]$Exe)
-    $state = Read-JuicerPacer
-    if ($Exe) { $state.Calibrated.Remove((ConvertTo-JuicerExeName $Exe)) } else { $state.Calibrated = @{} }
-    Save-JuicerPacer $state
+    $lock = Enter-JuicerLock 'frame-pacer'
+    try {
+        $state = Read-JuicerPacer
+        if ($Exe) { $state.Calibrated.Remove((ConvertTo-JuicerExeName $Exe)) } else { $state.Calibrated = @{} }
+        Save-JuicerPacer $state
+    } catch {
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
 }
 
 # --- Two limiters at once -----------------------------------------------------
@@ -1564,10 +1734,17 @@ function Get-JuicerPacerAdvice {
     # the monitor mode changed (or Win Juicer got a new way to work the rate
     # out) and the sign-in upkeep only recalculates when it is on. A rate
     # chosen by hand stays, a game waiting for its close is left to that, and
-    # a game NVIDIA caps lower in its own profile is not a stale rate.
+    # a game NVIDIA caps lower in its own profile is not a stale rate. Nor is
+    # one a couple of FPS off what a measurement on this same screen gives: that
+    # is how one run differs from the next (with strobing it would be judder).
     if ($Monitor -and $Monitor.Display -and @($Limits).Count -gt 0) {
         $pacer = Read-JuicerPacer
         $stale = @()
+        $sig = Get-JuicerLimitSignature $Monitor
+        $here = @()
+        if ((Resolve-JuicerMonitorUse $Monitor) -ne 'Estrobo') {
+            $here = @(Read-JuicerFrameHistory | Where-Object { $sig -and [string]$_.Signature -eq $sig } | ForEach-Object { [string]$_.Application })
+        }
         foreach ($l in @($Limits)) {
             if (-not $l.Fps -or $pacer.Pending.ContainsKey([string]$l.Exe)) { continue }
             $g = $pacer.Games[[string]$l.Exe]
@@ -1575,6 +1752,7 @@ function Get-JuicerPacerAdvice {
             try {
                 $rec = Get-JuicerRecommendedFps ([string]$l.Exe) $Monitor
                 if (-not $rec -or [int]$rec.Fps -eq [int]$l.Fps) { continue }
+                if ($here -contains [string]$l.Exe -and [Math]::Abs([int]$rec.Fps - [int]$l.Fps) -le 0.02 * [int]$l.Fps) { continue }
                 $frl = & (Get-JuicerBackend).NvRead ([string]$l.Exe) ([uint32]0x10835002)
                 if ($frl -and $null -ne $frl.Predefined -and [int]$frl.Predefined -gt 0 -and [int]$frl.Predefined -le [int]$l.Fps) { continue }
                 $stale += @{ Exe = [string]$l.Exe; Now = [int]$l.Fps; Rec = [int]$rec.Fps }

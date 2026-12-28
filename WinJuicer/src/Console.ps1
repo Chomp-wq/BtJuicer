@@ -29,37 +29,54 @@ function Get-JuicerConsoleWidth {
     try { return [Math]::Max(60, [Math]::Min(110, $Host.UI.RawUI.WindowSize.Width - 2)) } catch { return 100 }
 }
 
+# One paragraph as lines of at most Max characters, broken between words.
+function Split-JuicerText {
+    param([string]$Text, [int]$Max)
+    $line = ''
+    foreach ($w in ($Text -split '\s+' | Where-Object { $_ })) {
+        if ($line -and ($line.Length + 1 + $w.Length) -gt $Max) {
+            $line
+            $line = $w
+        } elseif ($line) {
+            $line = "$line $w"
+        } else {
+            $line = $w
+        }
+    }
+    if ($line) { $line }
+}
+
 function Write-JuicerWrapped {
     param([string]$Text, [int]$Indent = 4, [string]$Color = 'Gray')
+    if (-not $Text) { return }
     $max = [Math]::Max(30, (Get-JuicerConsoleWidth) - $Indent)
     $pad = ' ' * $Indent
     foreach ($paragraph in ($Text -split "`n")) {
-        $line = ''
-        foreach ($w in ($paragraph -split '\s+' | Where-Object { $_ })) {
-            if ($line -and ($line.Length + 1 + $w.Length) -gt $max) {
-                Write-Host ($pad + $line) -ForegroundColor $Color
-                $line = $w
-            } elseif ($line) {
-                $line = "$line $w"
-            } else {
-                $line = $w
-            }
-        }
-        if ($line) { Write-Host ($pad + $line) -ForegroundColor $Color }
+        # The blank between two blocks of a long text (what an uninstall removes and what stays) is part of it.
+        if (-not $paragraph.Trim()) { Write-Host ''; continue }
+        foreach ($line in @(Split-JuicerText $paragraph $max)) { Write-Host ($pad + $line) -ForegroundColor $Color }
     }
 }
 
+# What the last wrong choice said, once.
+function Write-JuicerNotice {
+    if (-not $script:MenuNotice) { return }
+    Write-JuicerWrapped $script:MenuNotice 2 'Yellow'
+    $script:MenuNotice = ''
+}
+
+# Loading: the header of a «Leyendo…» that the real screen replaces a moment later. The notice waits for
+# that one: here it would be cleared before anybody could read it.
 function Write-JuicerHeader {
-    param([string]$Section = '')
+    param([string]$Section = '', [switch]$Loading)
     if ($script:Screen) { try { [Console]::Clear() } catch { Write-Verbose 'Sin consola' } }
     Write-Host ''
     Write-Host '  WIN JUICER' -ForegroundColor Yellow -NoNewline
     Write-Host '  exprime Windows 10 y 11, sin humo' -ForegroundColor DarkGray
     Write-Host ('  ' + ('─' * 46)) -ForegroundColor DarkGray
-    if ($script:MenuNotice) {
-        Write-Host "  $($script:MenuNotice)" -ForegroundColor Yellow
-        $script:MenuNotice = ''
-    }
+    # The main menu says which version this is; in the other screens it would only push the text down.
+    if (-not $Section) { Write-Host ('  ' + (Format-JuicerVersion (Get-JuicerVersion))) -ForegroundColor DarkGray }
+    if (-not $Loading) { Write-JuicerNotice }
     if ($Section) {
         Write-Host "  $Section" -ForegroundColor White
         Write-Host ''
@@ -77,7 +94,14 @@ function Read-JuicerChoice {
     param([string]$Prompt = 'Elige')
     Write-Host ''
     Write-Host "  $Prompt" -ForegroundColor Cyan -NoNewline
-    $answer = Read-Host ' '
+    $answer = $null
+    try {
+        $answer = Read-Host ' '
+    } catch {
+        # With powershell -NonInteractive, Read-Host throws instead of waiting: nobody can answer either.
+        if ($_.Exception.GetBaseException() -isnot [InvalidOperationException]) { throw }
+        Write-Verbose "Sin entrada: $_"
+    }
     if ($null -eq $answer) { $script:InputClosed = $true; return '' }
     $answer.Trim()
 }
@@ -91,11 +115,45 @@ function Write-JuicerInvalidChoice {
     $script:MenuNotice = "Opción no válida: $c"
 }
 
+# The same where numbers of a list from 1 to Max are asked for: which of them are not there, or that it
+# was no number at all. Nothing when all of them are.
+function Write-JuicerInvalidNumbers {
+    param([string]$Choice, [int]$Max)
+    $missing = @()
+    foreach ($part in ($Choice -split '[,\s]+' | Where-Object { $_ })) {
+        if ($part -notmatch '^\d+(-\d+)?$') { Write-JuicerInvalidChoice $Choice; return }
+        if (@(Get-JuicerNumbers $part $Max).Count -eq 0) { $missing += $(if ($part.Length -gt 20) { $part.Substring(0, 19) + '…' } else { $part }) }
+    }
+    if ($missing.Count -eq 0) { return }
+    $script:MenuNotice = if ($missing.Count -eq 1 -and $missing[0] -notlike '*-*') { "No existe el número $($missing[0])." } else { "No existen los números $(($missing | Select-Object -First 5) -join ', ')." }
+}
+
+# One number out of what was typed, for a list from 1 to Max. 0 when it was not one, and the next screen says why.
+function Select-JuicerListNumber {
+    param([string]$Choice, [int]$Max)
+    $n = @(Get-JuicerNumbers $Choice $Max)
+    if ($n.Count -eq 1) { Write-JuicerInvalidNumbers $Choice $Max; return $n[0] }
+    if ($n.Count -gt 1) { $script:MenuNotice = 'Elige un solo número.' } else { Write-JuicerInvalidNumbers $Choice $Max }
+    0
+}
+
+# The same, asked for: 0 too for Intro, which goes back without a word.
+function Read-JuicerListNumber {
+    param([int]$Max, [string]$Prompt = 'Número del juego')
+    Select-JuicerListNumber (Read-JuicerChoice $Prompt) $Max
+}
+
 function Confirm-JuicerAction {
     param([string]$Prompt)
     if (-not $script:Interactive) { return $true }
     $a = Read-JuicerChoice "$Prompt (S/N)"
     $a -match '^(s|si|sí|y|yes)$'
+}
+
+# After a question that nobody could answer (a pipe that ended, -NonInteractive): a script must not take
+# «nothing done» for «done». Whoever calls it returns 2.
+function Write-JuicerNobodyThere {
+    Write-Host '  No hay nadie para contestar: añade -Si para aplicar sin preguntar.' -ForegroundColor Yellow
 }
 
 # Level 3 asks for the word, not a keystroke: it should take a decision.
@@ -107,6 +165,18 @@ function Confirm-JuicerRisk {
     Write-JuicerWrapped "Pierdes: $($Tweak.Cost)" 4 'Yellow'
     $a = Read-JuicerChoice 'Escribe SI para aplicarlo, o Intro para saltarlo'
     $a -ceq 'SI' -or $a -ceq 'SÍ'
+}
+
+# Something with Ask in the catalog costs more than its name says (WSL and Hyper-V turn the hypervisor
+# on, which games pay for): before turning it on, that is said. With nobody there (-Si), having named
+# it was the yes.
+function Confirm-JuicerCost {
+    param([hashtable]$Tweak)
+    if (-not $script:Interactive) { return $true }
+    Write-Host ''
+    Write-Host "  $($Tweak.Title)" -ForegroundColor White
+    Write-JuicerWrapped $Tweak.Cost 4 'Yellow'
+    Confirm-JuicerAction '¿Lo activo?'
 }
 
 function Wait-JuicerKey {
@@ -132,12 +202,33 @@ function Read-JuicerFpsInput {
     }
 }
 
+# Rows of @(key, label, description), aligned to the longest label of the menu; the description goes on
+# below itself when it does not fit. A null row (an option that does not apply) is left out.
 function Write-JuicerMenu {
     param([object[]]$Items)
+    $rows = New-Object System.Collections.ArrayList
+    $w = 20
     foreach ($i in $Items) {
+        if ($null -eq $i) { continue }
+        [void]$rows.Add($i)
+        $w = [Math]::Max($w, ([string]$i[1]).Length)
+    }
+    $w = [Math]::Min(34, $w)
+    $col = 7 + $w
+    $room = (Get-JuicerConsoleWidth) - $col
+    foreach ($i in $rows) {
         Write-Host ('  {0,2}  ' -f $i[0]) -ForegroundColor Yellow -NoNewline
-        Write-Host ('{0,-24} ' -f $i[1]) -ForegroundColor White -NoNewline
-        Write-Host $i[2] -ForegroundColor DarkGray
+        $label = [string]$i[1]
+        $lines = @(Split-JuicerText ([string]$i[2]) ([Math]::Max(20, $room)))
+        if ($lines.Count -eq 0) { Write-Host $label -ForegroundColor White; continue }
+        if ($label.Length -gt $w -or $room -lt 20) {
+            Write-Host $label -ForegroundColor White
+            Write-JuicerWrapped ([string]$i[2]) 6 'DarkGray'
+            continue
+        }
+        Write-Host ("{0,-$w} " -f $label) -ForegroundColor White -NoNewline
+        Write-Host $lines[0] -ForegroundColor DarkGray
+        foreach ($l in @($lines | Select-Object -Skip 1)) { Write-Host ((' ' * $col) + $l) -ForegroundColor DarkGray }
     }
 }
 
@@ -226,6 +317,8 @@ function Show-JuicerTweakDetail {
         foreach ($a in $State.Pending) { Write-JuicerWrapped ('· ' + (Format-JuicerAction $a)) 6 'DarkGray' }
     }
     if ($State.Undoable) { Write-Host '  Win Juicer guarda cómo estaba antes: se puede deshacer.' -ForegroundColor DarkGray }
+    # What -Aplicar and -Deshacer take, and what some advice quotes. Only the catalog's: a game's id is its path.
+    if (Find-JuicerTweak $Tweak.Id) { Write-Host "  Identificador: $($Tweak.Id)" -ForegroundColor DarkGray }
 }
 
 function Show-JuicerResults {
@@ -255,17 +348,41 @@ function Show-JuicerResults {
         }
     }
     if ($script:Interactive -and @($done | Where-Object { $_.Reboot -eq 'Explorador' }).Count -gt 0) {
-        if (Confirm-JuicerAction '¿Reinicio el Explorador ahora? Se cerrarán las ventanas de carpetas') { Restart-JuicerExplorer }
+        if (Confirm-JuicerAction 'Se cerrarán las ventanas de carpetas. ¿Reinicio el Explorador ahora?') {
+            if (-not (Restart-JuicerExplorer)) { Write-JuicerWrapped (Get-JuicerExplorerHelp) 2 'Yellow' }
+        }
     }
 }
 
-# Windows restarts the shell by itself, as the signed-in user; starting it from
-# here would run it elevated.
-function Restart-JuicerExplorer {
-    Get-Process -Name explorer -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 3
-    if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
-        Write-JuicerWrapped 'El Explorador no ha vuelto solo: pulsa Ctrl+Mayús+Esc, «Ejecutar nueva tarea» y escribe explorer.' 2 'Yellow'
+# The results and a key to go on: a menu clears the screen for its next turn, so what nobody waits for
+# is never read.
+function Show-JuicerResultsAndWait {
+    param([object[]]$Results)
+    $list = @($Results | Where-Object { $_ })
+    if ($list.Count -gt 0) {
+        Show-JuicerResults $list
+    } else {
+        Write-Host ''
+        Write-Host '  No había nada que cambiar.' -ForegroundColor DarkGray
+    }
+    Wait-JuicerKey
+}
+
+# The exit code of a batch: 1 when something failed or Windows did not keep it. Waiting for a game to
+# close is neither.
+function Get-JuicerExitCode {
+    param([object[]]$Results)
+    if (@($Results | Where-Object { $_ -and $_.Outcome -in 'Error', 'NoSeMantuvo' }).Count -gt 0) { return 1 }
+    0
+}
+
+# The steps of a repair (the network, Windows Update). What a tool of Windows wrote is only shown when it
+# failed; the other steps are ours, and what they say is worth reading (the copy's restoring order).
+function Write-JuicerSteps {
+    param([object[]]$Steps)
+    foreach ($s in $Steps) {
+        Write-Host ('  {0} {1}' -f $(if ($s.Ok) { '[ok]' } else { '[!!]' }), $s.Step) -ForegroundColor $(if ($s.Ok) { 'Green' } else { 'Red' })
+        if ($s.Output -and (-not $s.Ok -or $s.Step -notlike '*.exe *')) { Write-JuicerWrapped (([string]$s.Output).Trim()) 7 $(if ($s.Ok) { 'Gray' } else { 'Yellow' }) }
     }
 }
 
@@ -282,13 +399,29 @@ function Invoke-JuicerTweakSet {
                 continue
             }
         }
+        if ($t.Ask -and -not $Simulate -and -not (Confirm-JuicerCost $t)) {
+            $results += New-JuicerResult $t 'NoAplica' 'Saltado: has elegido no activarlo.'
+            continue
+        }
         $toApply += $t
     }
     if (-not $Simulate -and -not $NoRestorePoint -and $toApply.Count -gt 0) {
         Write-Host ''
         Write-Host '  Creando punto de restauración…' -ForegroundColor DarkGray
         $rp = New-JuicerRestorePoint
-        Write-JuicerWrapped $rp.Message 2 $(if ($rp.Ok) { 'DarkGray' } else { 'Yellow' })
+        # No restore point and something Extremo to apply: with somebody there, that is theirs to decide.
+        # Without anybody, -AceptoRiesgos was that yes (and without it nothing Extremo got this far).
+        $q = $(if ($script:Interactive) { Format-JuicerNoRestorePointConfirm $rp $toApply } else { '' })
+        if ($q) {
+            $ask = '¿Seguir sin él?'
+            Write-JuicerWrapped ($q.Replace($ask, '').TrimEnd()) 2 'Yellow'
+            if (-not (Confirm-JuicerAction $ask)) {
+                foreach ($t in $toApply) { $results += New-JuicerResult $t 'NoAplica' 'Saltado: sin punto de restauración, has elegido no seguir.' }
+                return $results
+            }
+        } else {
+            Write-JuicerWrapped $rp.Message 2 $(if ($rp.Ok) { 'DarkGray' } else { 'Yellow' })
+        }
     }
     $i = 0
     foreach ($t in $toApply) {
@@ -302,13 +435,24 @@ function Invoke-JuicerTweakSet {
 
 # --- Screens -----------------------------------------------------------------
 
+# The diagnosis as a file (on the desktop without a path): what -Informe does, and G in Diagnóstico.
+function Save-JuicerConsoleReport {
+    param([object[]]$Findings, [string]$Path = '')
+    $p = Save-JuicerAuditReport $Path (Format-JuicerHardwareSummary (Get-JuicerHardwareProfile)) $Findings
+    Write-Host "  Informe guardado en $p"
+    Write-JuicerWrapped 'Se han quitado tu nombre de usuario y el de tu equipo. Revísalo antes de publicarlo.' 2 'DarkGray'
+}
+
 function Show-JuicerAudit {
-    Write-JuicerHeader 'Diagnóstico — no cambia nada'
+    Write-JuicerHeader 'Diagnóstico — no cambia nada' -Loading
     if ($script:Screen) { Write-Host '  Revisando el equipo…' -ForegroundColor DarkGray }
     $findings = @(Get-JuicerAudit)
+    # Once per review: this also keeps it, to compare the next one with it.
+    $trend = Update-JuicerAuditState -Findings $findings
     if ($script:Screen) { Write-JuicerHeader 'Diagnóstico — no cambia nada' }
     Write-Host '  Este equipo' -ForegroundColor White
     foreach ($l in (Format-JuicerHardwareSummary (Get-JuicerHardwareProfile))) { Write-JuicerWrapped $l 5 'Gray' }
+    if ($trend) { Write-Host ''; Write-JuicerWrapped $trend 2 'Cyan' }
     $area = ''
     foreach ($f in $findings) {
         if ($f.Area -ne $area) { $area = $f.Area; Write-Host ''; Write-Host "  $area" -ForegroundColor White }
@@ -334,7 +478,18 @@ function Show-JuicerAudit {
             Write-JuicerWrapped 'Lo de BIOS, overclock, memoria y pantalla no lo puede cambiar ningún programa: cada aviso dice dónde se arregla.' 2 'DarkGray'
         }
     }
-    Wait-JuicerKey
+    # A wrong key is asked again right here: going back would mean waiting for the whole review again.
+    while ($script:Screen) {
+        $c = Read-JuicerChoice 'G para guardar el informe, Intro para volver'
+        if ($c -in '', '0') { return }
+        if ($c -eq 'G') {
+            try { Save-JuicerConsoleReport $findings } catch { Write-JuicerWrapped "No se pudo guardar el informe: $_" 2 'Red' }
+            Wait-JuicerKey
+            return
+        }
+        Write-JuicerInvalidChoice $c
+        Write-JuicerNotice
+    }
 }
 
 function Write-JuicerFindings {
@@ -352,14 +507,15 @@ function Show-JuicerFineTune {
     while ($true) {
         Write-JuicerHeader 'Ajuste fino'
         Write-JuicerWrapped 'El undervolt del procesador va en la BIOS (la placa lo aplica en cada arranque, sin programas ni drivers de núcleo); el de la gráfica, en su herramienta. Valores de partida para tus componentes:' 2 'Gray'
-        $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { Get-JuicerGpuTraits $_.Name })
+        $gpus = @(Get-JuicerVideoControllers | ForEach-Object { Get-JuicerGpuTraits $_.Name })
         Write-JuicerFindings @(Get-JuicerTuneGuideFindings (Get-JuicerCpuInfo) $gpus (Test-JuicerLaptop))
         Write-Host ''
         Write-JuicerFindings @(Get-JuicerTuneCheck)
         Write-Host ''
         Write-JuicerMenu @(
             @('A', 'Apuntar lo que he aplicado', 'y comprobarlo en cada inicio de sesión'),
-            @('O', 'Olvidarlo', 'y dejar de comprobarlo')
+            @('O', 'Olvidarlo', 'y dejar de comprobarlo'),
+            @('0', 'Volver', '')
         )
         switch ((Read-JuicerChoice 'Elige, Intro para volver').ToUpperInvariant()) {
             'A' {
@@ -377,6 +533,7 @@ function Show-JuicerFineTune {
                 }
             }
             'O' { Remove-JuicerTuneRecord; Unregister-JuicerTuneWatch }
+            '0' { return }
             '' { return }
             default { Write-JuicerInvalidChoice $_ }
         }
@@ -407,6 +564,95 @@ function Show-JuicerMeasure {
     }
 }
 
+# A path typed or dragged into the console, as the folder PowerShell is in sees it: .NET file calls read
+# the process's folder, which Set-Location never changes.
+function ConvertTo-JuicerFullPath {
+    param([string]$Path)
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path.Trim('"', "'", ' '))
+}
+
+function Write-JuicerExported {
+    param([hashtable]$Config, [string]$Path)
+    Write-Host ('  Configuración guardada en {0}: {1}, {2}, {3}{4}.' -f $Path, (Format-JuicerCount @($Config.Tweaks).Count 'ajuste'), (Format-JuicerCount $Config.Toggles.Count 'preferencia'), (Format-JuicerCount @($Config.Apps).Count 'app'), $(if ($Config.Dns) { ", DNS $($Config.Dns)" } else { '' }))
+}
+
+function Show-JuicerExport {
+    Write-JuicerHeader 'Exportar la configuración'
+    Write-JuicerWrapped 'Guarda en un archivo lo que Win Juicer ha cambiado aquí, para importarlo en otro PC. Los programas de inicio y lo de cada juego no van: son de este equipo.' 2 'Gray'
+    $name = 'winjuicer-config.json'
+    $p = Read-JuicerChoice "Carpeta o archivo (Intro: $name, en el Escritorio; 0 para volver)"
+    if ($p -eq '0' -or $script:InputClosed) { return }
+    try {
+        if (-not $p) { $p = [Environment]::GetFolderPath('Desktop') }
+        $p = ConvertTo-JuicerFullPath $p
+        if (Test-Path -LiteralPath $p -PathType Container) { $p = Join-Path $p $name }
+        if ((Test-Path -LiteralPath $p) -and -not (Confirm-JuicerAction "$p ya existe. ¿Lo sustituyo?")) { return }
+        Write-JuicerExported (Export-JuicerConfig $p) $p
+        Write-JuicerWrapped 'En el otro PC: Perfiles, I.' 2 'DarkGray'
+    } catch {
+        Write-JuicerWrapped "No se pudo guardar: $_" 2 'Red'
+    }
+    Wait-JuicerKey
+}
+
+# An exported configuration, read and with what this PC will not follow already said and taken out.
+# Throws, with a sentence to show, when it is not one.
+function Read-JuicerConsoleImport {
+    param([Parameter(Mandatory)][string]$Path)
+    $cfg = Read-JuicerConfig $Path
+    if ($cfg.Unknown.Count -gt 0) { Write-Host "  Se ignora lo que esta versión no conoce: $($cfg.Unknown -join ', ')" -ForegroundColor Yellow }
+    # As in the window: an app this PC relies on (Game Bar on a dual-CCD X3D, Feedback Hub on
+    # Insider) is not removed because another PC's file says so.
+    $split = Split-JuicerImportApps $cfg.Apps (Get-JuicerHardwareProfile)
+    if ($split.Needed.Count -gt 0) { Write-Host ("  No se quitarán estas apps: tu equipo las usa.`n  " + ($split.Needed -join "`n  ")) -ForegroundColor Yellow }
+    $cfg.Apps = @($split.Keep)
+    $cfg
+}
+
+# What is still to be done of a list of tweaks and, with Config, of an imported configuration (its
+# preferences and components too): the whole list, one question for all of it and the work. Shared by
+# the command line and the menu. Returns @{ Go; Results }; Go is $false when the answer was no.
+function Invoke-JuicerChangeSet {
+    param([object[]]$Tweaks = @(), [hashtable]$Config, [switch]$Simulate, [switch]$AcceptRisk, [switch]$NoRestorePoint)
+    $journal = Read-JuicerJournal
+    $todo = @($Tweaks | Where-Object { $_ -and (Get-JuicerTweakState $_ $journal).State -in 'Pendiente', 'Parcial' })
+    $toggles = @(if ($Config) { Get-JuicerConfigToggles $Config })
+    if ($todo.Count -eq 0 -and $toggles.Count -eq 0) {
+        Write-Host '  Ya está todo aplicado.' -ForegroundColor Green
+        return @{ Go = $true; Results = @() }
+    }
+    if ($script:Interactive -and -not $Simulate) {
+        Write-Host ''
+        foreach ($t in $todo) { Write-Host "  · $($t.Title)$(if (Test-JuicerAppGone $t.Id) { ' (puede que no se pueda volver a instalar)' })" }
+        foreach ($g in $toggles) { Write-Host "  · $($g.Text)" }
+        $q = if ($Config) { '¿Aplicar esta configuración?' } else { "¿Aplicar $(Format-JuicerCount $todo.Count 'ajuste')?" }
+        if (-not (Confirm-JuicerAction $q)) { return @{ Go = $false; Results = @() } }
+    }
+    $results = @()
+    if ($todo.Count -gt 0) { $results += @(Invoke-JuicerTweakSet $todo -Simulate:$Simulate -AcceptRisk:$AcceptRisk -NoRestorePoint:$NoRestorePoint) }
+    foreach ($g in $toggles) {
+        if ($g.On -and $g.Tweak.Ask -and -not $Simulate -and -not (Confirm-JuicerCost $g.Tweak)) {
+            $results += New-JuicerResult $g.Tweak 'NoAplica' 'Saltado: has elegido no activarlo.'
+            continue
+        }
+        if ($Simulate) { $results += Invoke-JuicerTweak $g.Target -Simulate } else { $results += @(Set-JuicerToggle $g.Tweak $g.On) }
+    }
+    @{ Go = $true; Results = $results }
+}
+
+function Show-JuicerImport {
+    Write-JuicerHeader 'Importar una configuración'
+    Write-JuicerWrapped 'Aplica lo que exportaste en otro PC, o antes en éste. Primero verás la lista entera.' 2 'Gray'
+    $p = Read-JuicerChoice 'Archivo (arrástralo aquí), Intro para volver'
+    if ($p -in '', '0') { return }
+    $cfg = $null
+    try { $cfg = Read-JuicerConsoleImport (ConvertTo-JuicerFullPath $p) } catch { Write-JuicerWrapped "$_" 2 'Red'; Wait-JuicerKey; return }
+    $done = Invoke-JuicerChangeSet -Tweaks @(Get-JuicerConfigTweaks $cfg) -Config $cfg
+    if (-not $done.Go) { return }
+    if ($done.Results.Count -gt 0) { Show-JuicerResults $done.Results }
+    Wait-JuicerKey
+}
+
 function Show-JuicerProfiles {
     $descriptions = @{
         1 = 'Reparaciones y ajustes que no cuestan nada a nadie.'
@@ -426,14 +672,23 @@ function Show-JuicerProfiles {
         }
         Write-Host ''
         Write-Host '  Cada nivel incluye los anteriores. Todo se puede deshacer.' -ForegroundColor DarkGray
-        $c = Read-JuicerChoice 'Perfil (1-3), S para simular uno, Intro para volver'
-        if ($c -eq '') { return }
+        Write-Host ''
+        Write-JuicerMenu @(
+            @('E', 'Exportar', 'lo que has aplicado, a un archivo para otro PC'),
+            @('I', 'Importar', 'un archivo exportado: enseña todo lo que hay antes de aplicarlo')
+        )
+        $c = Read-JuicerChoice 'Perfil (1-3), V para simular uno (V 2), E, I, Intro para volver'
+        if ($c -in '', '0') { return }
+        if ($c -eq 'E') { Show-JuicerExport; continue }
+        if ($c -eq 'I') { Show-JuicerImport; continue }
+        # S used to be «simular» here, while in the next screen it means «sí»: nothing is done with it.
+        if ($c -match '^[sS]\s*\d?$') { $script:MenuNotice = 'Para simular ahora es V. Por ejemplo: V 2.'; continue }
         $simulate = $false
-        if ($c -match '^[sS]\s*(\d)?$') {
+        if ($c -match '^[vV]\s*(\d)?$') {
             $simulate = $true
             $c = if ($Matches[1]) { $Matches[1] } else { Read-JuicerChoice 'Qué perfil simular (1-3)' }
         }
-        if ($c -notmatch '^[123]$') { continue }
+        if ($c -notmatch '^[123]$') { Write-JuicerInvalidNumbers $c 3; continue }
         $lvl = [int]$c
         $journal = Read-JuicerJournal
         $todo = @(Get-JuicerProfile $lvl | Where-Object { (Get-JuicerTweakState $_ $journal).State -in 'Pendiente', 'Parcial' })
@@ -480,11 +735,15 @@ function Show-JuicerTweakList {
             }
         }
         Write-JuicerLegend -Advice
-        $c = Read-JuicerChoice 'Número para ver un ajuste, Intro para volver'
-        if ($c -eq '') { return }
-        $pick = Get-JuicerNumbers $c $numbered.Count
-        if ($pick.Count -ne 1) { continue }
-        Show-JuicerTweakScreen $numbered[$pick[0] - 1] $advice
+        $c = Read-JuicerChoice 'Número para ver un ajuste (o su identificador, como juegos.hags), Intro para volver'
+        if ($c -in '', '0') { return }
+        $t = Find-JuicerTweak $c
+        if (-not $t) {
+            $k = Select-JuicerListNumber $c $numbered.Count
+            if (-not $k) { continue }
+            $t = $numbered[$k - 1]
+        }
+        Show-JuicerTweakScreen $t $advice
     }
 }
 
@@ -506,6 +765,7 @@ function Show-JuicerTweakScreen {
         $c2 = Read-JuicerChoice (($opts + 'Intro volver') -join ' · ')
         if ($c2 -match '^[aA]$' -and $s.State -in 'Pendiente', 'Parcial') {
             if ($t.Level -ge 3 -and -not (Confirm-JuicerRisk $t)) { continue }
+            if ($t.Ask -and -not (Confirm-JuicerCost $t)) { continue }
             $r = if ($t.Off) { @(Set-JuicerToggle $t $true) } else { @(Invoke-JuicerTweak $t) }
             Show-JuicerResults $r
             Wait-JuicerKey
@@ -515,15 +775,17 @@ function Show-JuicerTweakScreen {
         } elseif ($c2 -match '^[xX]$' -and $inverse -and $inverse.State -in 'Pendiente', 'Parcial') {
             Show-JuicerResults @(Set-JuicerToggle $t $false)
             Wait-JuicerKey
-        } else {
+        } elseif ($c2 -in '', '0') {
             return
+        } else {
+            Write-JuicerInvalidChoice $c2
         }
     }
 }
 
 function Show-JuicerStartup {
     while ($true) {
-        Write-JuicerHeader 'Programas de inicio'
+        Write-JuicerHeader 'Programas de inicio' -Loading
         Write-Host '  Leyendo…' -ForegroundColor DarkGray
         # On first, then the ones Windows measured slowing the boot (slowest first).
         $items = @(Get-JuicerStartupReview | Sort-Object { -not $_.Enabled }, { -[double]$_.BootDelay }, { $_.Name })
@@ -548,11 +810,12 @@ function Show-JuicerStartup {
         }
         Write-Host ''
         if (@($items | Where-Object { $_.BootDelay }).Count -gt 0) { Write-JuicerWrapped '«+N s»: lo que Windows midió que ese programa retrasó el arranque en los últimos 30 días. Sin cifra, Windows no ha registrado retraso.' 2 'DarkGray' }
-        Write-JuicerWrapped 'Desactivar no borra nada: es el mismo interruptor del Administrador de tareas. Las apps de la Tienda que arrancan solas se gestionan en Configuración > Aplicaciones > Inicio.' 2 'DarkGray'
-        $junk = @($items | Where-Object { $_.Enabled -and $_.Verdict -eq 'Prescindible' })
+        Write-JuicerWrapped 'Desactivar no borra nada: es el mismo interruptor del Administrador de tareas. Las apps de la Tienda salen en la lista, pero se cambian en Configuración > Aplicaciones > Inicio.' 2 'DarkGray'
+        # Store apps out: Win Juicer cannot switch them, and the prompt would promise more than it does.
+        $junk = @($items | Where-Object { $_.Enabled -and $_.Verdict -eq 'Prescindible' -and -not $_.ReadOnly })
         $prompt = if ($junk.Count -gt 0) { "Números para activar o desactivar (ej. 2,5,7), P para desactivar los $($junk.Count) prescindibles, Intro para volver" } else { 'Números para activar o desactivar (ej. 2,5,7), Intro para volver' }
         $c = Read-JuicerChoice $prompt
-        if ($c -eq '') { return }
+        if ($c -in '', '0') { return }
         $results = @()
         if ($c -match '^[pP]$' -and $junk.Count -gt 0) {
             foreach ($i in $junk) { $results += Set-JuicerStartupItem $i $false }
@@ -564,29 +827,55 @@ function Show-JuicerStartup {
             $i = $items[$k - 1]
             $results += Set-JuicerStartupItem $i (-not $i.Enabled)
         }
+        Write-JuicerInvalidNumbers $c $items.Count
         if ($results.Count -gt 0) { Show-JuicerResults $results; Wait-JuicerKey }
     }
+}
+
+# The task that optimizes the new games at sign-in, on or off: -MantenerJuegos and its option in Juegos.
+function Set-JuicerConsoleUpkeep {
+    param([bool]$On)
+    if ($On) {
+        [void](Register-JuicerUpkeep)
+        Write-JuicerWrapped 'Activado: al iniciar sesión, los juegos nuevos se optimizan solos y los límites siguen a tu monitor.' 2 'Green'
+    } else {
+        [void](Unregister-JuicerUpkeep)
+        Write-JuicerWrapped 'Desactivado.' 2 'Green'
+    }
+}
+
+function Show-JuicerUpkeep {
+    Write-JuicerHeader 'Optimizar solos los juegos nuevos'
+    $on = Test-JuicerUpkeep
+    Write-JuicerWrapped 'Una tarea de Windows pone, cada vez que inicias sesión, el frame pacer (y la gráfica dedicada, si hay dos) a los juegos que instalaste desde la última vez, y recalcula los ritmos si cambias de monitor. No se queda en marcha.' 2 'Gray'
+    if (-not (Confirm-JuicerAction $(if ($on) { 'Está activado. ¿Lo desactivo?' } else { 'Está desactivado. ¿Lo activo?' }))) { return }
+    try { Set-JuicerConsoleUpkeep (-not $on) } catch { Write-JuicerWrapped "No se pudo cambiar: $_" 2 'Red' }
+    Wait-JuicerKey
 }
 
 function Show-JuicerGames {
     while ($true) {
         Write-JuicerHeader 'Juegos'
         Write-JuicerMenu @(
-            @('0', 'Tus juegos', 'los encuentra solos: frame pacer y GPU en un paso'),
-            @('1', 'Exclusiones de Defender', 'cargas más rápidas en tus bibliotecas (Extremo)'),
-            @('2', 'Configurar un juego', 'GPU potente y prioridad por encima de lo normal para un .exe'),
-            @('3', 'Juegos configurados', 'ver y deshacer'),
-            @('4', 'Medir FPS y frametimes', 'media, 1 % bajo, tirones y qué limita, con PresentMon'),
-            @('5', 'Frame pacer', 'un ritmo por juego que se aplica solo, según tu monitor, y se calibra')
+            @('1', 'Tus juegos', 'los encuentra solos: frame pacer y GPU en un paso'),
+            @('2', 'Frame pacer', 'un ritmo por juego que se aplica solo, según tu monitor, y se calibra'),
+            @('3', 'Medir FPS y frametimes', 'media, 1 % bajo, tirones y qué limita, con PresentMon'),
+            @('4', 'Configurar un juego', 'GPU potente y prioridad por encima de lo normal para un .exe'),
+            @('5', 'Juegos configurados', 'ver y deshacer'),
+            @('6', 'Exclusiones de Defender', 'cargas más rápidas en tus bibliotecas (Extremo)'),
+            @('7', 'Optimizar solos los juegos nuevos', $(if (Test-JuicerUpkeep) { 'ahora: activado' } else { 'ahora: desactivado' })),
+            @('0', 'Volver', '')
         )
         $c = Read-JuicerChoice 'Elige, Intro para volver'
         switch ($c) {
-            '0' { Show-JuicerGameList }
-            '1' { Show-JuicerDefenderLibraries }
-            '2' { Show-JuicerConfigureGame }
-            '3' { Show-JuicerConfiguredGames }
-            '4' { Show-JuicerFrameMeasure }
-            '5' { Show-JuicerLimiter }
+            '1' { Show-JuicerGameList }
+            '2' { Show-JuicerLimiter }
+            '3' { Show-JuicerFrameMeasure }
+            '4' { Show-JuicerConfigureGame }
+            '5' { Show-JuicerConfiguredGames }
+            '6' { Show-JuicerDefenderLibraries }
+            '7' { Show-JuicerUpkeep }
+            '0' { return }
             '' { return }
             default { Write-JuicerInvalidChoice $_ }
         }
@@ -612,7 +901,7 @@ function Write-JuicerGameList {
 function Show-JuicerGameList {
     $showHidden = $false
     while ($true) {
-        Write-JuicerHeader 'Tus juegos'
+        Write-JuicerHeader 'Tus juegos' -Loading
         Write-Host '  Buscando juegos…' -ForegroundColor DarkGray
         $all = @(Get-JuicerGameStatus @(Get-JuicerGames -IncludeHidden))
         $hiddenCount = @($all | Where-Object { $_.Hidden }).Count
@@ -627,13 +916,13 @@ function Show-JuicerGameList {
         Write-JuicerWrapped 'Elige juegos por número (1,3,5-8, o «t» para todos) y luego qué hacer. «Optimizar» pone el límite de FPS para tu monitor y, con dos gráficas, la dedicada; se aplica solo cada vez que los abras.' 2 'Gray'
         if ($hiddenCount -gt 0) { Write-JuicerWrapped $(if ($showHidden) { 'O: volver a ocultar los ocultos.' } else { "O: mostrar los $hiddenCount ocultos." }) 2 'DarkGray' }
         $pick = Read-JuicerChoice 'Juegos (Intro para volver)'
-        if (-not $pick) { return }
-        if ($pick -match '^[oO]$' -and $hiddenCount -gt 0) { $showHidden = -not $showHidden; continue }
-        if ($games.Count -eq 0) { continue }
-        $nums = if ($pick -match '^[tT]') { 1..$games.Count } else { Get-JuicerNumbers $pick $games.Count }
-        if (@($nums).Count -eq 0) { continue }
+        if ($pick -in '', '0') { return }
+        if ($pick -eq 'O' -and $hiddenCount -gt 0) { $showHidden = -not $showHidden; continue }
         # «t» is every game that counts: the hidden ones stay out even when they are shown.
-        $sel = if ($pick -match '^[tT]') { @($games | Where-Object { -not $_.Hidden }) } else { @($nums | ForEach-Object { $games[$_ - 1] }) }
+        $every = $pick -in 't', 'todos'
+        $sel = @(if ($every) { $games | Where-Object { -not $_.Hidden } } else { Get-JuicerNumbers $pick $games.Count | ForEach-Object { $games[$_ - 1] } })
+        if ($every -and $sel.Count -eq 0) { $script:MenuNotice = '«t» no cuenta los ocultos, y no hay otros.'; continue }
+        if (-not $every) { Write-JuicerInvalidNumbers $pick $games.Count }
         if ($sel.Count -eq 0) { continue }
         Write-JuicerMenu @(
             @('H', 'No es un juego: ocultar', 'lo saca de esta lista y de «Optimizar todos»; no borra nada'),
@@ -642,9 +931,11 @@ function Show-JuicerGameList {
             @('F', 'Sólo límite de FPS', 'el recomendado o el que digas'),
             @('P', 'Prioridad por encima de lo normal', 'no «alta»: con alta, el equipo se puede congelar'),
             @('Q', 'Quitar lo de Win Juicer', 'límite, GPU y prioridad'),
-            @('C', 'Consejos', 'qué poner dentro de cada juego para tu gráfica y tu monitor')
+            @('C', 'Consejos', 'qué poner dentro de cada juego para tu gráfica y tu monitor'),
+            @('0', 'Volver', 'a la lista')
         )
         $key = (Read-JuicerChoice).ToUpperInvariant()
+        if ($key -in '', '0') { continue }
         if ($key -eq 'C') {
             foreach ($g in $sel) {
                 Write-Host ''
@@ -667,8 +958,23 @@ function Show-JuicerGameList {
         if ($what -eq 'Fps') { $fps = Read-JuicerFpsInput }
         # Games picked one by one are what the user asked for, even one Win
         # Juicer protected after it failed; «t» (all of them) leaves those alone.
-        Show-JuicerResults @(Invoke-JuicerGameSetup $sel $what $fps -Force:($pick -notmatch '^[tT]'))
+        Show-JuicerResultsAndWait @(Invoke-JuicerGameSetup $sel $what $fps -Force:(-not $every))
     }
+}
+
+# How a game has gone from one measurement to the next: a bar for each 1 % low. Only of those taken as
+# the last one was: another cap or another resolution would tell another story.
+function Write-JuicerGameTrend {
+    param([Parameter(Mandatory)][string]$Exe)
+    $t = $null
+    try { $t = Get-JuicerGameTrend $Exe } catch { Write-JuicerLog "Sin historial de ${Exe}: $_"; return }
+    $low = @($t.Points | Where-Object { $_ -and $_.Comparable -and [double]$_.Low1 -gt 0 } | ForEach-Object { [double]$_.Low1 })
+    if ($low.Count -ge 2) {
+        Write-Host ''
+        Write-JuicerWrapped ('Cómo ha ido este juego: 1 % bajo de tus {0} medidas comparables, de la más antigua ({1:N0} FPS) a la última ({2:N0} FPS).' -f $low.Count, $low[0], $low[-1]) 4 'Gray'
+        Write-Host ('    ' + (Format-JuicerSparkline $low)) -ForegroundColor Cyan
+    }
+    if ($t.Summary) { Write-JuicerWrapped $t.Summary 4 'Gray' }
 }
 
 # Everything the pacer knows about one game, for the console: the anti-cheat
@@ -682,6 +988,11 @@ function Write-JuicerGamePacerInfo {
     $name = if ($Game.Name) { [string]$Game.Name } else { $exe }
     Write-Host ''
     Write-Host "  $name ($exe)" -ForegroundColor White
+    # A program many others run with (Java): no rate and no priority, and nothing here would be about this game.
+    if (Test-JuicerSharedExe $exe) {
+        Write-JuicerWrapped (Get-JuicerSharedExeNote $exe) 4 'Yellow'
+        return
+    }
     $backend = Get-JuicerFpsBackend
     $ac = ''
     try { $ac = Get-JuicerGameAntiCheat $(if ($Game.Dir) { [string]$Game.Dir } else { '' }) $exe } catch { Write-JuicerLog "Sin antitrampas de ${exe}: $_" }
@@ -707,6 +1018,7 @@ function Write-JuicerGamePacerInfo {
     $applied = Format-JuicerPacerApplied $exe -Console
     if ($applied) { Write-Host ''; Write-JuicerWrapped $applied 4 'Gray' }
     if (Test-JuicerPacerMinimal $exe) { Write-JuicerWrapped 'Modo prudente activado: sólo el límite de FPS.' 4 'Gray' }
+    Write-JuicerGameTrend $exe
     # Never measured: say how, and offer it.
     if (-not (Get-JuicerPreviousFrameResult $exe)) {
         Write-JuicerWrapped 'Todavía no has medido este juego: medirlo dice si tu PC sostiene el ritmo y qué lo limita.' 4 'DarkGray'
@@ -743,18 +1055,32 @@ function Invoke-JuicerNvRestoreCli {
 function Show-JuicerLimiter {
     # What waited for a game to close, what an older recipe left behind, and
     # a game that started failing after it was optimized.
-    $fixes = @(@(Invoke-JuicerPacerPending) + @(Repair-JuicerGameSetups) | Where-Object { $_.Outcome -in 'Aplicado', 'Deshecho', 'Error' })
-    $safety = Update-JuicerGameSafety
+    $fixes = @()
+    $safety = @{ Protected = @(); Warned = @() }
+    try {
+        $fixes = @(@(Invoke-JuicerPacerPending) + @(Repair-JuicerGameSetups) | Where-Object { $_.Outcome -in 'Aplicado', 'Deshecho', 'Error' })
+        $safety = Update-JuicerGameSafety
+    } catch {
+        # Its file was busy (another copy of Win Juicer, an antivirus): the same will be done the next time.
+        Write-JuicerLog "Frame pacer, al abrir su menú: $_"
+    }
     while ($true) {
         Write-JuicerHeader 'Frame pacer'
         if ($fixes.Count -gt 0) { Show-JuicerResults $fixes; $fixes = @() }
         foreach ($p in @($safety.Protected)) { Write-JuicerWrapped (Format-JuicerSafeNote (Get-JuicerGameSafe $p.Exe) $p.Name) 2 'Yellow'; Write-Host '' }
-        $safety = @{ Protected = @() }
-        $waiting = @(Get-JuicerPacerPending)
+        foreach ($p in @($safety.Warned)) {
+            $w = Format-JuicerSafetyWarning $p
+            Write-JuicerFindings @(New-JuicerFinding 'Juegos' $(if ($p.Worse) { 'Medio' } else { 'Info' }) $w.Title $w.Detail)
+            Write-JuicerWrapped 'En este menú: T es el modo prudente y Q le quita el frame pacer.' 5 'DarkGray'
+            Write-Host ''
+        }
+        $safety = @{ Protected = @(); Warned = @() }
+        $pacer = $null
+        try { $pacer = Read-JuicerPacer } catch { Write-JuicerWrapped "$_" 2 'Yellow'; Wait-JuicerKey; return }
+        $waiting = @($pacer.Pending.Keys)
         if ($waiting.Count -gt 0) { Write-JuicerWrapped "Esperando a que cierres $($waiting -join ', '): Win Juicer no toca el perfil de un juego abierto. Se aplicará la próxima vez que abras este menú con el juego cerrado." 2 'Yellow' }
         $m = $null
         try { $m = Get-JuicerPrimaryMonitor } catch { Write-JuicerLog "Sin monitor: $_" }
-        $pacer = Read-JuicerPacer
         $backend = Get-JuicerFpsBackend
         Write-JuicerWrapped ('Marca el ritmo con: ' + (Format-JuicerFpsBackend $backend) + '.' + $(if (-not $backend) { ' Instálalo desde «Instalar programas» (9) del menú principal.' } else { '' })) 2 'Gray'
         if ($m) {
@@ -789,9 +1115,7 @@ function Show-JuicerLimiter {
             }
         }
         if ($n -eq 0) { Write-Host '  Ningún juego con frame pacer todavía.' -ForegroundColor DarkGray }
-        $allMonitors = @()
-        try { $allMonitors = @(Get-JuicerMonitors) } catch { Write-JuicerLog "Sin monitores: $_" }
-        $conflicts = @(Get-JuicerPacerConflicts $otherLimiters (Get-JuicerFpsBackend) $limits $m $gpuVendor $allMonitors)
+        $conflicts = @(Get-JuicerPacerConflictsHere)
         if ($conflicts.Count -gt 0) { Write-Host ''; Write-JuicerFindings $conflicts }
         Write-Host ''
         Write-JuicerMenu @(
@@ -807,20 +1131,21 @@ function Show-JuicerLimiter {
             @('R', 'Recalcular los ritmos', 'con el modo y la frecuencia de ahora'),
             @('G', 'Ver un juego', 'qué se ha puesto, por qué ese ritmo, qué lo limita y si tiene antitrampas'),
             @('T', 'Modo prudente de un juego', 'sólo el límite, sin tocar la V-Sync ni la cola de fotogramas'),
-            @('N', 'Restaurar los perfiles de NVIDIA', 'la copia que se hizo antes del primer cambio (sustituye todos los perfiles)')
+            @('N', 'Restaurar los perfiles de NVIDIA', 'la copia que se hizo antes del primer cambio (sustituye todos los perfiles)'),
+            @('0', 'Volver', '')
         )
         switch ((Read-JuicerChoice 'Elige, Intro para volver').ToUpperInvariant()) {
             'A' {
                 $exe = Read-JuicerChoice 'Nombre del .exe (por ejemplo cs2.exe)'
-                if (-not $exe) { continue }
+                if ($exe -in '', '0') { continue }
                 $fps = Read-JuicerFpsInput
-                Show-JuicerResults @(if ($fps -gt 0) { Set-JuicerPacerFps $exe $fps $m } else { Add-JuicerFpsLimit $exe 0 $m })
+                Show-JuicerResultsAndWait @(if ($fps -gt 0) { Set-JuicerPacerFps $exe $fps $m } else { Add-JuicerFpsLimit $exe 0 $m })
             }
-            'M' { Show-JuicerResults @(foreach ($g in @(Get-JuicerUnlimitedGames)) { Add-JuicerFpsLimit $g }) }
+            'M' { Show-JuicerResultsAndWait @(foreach ($g in @(Get-JuicerUnlimitedGames)) { Add-JuicerFpsLimit $g }) }
             'C' {
-                $q = Read-JuicerChoice 'Número del juego'
-                if (-not ($q -match '^\d+$' -and [int]$q -ge 1 -and [int]$q -le $limits.Count)) { continue }
-                $calExe = $limits[[int]$q - 1].Exe
+                $q = Read-JuicerListNumber $limits.Count
+                if (-not $q) { continue }
+                $calExe = $limits[$q - 1].Exe
                 Write-JuicerWrapped $script:CalibrateAdvice 2 'Gray'
                 $secs = Read-JuicerCalibrateSeconds
                 try {
@@ -836,15 +1161,18 @@ function Show-JuicerLimiter {
                 Wait-JuicerKey
             }
             'P' {
-                $q = Read-JuicerChoice 'Número del juego'
-                if (-not ($q -match '^\d+$' -and [int]$q -ge 1 -and [int]$q -le $limits.Count)) { continue }
+                $q = Read-JuicerListNumber $limits.Count
+                if (-not $q) { continue }
                 Write-JuicerWrapped 'Fluidez: el ritmo más estable dentro de lo que el monitor enseña entero. Latencia: al calibrar, si el juego da para el doble de los Hz o más, sube ahí sin sincronización vertical (con cortes de imagen); para juegos competitivos.' 2 'Gray'
-                $p = @{ 'F' = 'Fluidez'; 'L' = 'Latencia' }[(Read-JuicerChoice 'F = fluidez, L = latencia').ToUpperInvariant()]
-                if ($p) { Show-JuicerResults @(Set-JuicerPacerPriority $limits[[int]$q - 1].Exe $p $m) }
+                $a = Read-JuicerChoice 'F = fluidez, L = latencia'
+                $p = @{ 'F' = 'Fluidez'; 'L' = 'Latencia' }[$a.ToUpperInvariant()]
+                if (-not $p) { Write-JuicerInvalidChoice $a; continue }
+                Show-JuicerResultsAndWait @(Set-JuicerPacerPriority $limits[$q - 1].Exe $p $m)
             }
             'Q' {
-                $q = Read-JuicerChoice 'Número'
-                if ($q -match '^\d+$' -and [int]$q -ge 1 -and [int]$q -le $limits.Count) { Show-JuicerResults @(Undo-JuicerTweak $limits[[int]$q - 1].Id) }
+                $q = Read-JuicerListNumber $limits.Count
+                # With the game open it waits for it to close, as in the window.
+                if ($q) { Show-JuicerResultsAndWait @(Undo-JuicerEntry $limits[$q - 1].Id) }
             }
             'U' {
                 if (-not $m) { Write-JuicerWrapped 'No se pudo leer el monitor.' 2 'Yellow'; Wait-JuicerKey; continue }
@@ -852,11 +1180,10 @@ function Show-JuicerLimiter {
                 $keys = @($modes.Keys)
                 Write-Host ''
                 for ($i = 0; $i -lt $keys.Count; $i++) { Write-Host ('  {0}. {1}' -f ($i + 1), $modes[$keys[$i]]) }
-                $q = Read-JuicerChoice 'Número'
-                if ($q -match '^\d+$' -and [int]$q -ge 1 -and [int]$q -le $keys.Count) {
-                    [void](Set-JuicerMonitorMode $m $keys[[int]$q - 1])
-                    if ($limits.Count -gt 0 -and (Confirm-JuicerAction '¿Recalcular con este modo el ritmo de los juegos que ya lo tienen?')) { Show-JuicerResults @(Update-JuicerFpsLimits $m) }
-                }
+                $q = Read-JuicerListNumber $keys.Count 'Número'
+                if (-not $q) { continue }
+                [void](Set-JuicerMonitorMode $m $keys[$q - 1])
+                if ($limits.Count -gt 0 -and (Confirm-JuicerAction '¿Recalcular con este modo el ritmo de los juegos que ya lo tienen?')) { Show-JuicerResultsAndWait @(Update-JuicerFpsLimits $m) }
             }
             'D' {
                 if (-not $m) { Write-JuicerWrapped 'No se pudo leer el monitor.' 2 'Yellow'; Wait-JuicerKey; continue }
@@ -864,8 +1191,8 @@ function Show-JuicerLimiter {
                 Write-Host '  1. Según su nombre (automático)'
                 Write-Host '  2. Sí, es OLED'
                 Write-Host '  3. No, no es OLED'
-                $q = Read-JuicerChoice 'Número'
-                if ($q -in '1', '2', '3') { [void](Set-JuicerMonitorOled $m $(switch ($q) { '2' { $true } '3' { $false } default { $null } })) }
+                $q = Read-JuicerListNumber 3 'Número'
+                if ($q) { [void](Set-JuicerMonitorOled $m $(switch ($q) { 2 { $true } 3 { $false } default { $null } })) }
             }
             'E' {
                 $engines = @(Get-JuicerPacerEngines)
@@ -873,15 +1200,21 @@ function Show-JuicerLimiter {
                 Write-Host '  1. Automático (el driver si hay NVIDIA)'
                 Write-Host ('  2. Driver de NVIDIA{0}' -f $(if ($engines -notcontains 'nvidia') { ' (no disponible)' } else { '' }))
                 Write-Host ('  3. RivaTuner, admite décimas{0}' -f $(if ($engines -notcontains 'rtss') { ' (no instalado)' } else { '' }))
-                $q = Read-JuicerChoice 'Número'
-                $e = @{ '1' = 'Auto'; '2' = 'nvidia'; '3' = 'rtss' }[$q]
-                if (-not $e) { continue }
-                try { Show-JuicerResults @(Set-JuicerPacerEngine $e $m) } catch { Write-JuicerWrapped "$_" 2 'Yellow'; Wait-JuicerKey }
+                $q = Read-JuicerListNumber 3 'Número'
+                if (-not $q) { continue }
+                try {
+                    $moved = @(Set-JuicerPacerEngine (@('Auto', 'nvidia', 'rtss')[$q - 1]) $m)
+                    Write-JuicerWrapped "Motor del frame pacer: $(Format-JuicerFpsBackend (Get-JuicerFpsBackend))." 2 'Green'
+                    if ($moved.Count -gt 0) { Show-JuicerResults $moved }
+                } catch {
+                    Write-JuicerWrapped "$_" 2 'Yellow'
+                }
+                Wait-JuicerKey
             }
             'G' {
-                $q = Read-JuicerChoice 'Número del juego'
-                if (-not ($q -match '^\d+$' -and [int]$q -ge 1 -and [int]$q -le $limits.Count)) { continue }
-                $one = $limits[[int]$q - 1]
+                $q = Read-JuicerListNumber $limits.Count
+                if (-not $q) { continue }
+                $one = $limits[$q - 1]
                 # The gallery knows its folder (anti-cheat); a game added by name only has none.
                 $game = @(Get-JuicerGames -IncludeHidden | Where-Object { $_.ExeName -eq $one.Exe }) | Select-Object -First 1
                 if (-not $game) { $game = @{ ExeName = $one.Exe; Name = $one.Exe; Dir = ''; Exe = $one.Exe } }
@@ -889,9 +1222,9 @@ function Show-JuicerLimiter {
                 Wait-JuicerKey
             }
             'T' {
-                $q = Read-JuicerChoice 'Número del juego'
-                if (-not ($q -match '^\d+$' -and [int]$q -ge 1 -and [int]$q -le $limits.Count)) { continue }
-                $one = $limits[[int]$q - 1].Exe
+                $q = Read-JuicerListNumber $limits.Count
+                if (-not $q) { continue }
+                $one = $limits[$q - 1].Exe
                 $on = -not (Test-JuicerPacerMinimal $one)
                 Write-JuicerWrapped 'Modo prudente: el frame pacer pone sólo el límite de FPS y deja la V-Sync y la cola de fotogramas como las ponga el juego. Para un juego que se congela o se cierra con la receta completa.' 2 'Gray'
                 if (Confirm-JuicerAction "¿$(if ($on) { 'Activar' } else { 'Quitar' }) el modo prudente de ${one}?") {
@@ -901,8 +1234,13 @@ function Show-JuicerLimiter {
                 }
             }
             'N' { [void](Invoke-JuicerNvRestoreCli); Wait-JuicerKey }
-            'O' { Clear-JuicerPacerCalibration; Show-JuicerResults @(Update-JuicerFpsLimits $m) }
-            'R' { Show-JuicerResults @(Update-JuicerFpsLimits $m) }
+            'O' {
+                Clear-JuicerPacerCalibration
+                Write-JuicerWrapped 'Calibraciones olvidadas.' 2 'Green'
+                Show-JuicerResultsAndWait @(Update-JuicerFpsLimits $m)
+            }
+            'R' { Show-JuicerResultsAndWait @(Update-JuicerFpsLimits $m) }
+            '0' { return }
             '' { return }
             default { Write-JuicerInvalidChoice $_ }
         }
@@ -953,7 +1291,9 @@ function Show-JuicerFrameMeasure {
     Write-Host ''
     $s = Read-JuicerChoice 'Segundos de medida (Intro = 60)'
     $secs = 60
-    if ($s -match '^\d+$' -and [int]$s -ge 10 -and [int]$s -le 600) { $secs = [int]$s }
+    # Four digits at most: a longer one is no number of seconds, and [int] would end the menu with an error.
+    if ($s -match '^\d{1,4}$' -and [int]$s -ge 10 -and [int]$s -le 600) { $secs = [int]$s }
+    elseif ($s) { Write-JuicerWrapped "Tiene que ser un número de 10 a 600: se medirán $secs segundos." 2 'Yellow' }
     try {
         $f = @(Invoke-JuicerFrameCapture -Seconds $secs -Delay 10 -OnStatus ${function:Write-JuicerStatusLine})
         Write-Host ''
@@ -982,10 +1322,11 @@ function Show-JuicerDefenderLibraries {
     Write-JuicerWrapped ('Qué ganas: ' + (New-JuicerDefenderTweak 'x').Gain) 2
     Write-JuicerWrapped ('Qué cuesta: ' + (New-JuicerDefenderTweak 'x').Cost) 2 'Yellow'
     $c = Read-JuicerChoice 'Números a excluir, o una ruta; Intro para volver'
-    if ($c -eq '') { return }
+    if ($c -in '', '0') { return }
     $chosen = @()
     if ($c -match '^[\d,\s-]+$') {
         foreach ($k in (Get-JuicerNumbers $c $tweaks.Count)) { $chosen += $tweaks[$k - 1] }
+        Write-JuicerInvalidNumbers $c $tweaks.Count
     } else {
         $path = $c.Trim('"', ' ')
         if (-not (Test-Path -LiteralPath $path -PathType Container)) { Write-Host '  Esa carpeta no existe.' -ForegroundColor Red; Wait-JuicerKey; return }
@@ -1014,15 +1355,21 @@ function Show-JuicerConfigureGame {
     $exe = (Resolve-Path -LiteralPath $exe).ProviderPath
     $results = @()
     foreach ($t in @((New-JuicerGpuTweak $exe), (New-JuicerPriorityTweak $exe))) {
-        Write-JuicerHeader 'Configurar un juego'
+        # Said under the next header: the next one clears the screen at once.
         if ($t.Id -like 'juego:gpu:*' -and (Get-JuicerGpuCount) -lt 2) {
-            Write-JuicerWrapped 'Sólo hay una tarjeta gráfica: elegir GPU no cambia nada aquí, así que lo salto.' 2 'DarkGray'
+            $script:MenuNotice = 'Sólo hay una tarjeta gráfica: elegir GPU no cambia nada aquí, así que lo salto.'
             continue
         }
+        if ($t.Id -like 'juego:prioridad:*' -and (Test-JuicerSharedExe $exe)) {
+            $script:MenuNotice = Get-JuicerSharedExeNote $exe
+            continue
+        }
+        Write-JuicerHeader 'Configurar un juego'
         Show-JuicerTweakDetail $t (Get-JuicerTweakState $t)
         if (Confirm-JuicerAction '¿Aplicar?') { $results += Invoke-JuicerTweak $t }
     }
-    if ($results.Count -gt 0) { Show-JuicerResults $results }
+    if ($results.Count -eq 0) { return }
+    Show-JuicerResults $results
     Wait-JuicerKey
 }
 
@@ -1033,13 +1380,15 @@ function Show-JuicerConfiguredGames {
     $n = 0
     foreach ($e in $entries) { $n++; Write-Host ('  {0,3}  {1}' -f $n, $e.Title) }
     $c = Read-JuicerChoice 'Números a deshacer, Intro para volver'
-    if ($c -eq '') { return }
+    if ($c -in '', '0') { return }
     # A frame pacer goes through Remove-JuicerFpsLimit (as in the window): it also clears its
     # pending state and waits for the game to close if it is open; a plain Undo would not.
     $results = @(Get-JuicerNumbers $c $entries.Count | ForEach-Object {
             $id = [string]$entries[$_ - 1].Id
             if ($id -like 'fps:*') { Remove-JuicerFpsLimit $id.Substring(4) } else { Undo-JuicerTweak $id }
         })
+    Write-JuicerInvalidNumbers $c $entries.Count
+    if ($results.Count -eq 0) { return }
     Show-JuicerResults $results
     Wait-JuicerKey
 }
@@ -1052,8 +1401,10 @@ function Show-JuicerMaintenance {
             @('2', 'Optimizar unidades', 'TRIM en SSD, desfragmentar en disco duro'),
             @('3', 'Limpiar componentes', 'versiones antiguas de Windows (WinSxS); tarda'),
             @('4', 'Reparar Windows', 'DISM y SFC; tarda bastante'),
-            @('5', 'Restablecer la red', 'Winsock y TCP/IP: «conectado, sin internet»; pide reiniciar'),
-            @('6', 'Restablecer Windows Update', 'cuando se atasca descargando o falla siempre igual')
+            @('5', 'Restablecer la red', 'Winsock y TCP/IP: «conectado, sin internet»; borra IP y DNS puestos a mano, guarda copia y pide reiniciar'),
+            @('6', 'Restablecer Windows Update', 'cuando se atasca descargando o falla siempre igual'),
+            @('7', 'Crear un punto de restauración', 'el de Windows, antes de cambiar algo por tu cuenta'),
+            @('0', 'Volver', '')
         )
         Write-Host ''
         Write-JuicerWrapped 'Nada de esto se puede deshacer, por eso sólo borra lo que Windows regenera o ya no usa. La caché de shaders y Prefetch no se tocan: vaciarlas hace que la próxima partida tenga tirones.' 2 'DarkGray'
@@ -1064,7 +1415,7 @@ function Show-JuicerMaintenance {
                 Write-Host '  Calculando cuánto se liberaría (no borra nada todavía)…' -ForegroundColor DarkGray
                 $preview = Get-JuicerCleanupPreview
                 foreach ($l in (Format-JuicerCleanupPreview $preview)) { Write-JuicerWrapped $l 2 'Gray' }
-                if (-not (Confirm-JuicerAction '¿Limpiar esto? No se puede deshacer')) { continue }
+                if (-not (Confirm-JuicerAction 'No se puede deshacer. ¿Limpiar esto?')) { continue }
                 Write-Host ''
                 $total = [int64]0
                 foreach ($r in (Invoke-JuicerCleanup)) {
@@ -1080,7 +1431,7 @@ function Show-JuicerMaintenance {
             '2' {
                 Write-JuicerHeader 'Optimizar unidades'
                 $warn = Get-JuicerOptimizeWarning
-                if ($warn -and -not (Confirm-JuicerAction "$warn ¿Seguir")) { continue }
+                if ($warn -and -not (Confirm-JuicerAction "$warn ¿Seguir?")) { continue }
                 foreach ($r in (Invoke-JuicerDriveOptimize)) {
                     $color = if ($r.Ok) { 'Green' } else { 'Red' }
                     Write-Host ('  {0} {1,-12} {2}' -f $r.Drive, $r.Media, $(if ($r.Ok) { 'hecho' } else { $r.Message })) -ForegroundColor $color
@@ -1091,18 +1442,37 @@ function Show-JuicerMaintenance {
             '4' { Write-JuicerHeader 'Reparar Windows'; [void](Invoke-JuicerSystemRepair); Wait-JuicerKey }
             '5' {
                 Write-JuicerHeader 'Restablecer la red'
-                if (Confirm-JuicerAction 'Se perderán las configuraciones de Winsock de VPN y cortafuegos antiguos. ¿Seguir') {
-                    foreach ($r in (Invoke-JuicerNetworkReset)) { Write-Host ('  {0} {1}' -f $(if ($r.Ok) { '[ok]' } else { '[!!]' }), $r.Step) -ForegroundColor $(if ($r.Ok) { 'Green' } else { 'Red' }) }
-                    Write-JuicerWrapped 'Reinicia el equipo para completar.' 2 'Yellow'
+                Write-JuicerWrapped (Get-JuicerNetResetWarning) 2 'Yellow'
+                if (-not (Confirm-JuicerAction '¿Restablecer la red?')) { continue }
+                Write-Host ''
+                $steps = @(Invoke-JuicerNetworkReset)
+                Write-JuicerSteps $steps
+                # Only the copy, and it failed: nothing has been changed. Going on without it is theirs to say.
+                if ($steps.Count -eq 1 -and -not $steps[0].Ok) {
+                    if (-not (Confirm-JuicerAction '¿Seguir sin copia?')) { continue }
+                    Write-Host ''
+                    Write-JuicerSteps @(Invoke-JuicerNetworkReset -WithoutCopy)
                 }
+                Write-JuicerWrapped 'Reinicia el equipo para completar.' 2 'Yellow'
                 Wait-JuicerKey
             }
             '6' {
                 Write-JuicerHeader 'Restablecer Windows Update'
-                foreach ($r in (Invoke-JuicerUpdateReset)) { Write-Host ('  {0} {1}' -f $(if ($r.Ok) { '[ok]' } else { '[!!]' }), $r.Step) -ForegroundColor $(if ($r.Ok) { 'Green' } else { 'Red' }) }
+                Write-JuicerWrapped (Get-JuicerUpdateResetWarning) 2 'Yellow'
+                if (-not (Confirm-JuicerAction '¿Restablecer Windows Update?')) { continue }
+                Write-Host ''
+                Write-JuicerSteps @(Invoke-JuicerUpdateReset)
                 Write-JuicerWrapped 'Las carpetas antiguas quedan renombradas como .old-fecha: sólo se guarda la última copia, la anterior se borra.' 2 'DarkGray'
                 Wait-JuicerKey
             }
+            '7' {
+                Write-JuicerHeader 'Crear un punto de restauración'
+                Write-Host '  Creando punto de restauración…' -ForegroundColor DarkGray
+                $rp = New-JuicerRestorePoint
+                Write-JuicerWrapped $rp.Message 2 $(if ($rp.Ok) { 'Green' } else { 'Yellow' })
+                Wait-JuicerKey
+            }
+            '0' { return }
             '' { return }
             default { Write-JuicerInvalidChoice $_ }
         }
@@ -1119,12 +1489,15 @@ function Invoke-JuicerJournalRestore {
         return $false
     }
     $readable = $true
+    $force = $false
     try { [void](Read-JuicerJournal) } catch { $readable = $false }
     if ($readable -and (Test-Path -LiteralPath (Get-JuicerJournalPath))) {
         Write-JuicerWrapped 'El diario actual se lee bien. La copia anterior es un paso más antigua: restaurarla olvida el último cambio guardado (el actual queda aparte como diario.dañado.json).' 2 'Yellow'
         if (-not (Confirm-JuicerAction '¿Restaurar la copia anterior de todos modos?')) { return $false }
+        # That yes is what it takes: without it, a journal that reads fine is left alone.
+        $force = $true
     }
-    $r = Restore-JuicerJournal
+    $r = Restore-JuicerJournal -Force:$force
     Write-JuicerWrapped $r.Message 2 $(if ($r.Ok) { 'Green' } else { 'Yellow' })
     [bool]$r.Ok
 }
@@ -1136,6 +1509,20 @@ function Write-JuicerDrift {
     if (-not $sum.Title) { return }
     Write-Host "  $($sum.Title)" -ForegroundColor Yellow
     foreach ($l in $sum.Lines) { Write-JuicerWrapped $l 4 'Gray' }
+    if ($sum.Note) { Write-JuicerWrapped $sum.Note 2 'DarkGray' }
+}
+
+# What putting that back amounts to: what was undone goes back, and what this version of Win Juicer
+# extends is completed (nobody undid it).
+function Format-JuicerDriftAction {
+    param([object[]]$Drift)
+    $all = @($Drift | Where-Object { $_ })
+    $new = @($all | Where-Object { $_.Kind -eq 'Ampliado' }).Count
+    $old = $all.Count - $new
+    $what = @()
+    if ($old -gt 0) { $what += "volver a aplicar $(Format-JuicerCount $old 'cambio')" }
+    if ($new -gt 0) { $what += "completar $(Format-JuicerCount $new 'ajuste')" }
+    $what -join ' y '
 }
 
 # Puts back what Windows undid, the same way as anything else that is applied: the Extremo
@@ -1171,13 +1558,50 @@ function Invoke-JuicerDriftCli {
     Write-JuicerDrift $drift
     if (-not $Apply -and -not $Simulate) {
         Write-Host ''
-        Write-JuicerWrapped 'Para volver a aplicarlos: WinJuicer.cmd -Revisar -Si (los Extremo, además, con -AceptoRiesgos). Con -Simular, qué cambiaría.' 2 'DarkGray'
+        $what = $(if ((Format-JuicerDriftSummary $drift).OnlyNew) { 'Para completarlos' } else { 'Para volver a aplicarlos' })
+        Write-JuicerWrapped "${what}: WinJuicer.cmd -Revisar -Si (los Extremo, además, con -AceptoRiesgos). Con -Simular, qué cambiaría." 2 'DarkGray'
         return 0
     }
     $results = @(Invoke-JuicerDriftReapply $drift -Simulate:$Simulate -AcceptRisk:$AcceptRisk -NoRestorePoint:$NoRestorePoint)
     Show-JuicerResults $results
-    if (@($results | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) { return 1 }
-    0
+    Get-JuicerExitCode $results
+}
+
+# «Deshacer todo» goes back over the journal, and these tasks are not in it. Asked apart, because
+# somebody may want to keep them; with -Si they stay, and it says how to take them away.
+function Invoke-JuicerTasksOff {
+    $tasks = @(Get-JuicerActiveTasks)
+    if ($tasks.Count -eq 0) { return }
+    # The statement and the question, as two paragraphs.
+    $said, $ask = (Format-JuicerTasksOffConfirm $tasks) -split "`n`n", 2
+    Write-Host ''
+    Write-JuicerWrapped $said 2 'Yellow'
+    if (-not $script:Interactive) {
+        $how = @($tasks | ForEach-Object { $(if ($_.Id -eq 'Upkeep') { '-MantenerJuegos Desactivar' } else { '-OlvidarAjuste' }) })
+        Write-JuicerWrapped "Para $(if ($tasks.Count -gt 1) { 'quitarlas' } else { 'quitarla' }): $($how -join ' y ')." 2 'DarkGray'
+        return
+    }
+    if (-not (Confirm-JuicerAction $ask)) { return }
+    $stuck = @(Disable-JuicerActiveTasks $tasks)
+    foreach ($t in $tasks) {
+        $bad = @($stuck | Where-Object { $_.Id -eq $t.Id })
+        if ($bad.Count -gt 0) { Write-JuicerWrapped "No se pudo quitar $($t.What): $($bad[0].Error)" 2 'Red' } else { Write-JuicerWrapped "Quitada $($t.What)." 2 'Green' }
+    }
+}
+
+# An app that the Store no longer has can never come back, so its line would stay in Deshacer for ever:
+# once trying has failed, it offers to take it off the list. Not for a failure of any other kind.
+function Invoke-JuicerGoneApps {
+    param([object[]]$Results)
+    if (-not $script:Interactive) { return }
+    foreach ($r in @($Results | Where-Object { $_ -and $_.Outcome -eq 'Error' -and [string]$_.Id -like 'app:?*' })) {
+        $id = [string]$r.Id
+        if (-not (Test-JuicerAppGone $id) -and -not ([string]$r.Message).Contains((Format-JuicerAppGone $id.Substring(4)))) { continue }
+        $app = Find-JuicerDebloatApp $id.Substring(4)
+        Write-Host ''
+        Write-JuicerWrapped "$(if ($app) { $app.Title } else { $r.Title }): Microsoft ya no ofrece esta app, así que no se puede reinstalar. Quitarla de la lista de Deshacer no cambia nada en el equipo." 2 'Yellow'
+        if (Confirm-JuicerAction '¿La quito de la lista de Deshacer?') { Show-JuicerResults @(Clear-JuicerRemovedApp -Id $id) }
+    }
 }
 
 function Show-JuicerUndo {
@@ -1188,8 +1612,9 @@ function Show-JuicerUndo {
             $journal = Read-JuicerJournal
         } catch {
             Write-JuicerWrapped "$_" 2 'Red'
-            if (Test-JuicerJournalFile (Get-JuicerJournalBackupPath)) {
-                if (Confirm-JuicerAction '¿Restauro la copia anterior del diario? El dañado queda aparte, sin borrarlo') {
+            # Only a damaged one: busy for a moment, there is nothing to restore.
+            if ($script:JournalReadKind -eq 'Dañado' -and (Test-JuicerJournalFile (Get-JuicerJournalBackupPath))) {
+                if (Confirm-JuicerAction 'El dañado queda aparte, sin borrarlo. ¿Restauro la copia anterior del diario?') {
                     if (Invoke-JuicerJournalRestore) { Wait-JuicerKey; continue }
                 }
             }
@@ -1216,26 +1641,43 @@ function Show-JuicerUndo {
         if ($drift.Count -gt 0) { Write-JuicerDrift $drift; Write-Host '' }
         Write-JuicerWrapped "Deshacer devuelve cada ajuste a como estaba antes de que Win Juicer lo tocara por primera vez. El diario está en $(Get-JuicerJournalPath)." 2 'DarkGray'
         $prompt = 'Números a deshacer, T para todo, '
-        if ($drift.Count -gt 0) { $prompt += "V para volver a aplicar $(Format-JuicerCount $drift.Count 'cambio' 'cambios') que Windows deshizo, " }
+        if ($drift.Count -gt 0) { $prompt += "V para $(Format-JuicerDriftAction $drift), " }
         $c = Read-JuicerChoice ($prompt + 'Intro para volver')
-        if ($c -eq '') { return }
-        if ($c -match '^[vV]$' -and $drift.Count -gt 0) {
-            if (Confirm-JuicerAction "¿Volver a aplicar $(Format-JuicerCount $drift.Count 'ajuste')?") { Show-JuicerResults @(Invoke-JuicerDriftReapply $drift); Wait-JuicerKey }
+        if ($c -in '', '0') { return }
+        if ($c -eq 'V' -and $drift.Count -gt 0) {
+            if (Confirm-JuicerAction "¿Seguro que quieres $(Format-JuicerDriftAction $drift)?") { Show-JuicerResults @(Invoke-JuicerDriftReapply $drift); Wait-JuicerKey }
             continue
         }
-        if ($c -match '^[tT]$') {
+        if ($c -eq 'T') {
             Write-Host ''
-            Write-JuicerWrapped (Format-JuicerUndoAllConfirm $journal -NoQuestion) 2 'Gray'
-            if (Confirm-JuicerAction $(if ($journal.Count -eq 1) { '¿Deshacer el cambio?' } else { "¿Deshacer los $($journal.Count) cambios?" })) { Show-JuicerResults @(Undo-JuicerAll); Wait-JuicerKey }
+            Write-JuicerWrapped (Format-JuicerUndoAllConfirm $journal -NoQuestion -ActiveTasks @(Get-JuicerActiveTasks)) 2 'Gray'
+            if (Confirm-JuicerAction (Get-JuicerUndoQuestion $journal.Count)) {
+                $results = @(Undo-JuicerAll)
+                Show-JuicerResults $results
+                Invoke-JuicerGoneApps $results
+                Invoke-JuicerTasksOff
+                Wait-JuicerKey
+            }
             continue
         }
-        $ids = @(Get-JuicerNumbers $c $journal.Count | ForEach-Object { $journal[$_ - 1].Id })
-        if ($ids.Count -gt 0) { Show-JuicerResults @($ids | ForEach-Object { Undo-JuicerTweak $_ }); Wait-JuicerKey }
+        $ids = @(Get-JuicerNumbers $c $journal.Count | ForEach-Object { [string]$journal[$_ - 1].Id })
+        Write-JuicerInvalidNumbers $c $journal.Count
+        if ($ids.Count -eq 0) { continue }
+        # A frame pacer whose game is open waits for it to close, as in «Deshacer todo».
+        $results = @($ids | ForEach-Object { Undo-JuicerEntry $_ })
+        Show-JuicerResults $results
+        Invoke-JuicerGoneApps $results
+        Wait-JuicerKey
     }
 }
 
+function Get-JuicerUndoQuestion {
+    param([int]$Count)
+    if ($Count -eq 1) { '¿Deshacer el cambio?' } else { "¿Deshacer los $Count cambios?" }
+}
+
 function Show-JuicerRecommended {
-    Write-JuicerHeader 'Recomendado para este equipo'
+    Write-JuicerHeader 'Recomendado para este equipo' -Loading
     Write-Host '  Leyendo el hardware…' -ForegroundColor DarkGray
     $hw = Get-JuicerHardwareProfile
     $advice = Get-JuicerConsoleAdvice
@@ -1268,14 +1710,14 @@ function Show-JuicerRecommended {
     $c = Read-JuicerChoice "¿Aplicar $(Format-JuicerCount $todo.Count 'ajuste')? S para aplicar, V para simular, Intro para volver"
     if ($c -match '^[vV]$') { Show-JuicerResults (Invoke-JuicerTweakSet $todo -Simulate) }
     elseif ($c -match '^(s|si|sí|y|yes)$') { Show-JuicerResults (Invoke-JuicerTweakSet $todo) }
-    else { return }
+    else { if ($c -notin '0', 'n', 'no') { Write-JuicerInvalidChoice $c }; return }
     Wait-JuicerKey
 }
 
 function Show-JuicerDebloat {
     $headers = @{ Seguro = 'Seguras de quitar'; Opcional = 'Opcionales: léelas antes'; Cuidado = 'Con cuidado: algo depende de ellas' }
     while ($true) {
-        Write-JuicerHeader 'Debloat: apps que vienen con Windows'
+        Write-JuicerHeader 'Debloat: apps que vienen con Windows' -Loading
         Write-Host '  Leyendo las apps instaladas…' -ForegroundColor DarkGray
         $hw = Get-JuicerHardwareProfile
         try {
@@ -1316,9 +1758,10 @@ function Show-JuicerDebloat {
         Write-Host ''
         Write-JuicerWrapped 'Quitar una app la desinstala para todos los usuarios. Deshacer la reinstala desde Microsoft Store con winget. Una app cerrada no cuesta FPS: esto es espacio, actualizaciones de fondo y un Inicio más limpio.' 2 'DarkGray'
         $c = Read-JuicerChoice 'Números a quitar (ej. 1,3-5), T todas las «+», R reinstalar, Intro volver'
-        if ($c -eq '') { return }
-        if ($c -match '^[rR]$') { Show-JuicerReinstallApps; continue }
-        $picked = if ($c -match '^[tT]$') { @($numbered | Where-Object { $_.App -and $_.App.Recommended }) } else { @(Get-JuicerNumbers $c $n | ForEach-Object { $numbered[$_ - 1] }) }
+        if ($c -in '', '0') { return }
+        if ($c -eq 'R') { Show-JuicerReinstallApps; continue }
+        $picked = @(if ($c -eq 'T') { $numbered | Where-Object { $_.App -and $_.App.Recommended } } else { Get-JuicerNumbers $c $n | ForEach-Object { $numbered[$_ - 1] } })
+        if ($c -ne 'T') { Write-JuicerInvalidNumbers $c $n } elseif ($picked.Count -eq 0) { $script:MenuNotice = 'No queda ninguna app marcada con «+».' }
         if ($picked.Count -eq 0) { continue }
         $tweaks = @(foreach ($p in $picked) { if ($p.App) { New-JuicerAppxTweak (Find-JuicerDebloatApp $p.App.Name) } else { $p.Tweak } })
         Write-Host ''
@@ -1339,8 +1782,12 @@ function Show-JuicerReinstallApps {
     $n = 0
     foreach ($e in $removed) { $n++; Write-Host ('  {0,3}  {1}' -f $n, ($e.Title -replace '^Quitar ', '')) }
     $c = Read-JuicerChoice 'Números a reinstalar, Intro para volver'
-    if ($c -eq '') { return }
-    Show-JuicerResults @(Get-JuicerNumbers $c $removed.Count | ForEach-Object { Undo-JuicerTweak $removed[$_ - 1].Id })
+    if ($c -in '', '0') { return }
+    $results = @(Get-JuicerNumbers $c $removed.Count | ForEach-Object { Undo-JuicerTweak $removed[$_ - 1].Id })
+    Write-JuicerInvalidNumbers $c $removed.Count
+    if ($results.Count -eq 0) { return }
+    Show-JuicerResults $results
+    Invoke-JuicerGoneApps $results
     Wait-JuicerKey
 }
 
@@ -1368,14 +1815,14 @@ function Show-JuicerDns {
             Write-Host $p.What -ForegroundColor DarkGray
         }
         Write-Host ''
-        Write-JuicerWrapped 'El DNS no baja el ping: sólo se consulta al conectar. Sirve para privacidad, para filtrar malware o anuncios, o porque el de tu operador falle.' 2 'DarkGray'
+        Write-JuicerWrapped 'El DNS no baja el ping: sólo se consulta al conectar. Sirve para filtrar malware, anuncios o webs para adultos, o porque el de tu operador falle. No oculta nada a tu operador: las consultas viajan sin cifrar.' 2 'DarkGray'
         $undo = $null -ne (Get-JuicerJournalEntry (Read-JuicerJournal) 'red.dns')
         $c = Read-JuicerChoice $(if ($undo) { 'Número para cambiar, D para volver al que tenías, Intro para volver' } else { 'Número para cambiar, Intro para volver' })
-        if ($c -eq '') { return }
-        if ($c -match '^[dD]$' -and $undo) { Show-JuicerResults @(Undo-JuicerTweak 'red.dns'); Wait-JuicerKey; continue }
-        $pick = @(Get-JuicerNumbers $c $keys.Count)
-        if ($pick.Count -ne 1) { continue }
-        Show-JuicerResults @(Invoke-JuicerTweak (New-JuicerDnsTweak $keys[$pick[0] - 1]))
+        if ($c -in '', '0') { return }
+        if ($c -eq 'D' -and $undo) { Show-JuicerResults @(Undo-JuicerTweak 'red.dns'); Wait-JuicerKey; continue }
+        $pick = Select-JuicerListNumber $c $keys.Count
+        if (-not $pick) { continue }
+        Show-JuicerResults @(Invoke-JuicerTweak (New-JuicerDnsTweak $keys[$pick - 1]))
         Wait-JuicerKey
     }
 }
@@ -1388,7 +1835,7 @@ function Show-JuicerInstall {
         return
     }
     while ($true) {
-        Write-JuicerHeader 'Instalar programas (winget)'
+        Write-JuicerHeader 'Instalar programas (winget)' -Loading
         Write-Host '  Leyendo lo que ya está instalado…' -ForegroundColor DarkGray
         $installed = Get-JuicerWingetInstalled
         $suggest = Get-JuicerAppSuggestions (Get-JuicerHardwareProfile)
@@ -1416,18 +1863,19 @@ function Show-JuicerInstall {
         Write-Host ''
         Write-Host '  [x] instalado   + sugerido para este equipo' -ForegroundColor DarkGray
         $c = Read-JuicerChoice 'Números a instalar; Q y números para desinstalar (Q 3,5); A para actualizar todo; Intro volver'
-        if ($c -eq '') { return }
+        if ($c -in '', '0') { return }
+        $action = 'install'
+        $list = $c
+        if ($c -eq 'A') { $action = 'upgrade'; $list = '' } elseif ($c -match '^[qQ]\s*(.+)$') { $action = 'uninstall'; $list = $Matches[1] }
+        $picked = @(Get-JuicerNumbers $list $n | ForEach-Object { $numbered[$_ - 1] })
+        Write-JuicerInvalidNumbers $list $n
+        # Nothing to open a window for: back to the list, which says why.
+        if ($action -ne 'upgrade' -and $picked.Count -eq 0) { continue }
         try {
-            if ($c -match '^[aA]$') {
-                Start-JuicerWinget 'upgrade'
-            } elseif ($c -match '^[qQ]\s*(.+)$') {
-                $ids = @(Get-JuicerNumbers $Matches[1] $n | ForEach-Object { $numbered[$_ - 1].Id })
-                if ($ids.Count -gt 0) { Start-JuicerWinget 'uninstall' $ids }
-            } else {
-                $ids = @(Get-JuicerNumbers $c $n | ForEach-Object { $numbered[$_ - 1].Id })
-                if ($ids.Count -gt 0) { Start-JuicerWinget 'install' $ids }
-            }
-            Write-JuicerWrapped 'Se ha abierto una ventana con winget: ahí verás el progreso.' 2 'Green'
+            if ($action -eq 'upgrade') { Start-JuicerWinget 'upgrade' } else { Start-JuicerWinget $action @($picked | ForEach-Object { $_.Id }) }
+            $names = @($picked | ForEach-Object { $_.Name }) -join ', '
+            $what = @{ install = "instalar $names"; uninstall = "desinstalar $names"; upgrade = 'actualizar todos tus programas' }[$action]
+            Write-JuicerWrapped "Se ha abierto una ventana con winget para ${what}: ahí verás el progreso." 2 'Green'
         } catch {
             Write-JuicerWrapped "$_" 2 'Red'
         }
@@ -1584,7 +2032,7 @@ function Show-JuicerShield {
         Write-Host '  [3] Comprobar que funciona en este PC'
         Write-Host '  [0] Volver'
         switch (Read-JuicerChoice) {
-            '1' { if ($up) { [void](Invoke-JuicerShieldCli 'Subir'); Wait-JuicerKey } }
+            '1' { if ($up) { [void](Invoke-JuicerShieldCli 'Subir'); Wait-JuicerKey } else { Write-JuicerInvalidChoice $_ } }
             '2' {
                 try { [void](Invoke-JuicerShieldCli 'Bloquear') } catch { Write-Host "  $_" -ForegroundColor Yellow }
                 Wait-JuicerKey
@@ -1599,7 +2047,7 @@ function Show-JuicerShield {
 
 # «Listo para jugar»: a tick or a warning per thing, from what this PC reports.
 function Show-JuicerReady {
-    Write-JuicerHeader 'Listo para jugar — no cambia nada'
+    Write-JuicerHeader 'Listo para jugar — no cambia nada' -Loading
     if ($script:Screen) { Write-Host '  Mirando el equipo…' -ForegroundColor DarkGray }
     $lines = @(Get-JuicerReady)
     if ($script:Screen) { Write-JuicerHeader 'Listo para jugar — no cambia nada' }
@@ -1617,8 +2065,71 @@ function Show-JuicerReady {
     Wait-JuicerKey
 }
 
+# «Probar mi conexión» and -Conexion: what it contacts said first, the test, and what it means. It
+# changes nothing and keeps no file. Returns the exit code.
+function Show-JuicerConnection {
+    param([switch]$Simulate)
+    Write-JuicerHeader 'Probar mi conexión — no cambia nada'
+    Write-JuicerWrapped (Get-JuicerConnectionNotice) 2 'Gray'
+    if ($Simulate) { return 0 }
+    if ($script:Screen -and (Read-JuicerChoice 'Intro para empezar, 0 para volver') -eq '0') { return 0 }
+    Write-Host ''
+    $code = 0
+    try {
+        $r = Invoke-JuicerConnectionTest -OnStatus ${function:Write-JuicerStatusLine}
+        Write-Host ''
+        Write-Host ''
+        Write-JuicerFindings @($r.Findings)
+    } catch {
+        Write-Host ''
+        Write-JuicerWrapped "No se pudo hacer la prueba: $_" 2 'Yellow'
+        $code = 1
+    }
+    Wait-JuicerKey
+    $code
+}
+
+function Show-JuicerNews {
+    Write-JuicerHeader 'Novedades'
+    $news = @(Get-JuicerNews)
+    if ($news.Count -eq 0) { Write-JuicerWrapped 'Esta copia de Win Juicer no trae la lista de novedades.' 2 'Gray' }
+    foreach ($l in @(Format-JuicerNews $news -Max 3)) {
+        if (-not $l) { Write-Host '' } elseif ($l -like '· *') { Write-JuicerWrapped $l 4 'Gray' } else { Write-Host "  $l" -ForegroundColor White }
+    }
+    Wait-JuicerKey
+}
+
+# «Quitar Win Juicer» and -Desinstalar: what goes and what stays is always listed; then the question
+# (with -Si, no) and the work. Returns @{ Code; Done }; Done, when it has really gone.
+function Invoke-JuicerConsoleUninstall {
+    param([switch]$Simulate)
+    $plan = $null
+    try {
+        $plan = Get-JuicerUninstallPlan
+    } catch {
+        Write-JuicerWrapped "No se ha quitado nada, porque sin leer el diario de cambios no se pueden deshacer. $_" 2 'Red'
+        return @{ Code = 1; Done = $false }
+    }
+    Write-Host ''
+    Write-JuicerWrapped (Format-JuicerUninstallConfirm $plan -NoQuestion) 2 'Gray'
+    if ($Simulate) { return @{ Code = 0; Done = $false } }
+    if (-not (Confirm-JuicerAction '¿Quitar Win Juicer de este PC?')) {
+        if ($script:InputClosed) { Write-JuicerNobodyThere; return @{ Code = 2; Done = $false } }
+        Write-JuicerWrapped 'No se ha quitado nada.' 2 'Gray'
+        return @{ Code = 0; Done = $false }
+    }
+    $r = Invoke-JuicerUninstall
+    if (@($r.Results).Count -gt 0) { Show-JuicerResults @($r.Results) }
+    Write-Host ''
+    Write-JuicerWrapped $r.Message 2 $(if ($r.Ok) { 'Green' } else { 'Yellow' })
+    @{ Code = $(if ($r.Ok) { 0 } else { 1 }); Done = [bool]$r.Ok }
+}
+
 function Show-JuicerMainMenu {
     $script:UpdateNotice = Get-JuicerUpdateNotice
+    # Said once, under the first header: a data folder that somebody else had made and is not used.
+    $aside = Get-JuicerHomeNotice
+    if ($aside) { $script:MenuNotice = $aside }
     # Said once, before the first menu: it does not change while the program runs.
     $mismatch = $null
     try { $mismatch = Get-JuicerUserMismatch } catch { Write-JuicerLog "No se pudo comparar usuarios: $_" }
@@ -1637,7 +2148,7 @@ function Show-JuicerMainMenu {
             @('4', 'Ajustes uno a uno', 'estado, ganancia y coste; preferencias y componentes'),
             @('5', 'Debloat', 'las apps que vienen con Windows, una a una'),
             @('6', 'Programas de inicio', 'lo que arranca solo con Windows'),
-            @('7', 'Juegos', 'GPU, prioridad y exclusiones de Defender'),
+            @('7', 'Juegos', 'tus juegos, frame pacer, medir FPS, gráfica y Defender'),
             @('8', 'Red y DNS', 'elegir servidor DNS'),
             @('9', 'Instalar programas', 'con winget: lanzadores, navegadores, herramientas'),
             @('10', 'Mantenimiento', 'limpieza, TRIM, reparar Windows, la red y Windows Update'),
@@ -1647,21 +2158,30 @@ function Show-JuicerMainMenu {
             @('14', 'Ajuste fino', 'undervolt de CPU y overclock de GPU para tus componentes, y vigilarlos'),
             @('15', 'Protección contra contenido adulto', 'opcional y para siempre: bloquea el porno y sus atajos'),
             @('16', 'Listo para jugar', 'Modo juego, HAGS, Resizable BAR, energía, monitor: de un vistazo'),
+            @('17', 'Probar mi conexión', 'latencia, variación y cortes hasta tu router y hasta internet'),
+            @('18', 'Novedades', 'qué trae de nuevo cada versión'),
+            @('19', 'Quitar Win Juicer de este PC', 'deshace tus cambios y se borra; antes enseña qué se va y qué se queda'),
             @('0', 'Salir', '')
         )
         # What Windows has undone since: only when something has been (and the journal reads).
         try {
             $drift = @(Get-JuicerDrift)
             if ($drift.Count -gt 0) {
-                Write-JuicerWrapped "$((Format-JuicerDriftSummary $drift).Title): míralos y vuelve a aplicarlos en Deshacer (11), o con -Revisar -Si." 2 'Yellow'
+                $sum = Format-JuicerDriftSummary $drift
+                Write-JuicerWrapped "$($sum.Title): $(if ($sum.OnlyNew) { 'complétalo' } else { 'míralo y vuelve a aplicarlo' }) en Deshacer (11), o con -Revisar -Si." 2 'Yellow'
                 Write-Host ''
             }
         } catch {
-            Write-JuicerWrapped 'El diario de cambios no se puede leer: entra en Deshacer (11), que ofrece restaurar la copia anterior.' 2 'Red'
+            if ($script:JournalReadKind -eq 'Ocupado') {
+                Write-JuicerWrapped 'El diario de cambios no se puede leer ahora mismo: puede que lo esté usando otro programa.' 2 'Yellow'
+            } else {
+                Write-JuicerWrapped 'El diario de cambios no se puede leer: entra en Deshacer (11), que ofrece restaurar la copia anterior.' 2 'Red'
+            }
             Write-Host ''
         }
         if ($script:UpdateNotice) {
-            Write-JuicerWrapped "Hay otra versión publicada de Win Juicer ($($script:UpdateNotice.Latest); tienes la $($script:UpdateNotice.Local)). A: actualizar ahora (abre PowerShell con la orden publicada, que comprueba su SHA256, y cierra Win Juicer). O, en PowerShell: $($script:UpdateNotice.Command)" 2 'Yellow'
+            Write-JuicerWrapped "$($script:UpdateNotice.Text) A: actualizar ahora (abre PowerShell con la orden publicada, que comprueba su SHA256, y cierra Win Juicer). O, en PowerShell: $($script:UpdateNotice.Command)" 2 'Yellow'
+            Write-JuicerWrapped $script:UpdateNotice.Detail 2 'DarkGray'
             Write-Host ''
         }
         $c = Read-JuicerChoice
@@ -1682,8 +2202,18 @@ function Show-JuicerMainMenu {
             '14' { Show-JuicerFineTune }
             '15' { Show-JuicerShield }
             '16' { Show-JuicerReady }
+            '17' { [void](Show-JuicerConnection) }
+            '18' { Show-JuicerNews }
+            '19' {
+                Write-JuicerHeader 'Quitar Win Juicer de este PC'
+                $gone = Invoke-JuicerConsoleUninstall
+                Wait-JuicerKey
+                # Its folders are deleted when this process ends: nothing to go back to.
+                if ($gone.Done) { return }
+            }
             'A' {
-                if ($script:UpdateNotice -and (Confirm-JuicerAction '¿Actualizar ahora? Se abre PowerShell con la orden publicada y Win Juicer se cierra')) {
+                if (-not $script:UpdateNotice) { Write-JuicerInvalidChoice $c; continue }
+                if (Confirm-JuicerAction 'Se abre PowerShell con la orden publicada y Win Juicer se cierra. ¿Actualizar ahora?') {
                     try { Start-JuicerUpdate $script:UpdateNotice; return } catch { Write-JuicerWrapped "$_" 2 'Red'; Wait-JuicerKey }
                 }
             }
@@ -1714,6 +2244,43 @@ function Show-JuicerList {
         }
     }
     Write-JuicerLegend
+    # The names -QuitarApps and -Instalar take. After everything else, so whoever reads the settings with
+    # a script still finds them where they were.
+    Write-Host ''
+    Write-Host '  Apps que se pueden quitar (-QuitarApps)' -ForegroundColor White
+    $read = $true
+    foreach ($a in (Get-JuicerDebloatApps)) {
+        $there = $false
+        if ($read) {
+            try {
+                $cur = & (Get-JuicerBackend).AppxRead $a.Name
+                $there = [bool]($cur -and $cur.Installed)
+            } catch {
+                # The names are still worth listing without the mark.
+                Write-JuicerLog "No se pudieron leer las apps instaladas para -Lista: $_"
+                $read = $false
+            }
+        }
+        Write-Host ('  {0,-42} ' -f $a.Name) -ForegroundColor Yellow -NoNewline
+        Write-Host $a.Title -NoNewline
+        Write-Host $(if ($there) { ' · instalada' } else { '' }) -ForegroundColor DarkGray
+    }
+    Write-Host ''
+    Write-Host '  Programas para instalar (-Instalar)' -ForegroundColor White
+    foreach ($a in (Get-JuicerWingetApps)) {
+        Write-Host ('  {0,-42} ' -f $a.Id) -ForegroundColor Yellow -NoNewline
+        Write-Host $a.Name
+    }
+}
+
+# For a name that is not one: up to five of those it may have meant, or where they are listed. Items are
+# @{ Id; Name }.
+function Format-JuicerNameHint {
+    param([string]$Text, [object[]]$Items)
+    $ci = [StringComparison]::OrdinalIgnoreCase
+    $hits = @($Items | Where-Object { $Text -and (([string]$_.Id).IndexOf($Text, $ci) -ge 0 -or ([string]$_.Name).IndexOf($Text, $ci) -ge 0) } | Select-Object -First 5 | ForEach-Object { "$($_.Id) ($($_.Name))" })
+    if ($hits.Count -eq 0) { return 'Los nombres salen con -Lista.' }
+    "¿Quizá: $($hits -join ', ')?"
 }
 
 function Show-JuicerEquipo {
@@ -1748,6 +2315,47 @@ function Resolve-JuicerAppTweak {
     $t = Find-JuicerTweak $n
     if ($t -and $t.Category -eq 'Apps') { return $t }
     $null
+}
+
+# Whether two orders given together both run. Each one returns when it ends, so the second would be
+# dropped without a word: only these chain, and any other pair is refused before anything changes.
+function Test-JuicerOrdersChain {
+    param([string]$First, [string]$Second)
+    # The changes are gathered and applied together.
+    $changes = 'Perfil', 'Recomendado', 'Aplicar', 'Deshacer', 'DeshacerTodo', 'QuitarApps', 'Dns', 'Importar'
+    # How the screen is used and what sets the pace, and then one of the orders that use it.
+    $setup = 'PantallaOled', 'ModoMonitor', 'MotorPacer'
+    $pace = 'LimitarFps', 'CalibrarJuego', 'OptimizarJuegos'
+    if ($First -in 'Medir', 'NuevaMedida' -and $Second -in 'Medir', 'NuevaMedida') { return $true }
+    ($First -in $changes -and $Second -in $changes) -or ($First -in $setup -and $Second -in ($setup + $pace)) -or ($Second -in $setup -and $First -in $pace)
+}
+
+# What is wrong with the orders of a command line, as a sentence, or nothing. Asked: the orders, by the
+# name of their parameter; Given: every parameter that was written.
+function Test-JuicerCliArguments {
+    param([string[]]$Asked = @(), [string[]]$Given = @(), [switch]$Simulate)
+    # Modifiers on their own (-Prioridad, -Juego, -Fps, -Simular, -Si…) do nothing: say what they go
+    # with, instead of opening the window as if nothing had been asked.
+    if ($Asked.Count -eq 0) {
+        $alone = @($Given | Where-Object { $_ -notin 'Consola', 'Verbose', 'Debug', 'ErrorAction', 'WarningAction', 'InformationAction' })
+        if ($alone.Count -eq 0) { return }
+        return (($alone | ForEach-Object { "-$_" }) -join ', ') + ' no hace nada por sí solo: va con una acción, como -Perfil, -Aplicar, -LimitarFps o -CalibrarJuego. Sin parámetros se abre la ventana.'
+    }
+    # -Simular promises «sin cambiar nada». Only the orders that can show what they would do honour it;
+    # any other that changes something, or writes a file, would just run, so it is refused.
+    if ($Simulate) {
+        $noSim = 'Informe', 'Exportar', 'Medir', 'NuevaMedida', 'MedirJuego', 'CalibrarJuego', 'ApuntarAjuste', 'OlvidarAjuste', 'LimitarFps', 'MotorPacer', 'ModoMonitor', 'PantallaOled',
+        'OptimizarJuegos', 'Mantener', 'MantenerJuegos', 'ProteccionAdultos', 'Instalar', 'RestaurarDiario', 'ModoPrudente', 'RestaurarPerfilesNvidia'
+        $blocked = @($Asked | Where-Object { $_ -in $noSim }) | Select-Object -First 1
+        # -BloquearWeb alone is the protection too, but nobody wrote that name.
+        if ($blocked -eq 'ProteccionAdultos' -and $Given -contains 'BloquearWeb') { $blocked = 'BloquearWeb' }
+        if ($blocked) { return "-Simular no vale con -${blocked}: no puede enseñarse sin hacerlo." }
+    }
+    for ($i = 0; $i -lt $Asked.Count; $i++) {
+        for ($j = $i + 1; $j -lt $Asked.Count; $j++) {
+            if (-not (Test-JuicerOrdersChain $Asked[$i] $Asked[$j])) { return "-$($Asked[$i]) no va junto a -$($Asked[$j]): ejecútalos por separado, uno detrás de otro." }
+        }
+    }
 }
 
 # What WinJuicer.ps1 runs once elevated. Returns the process exit code: 0 when
@@ -1787,6 +2395,8 @@ function Start-Juicer {
         [switch]$Revisar,
         [switch]$RestaurarDiario,
         [switch]$Estado,
+        [switch]$Conexion,
+        [switch]$Novedades,
         [switch]$Recomendado,
         [string]$Perfil,
         [string[]]$Aplicar = @(),
@@ -1795,6 +2405,7 @@ function Start-Juicer {
         [string[]]$Instalar = @(),
         [string[]]$Deshacer = @(),
         [switch]$DeshacerTodo,
+        [switch]$Desinstalar,
         [string]$Exportar,
         [string]$Importar,
         [switch]$Simular,
@@ -1819,62 +2430,44 @@ function Start-Juicer {
     $Juego = (& $split $Juego) -join ','
     $BloquearWeb = & $split $BloquearWeb
     if ($BloquearWeb.Count -gt 0 -and -not $ProteccionAdultos) { $ProteccionAdultos = 'Bloquear' }
-    $cli = $Diagnostico -or $Informe -or $Exportar -or $Importar -or $Equipo -or $Juegos -or $OptimizarJuegos -or $Mantener -or $MantenerJuegos -or $ProteccionAdultos -or $Medir -or $NuevaMedida -or $ApuntarAjuste -or $OlvidarAjuste -or $MedirJuego -or $CalibrarJuego -or $MotorPacer -or $ModoPrudente -or $RestaurarPerfilesNvidia -or $LimitarFps.Count -gt 0 -or $ModoMonitor -or $PantallaOled -or $Lista -or $Revisar -or $RestaurarDiario -or $Estado -or $Recomendado -or $Perfil -or $Dns -or $DeshacerTodo -or
-    $Aplicar.Count -gt 0 -or $Deshacer.Count -gt 0 -or $QuitarApps.Count -gt 0 -or $Instalar.Count -gt 0
-
-    # -Simular promises «sin cambiar nada». Only the actions that can show what they would do
-    # (the tweak sets, -Revisar and the undo actions) honour it; every other mutating action
-    # would just run, so it is refused up front, before anything (even the copy below) happens.
-    if ($Simular -and $cli) {
-        $noSim = [ordered]@{
-            Informe = [bool]$Informe; Exportar = [bool]$Exportar; Medir = [bool]$Medir; NuevaMedida = [bool]$NuevaMedida
-            MedirJuego = [bool]$MedirJuego; CalibrarJuego = [bool]$CalibrarJuego; ApuntarAjuste = [bool]$ApuntarAjuste
-            OlvidarAjuste = [bool]$OlvidarAjuste; LimitarFps = ($LimitarFps.Count -gt 0); MotorPacer = [bool]$MotorPacer
-            ModoMonitor = [bool]$ModoMonitor; PantallaOled = [bool]$PantallaOled; OptimizarJuegos = [bool]$OptimizarJuegos
-            Mantener = [bool]$Mantener; MantenerJuegos = [bool]$MantenerJuegos; BloquearWeb = ($PSBoundParameters.ContainsKey('BloquearWeb') -and $BloquearWeb.Count -gt 0)
-            ProteccionAdultos = [bool]$ProteccionAdultos; Instalar = ($Instalar.Count -gt 0); RestaurarDiario = [bool]$RestaurarDiario
-            ModoPrudente = [bool]$ModoPrudente; RestaurarPerfilesNvidia = [bool]$RestaurarPerfilesNvidia
-        }
-        $blocked = @($noSim.Keys | Where-Object { $noSim[$_] }) | Select-Object -First 1
-        if ($blocked) {
-            Write-Host "  -Simular no vale con -${blocked}: no puede enseñarse sin hacerlo." -ForegroundColor Yellow
-            return 2
-        }
-    }
-    # Modifiers on their own (-Prioridad, -Juego, -Fps, -Simular, -Si…) do nothing: say what they go
-    # with, instead of opening the window as if nothing had been asked.
-    if (-not $cli) {
-        $alone = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Consola', 'Verbose', 'Debug', 'ErrorAction', 'WarningAction', 'InformationAction' })
-        if ($alone.Count -gt 0) {
-            Write-Host ('  ' + (($alone | ForEach-Object { "-$_" }) -join ', ') + ' no hace nada por sí solo: va con una acción, como -Perfil, -Aplicar, -LimitarFps o -CalibrarJuego. Sin parámetros se abre la ventana.') -ForegroundColor Yellow
-            return 2
-        }
-    }
-    # The changes (-Perfil, -Aplicar, -QuitarApps, -Dns, -Importar, -Deshacer…) run after every other
-    # action, and those return first: together, the changes would be dropped without a word.
-    $sets = [ordered]@{
+    # Every order asked for, the changes first, which is how they are told about. -MedirJuego with
+    # -CalibrarJuego is not one: it only says for how long to measure.
+    $given = [ordered]@{
         Perfil = [bool]$Perfil; Recomendado = [bool]$Recomendado; Aplicar = ($Aplicar.Count -gt 0); Deshacer = ($Deshacer.Count -gt 0)
         DeshacerTodo = [bool]$DeshacerTodo; QuitarApps = ($QuitarApps.Count -gt 0); Dns = [bool]$Dns; Importar = [bool]$Importar
-    }
-    $actions = [ordered]@{
         RestaurarDiario = [bool]$RestaurarDiario; RestaurarPerfilesNvidia = [bool]$RestaurarPerfilesNvidia; Lista = [bool]$Lista; Revisar = [bool]$Revisar
         Estado = [bool]$Estado; Informe = [bool]$Informe; Diagnostico = [bool]$Diagnostico; PantallaOled = [bool]$PantallaOled; ModoMonitor = [bool]$ModoMonitor
         ProteccionAdultos = [bool]$ProteccionAdultos; Mantener = [bool]$Mantener; MantenerJuegos = [bool]$MantenerJuegos; Juegos = [bool]$Juegos
         OptimizarJuegos = [bool]$OptimizarJuegos; MotorPacer = [bool]$MotorPacer; ModoPrudente = [bool]$ModoPrudente; CalibrarJuego = [bool]$CalibrarJuego
-        LimitarFps = ($LimitarFps.Count -gt 0); MedirJuego = [bool]$MedirJuego; OlvidarAjuste = [bool]$OlvidarAjuste; ApuntarAjuste = [bool]$ApuntarAjuste
+        LimitarFps = ($LimitarFps.Count -gt 0); MedirJuego = ([bool]$MedirJuego -and -not $CalibrarJuego); OlvidarAjuste = [bool]$OlvidarAjuste; ApuntarAjuste = [bool]$ApuntarAjuste
         Medir = [bool]$Medir; NuevaMedida = [bool]$NuevaMedida; Exportar = [bool]$Exportar; Equipo = [bool]$Equipo; Instalar = ($Instalar.Count -gt 0)
+        Conexion = [bool]$Conexion; Novedades = [bool]$Novedades; Desinstalar = [bool]$Desinstalar
     }
-    $set = @($sets.Keys | Where-Object { $sets[$_] }) | Select-Object -First 1
-    $action = @($actions.Keys | Where-Object { $actions[$_] }) | Select-Object -First 1
-    if ($set -and $action) {
-        Write-Host "  -$set no va junto a -${action}: ejecútalos por separado, uno detrás de otro." -ForegroundColor Yellow
-        return 2
+    $asked = @($given.Keys | Where-Object { $given[$_] })
+    $cli = $asked.Count -gt 0
+    $problem = Test-JuicerCliArguments -Asked $asked -Given @($PSBoundParameters.Keys) -Simulate:$Simular
+    if (-not $problem -and $BloquearWeb.Count -gt 0 -and $ProteccionAdultos -in 'Mantener', 'Estado', 'Comprobar') {
+        $problem = "-BloquearWeb no va junto a -ProteccionAdultos ${ProteccionAdultos}: ejecútalos por separado, uno detrás de otro."
     }
+    if (-not $problem -and $Prioridad -and $LimitarFps.Count -eq 0 -and -not $CalibrarJuego) { $problem = '-Prioridad va con -LimitarFps o -CalibrarJuego.' }
+    if ($problem) { Write-Host "  $problem" -ForegroundColor Yellow; return 2 }
     # Ranges checked once, before any action uses them: -OptimizarJuegos -Fps 14 would cap every game at 14.
     if ($Fps -and ($Fps -lt 20 -or $Fps -gt 1000)) { Write-Host '  -Fps va de 20 a 1000.' -ForegroundColor Yellow; return 2 }
     if ($MedirJuego -and ($MedirJuego -lt 10 -or $MedirJuego -gt 600)) { Write-Host '  -MedirJuego va de 10 a 600 segundos.' -ForegroundColor Yellow; return 2 }
-    # The protected copy the sign-in task runs follows this version.
-    if ((Test-JuicerWindows) -and -not $Mantener -and -not $ProteccionAdultos -and -not $Simular) { Update-JuicerCopy }
+    # The data folder before anything reads or writes in it: it throws, and says why, when somebody else
+    # made it and it could not be set aside. The protection goes on without it: it is never skipped.
+    if (-not $ProteccionAdultos) {
+        try {
+            [void](Get-JuicerHome)
+        } catch {
+            if (-not $cli -and -not $Consola -and (Test-JuicerNoConsole)) { return (Resolve-JuicerWindowFailure) }
+            Write-JuicerWrapped "$_" 2 'Red'
+            return 1
+        }
+    }
+    # The protected copy the sign-in task runs follows this version. The window does it itself, behind,
+    # as soon as it is on screen (CopyUpdate), and here below if it could not open.
+    if ((Test-JuicerWindows) -and ($cli -or $Consola) -and -not $Mantener -and -not $ProteccionAdultos -and -not $Simular -and -not $Desinstalar) { Update-JuicerCopy }
     if (-not $cli) {
         $script:Screen = $true
         $script:Interactive = $true
@@ -1884,6 +2477,10 @@ function Start-Juicer {
                 return 0
             } catch {
                 Write-JuicerLog "La ventana no pudo abrirse: $_"
+                # In the process nobody sees the console of, the text menu would wait for ever: whoever is
+                # waiting for this window opens it with its own console, or the menu opens in a new one.
+                if (Test-JuicerNoConsole) { return (Resolve-JuicerWindowFailure) }
+                if (Test-JuicerWindows) { Update-JuicerCopy }
                 Write-Host "  No se pudo abrir la ventana ($_). Sigo en modo consola." -ForegroundColor Yellow
                 Start-Sleep -Seconds 2
             }
@@ -1893,6 +2490,15 @@ function Start-Juicer {
     }
     $script:Screen = $false
     $script:Interactive = -not $Si
+    $script:InputClosed = $false
+    # Said once, and not to a task that nobody is looking at.
+    if (-not $Mantener -and -not $ProteccionAdultos) {
+        $aside = Get-JuicerHomeNotice
+        if ($aside) { Write-JuicerWrapped $aside 2 'Yellow'; Write-Host '' }
+    }
+    if ($Novedades) { Show-JuicerNews; return 0 }
+    if ($Conexion) { return (Show-JuicerConnection -Simulate:$Simular) }
+    if ($Desinstalar) { return (Invoke-JuicerConsoleUninstall -Simulate:$Simular).Code }
     # Before anything reads the journal: a corrupt one is what this is for.
     if ($RestaurarDiario) { return $(if (Invoke-JuicerJournalRestore) { 0 } else { 1 }) }
     if ($RestaurarPerfilesNvidia) { return (Invoke-JuicerNvRestoreCli) }
@@ -1900,19 +2506,19 @@ function Start-Juicer {
     if ($Revisar) { return (Invoke-JuicerDriftCli -Apply:$Si -Simulate:$Simular -AcceptRisk:$AceptoRiesgos -NoRestorePoint:$SinPuntoDeRestauracion) }
     if ($Estado) { Show-JuicerReady; return 0 }
     if ($Informe) {
-        $f = @(Get-JuicerAudit)
-        $p = Save-JuicerAuditReport $Informe (Format-JuicerHardwareSummary (Get-JuicerHardwareProfile)) $f
-        Write-Host "  Informe guardado en $p"
+        Save-JuicerConsoleReport @(Get-JuicerAudit) $Informe
         return 0
     }
     if ($Diagnostico) { Show-JuicerAudit; return 0 }
     $monitor = $null
+    # The order that uses what the next three set, if there is one: without it, each of them ends here.
+    $pace = $LimitarFps.Count -gt 0 -or $CalibrarJuego -or $OptimizarJuegos
     if ($PantallaOled) {
         try { $monitor = Get-JuicerPrimaryMonitor } catch { Write-JuicerLog "Sin monitor: $_" }
         if (-not $monitor) { Write-Host '  No se pudo leer el monitor para guardar si es OLED.' -ForegroundColor Yellow; return 1 }
         $now = Set-JuicerMonitorOled $monitor $(switch ($PantallaOled) { 'Si' { $true } 'No' { $false } default { $null } })
         Write-Host ('  ' + (Format-JuicerMonitor $monitor) + ': ' + $(if ($now) { 'OLED' } else { 'no OLED' }) + $(if ($PantallaOled -eq 'Auto') { ' (según su nombre)' } else { ' (lo dices tú)' }))
-        if (-not $ModoMonitor -and $LimitarFps.Count -eq 0 -and -not $CalibrarJuego -and -not $MotorPacer) { return 0 }
+        if (-not $ModoMonitor -and -not $MotorPacer -and -not $pace) { return 0 }
     }
     if ($ModoMonitor) {
         $mode = @((Get-JuicerMonitorModes).Keys | Where-Object { $_ -eq $ModoMonitor })
@@ -1926,25 +2532,17 @@ function Start-Juicer {
             Write-Host '  No se pudo leer el monitor para guardar cómo lo usas.' -ForegroundColor Yellow
             return 1
         }
-        if ($LimitarFps.Count -eq 0 -and -not $CalibrarJuego -and -not $MotorPacer) { return 0 }
+        if (-not $MotorPacer -and -not $pace) { return 0 }
     }
-    if ($ProteccionAdultos) { return (Invoke-JuicerShieldCli $ProteccionAdultos -Yes:$Si -Level $NivelProteccion -Sites $BloquearWeb) }
-    if ($Mantener) {
-        $r = @(Invoke-JuicerUpkeep)
-        return $(if (@($r | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) { 1 } else { 0 })
+    if ($ProteccionAdultos) {
+        $code = Invoke-JuicerShieldCli $ProteccionAdultos -Yes:$Si -Level $NivelProteccion -Sites $BloquearWeb
+        # Activating (or going up) and blocking a site in the same order: the two of them.
+        if ($code -eq 0 -and $BloquearWeb.Count -gt 0 -and $ProteccionAdultos -in 'Activar', 'Subir' -and (Test-JuicerShield)) { $code = Invoke-JuicerShieldCli 'Bloquear' -Yes:$Si -Sites $BloquearWeb }
+        return $code
     }
-    if ($MantenerJuegos -eq 'Activar') { Register-JuicerUpkeep; Write-Host '  Activado: al iniciar sesión, los juegos nuevos se optimizan solos y los límites siguen a tu monitor.'; return 0 }
-    if ($MantenerJuegos -eq 'Desactivar') { Unregister-JuicerUpkeep; Write-Host '  Desactivado.'; return 0 }
-    if ($Juegos -or $OptimizarJuegos) {
-        $games = @(Get-JuicerGameStatus @(Get-JuicerGames))
-        if ($OptimizarJuegos) {
-            $results = @(Invoke-JuicerGameSetup $games 'Recomendado' $Fps)
-            Show-JuicerResults $results
-            return $(if (@($results | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) { 1 } else { 0 })
-        }
-        Write-JuicerGameList $games
-        return 0
-    }
+    if ($Mantener) { return (Get-JuicerExitCode @(Invoke-JuicerUpkeep)) }
+    if ($MantenerJuegos) { Set-JuicerConsoleUpkeep ($MantenerJuegos -eq 'Activar'); return 0 }
+    if ($Juegos) { Write-JuicerGameList @(Get-JuicerGameStatus @(Get-JuicerGames)); return 0 }
     if ($MotorPacer) {
         try {
             $results = @(Set-JuicerPacerEngine $MotorPacer $monitor)
@@ -1956,11 +2554,16 @@ function Start-Juicer {
         if ($results.Count -gt 0) { Show-JuicerResults $results }
         # A game that could not be moved may be left with no pacer at all: that is a failure,
         # and nothing else runs on top of it.
-        if (@($results | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) {
-            if ($LimitarFps.Count -gt 0 -or $CalibrarJuego) { Write-Host '  No sigo con el resto: arregla primero lo que ha fallado.' -ForegroundColor Yellow }
+        if ((Get-JuicerExitCode $results) -ne 0) {
+            if ($pace) { Write-Host '  No sigo con el resto: arregla primero lo que ha fallado.' -ForegroundColor Yellow }
             return 1
         }
-        if ($LimitarFps.Count -eq 0 -and -not $CalibrarJuego) { return 0 }
+        if (-not $pace) { return 0 }
+    }
+    if ($OptimizarJuegos) {
+        $results = @(Invoke-JuicerGameSetup @(Get-JuicerGameStatus @(Get-JuicerGames)) 'Recomendado' $Fps)
+        Show-JuicerResults $results
+        return (Get-JuicerExitCode $results)
     }
     if ($ModoPrudente) {
         # Per game, like -Prioridad: -Juego names them (several with commas).
@@ -1969,11 +2572,10 @@ function Start-Juicer {
         $results = @(foreach ($exe in $games) { Set-JuicerPacerMinimal $exe ($ModoPrudente -eq 'Activar') $monitor })
         Write-Host "  Modo prudente $(if ($ModoPrudente -eq 'Activar') { 'activado' } else { 'desactivado' }) ($($games -join ', '))."
         if ($results.Count -gt 0) { Show-JuicerResults $results }
-        return $(if (@($results | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) { 1 } else { 0 })
+        return (Get-JuicerExitCode $results)
     }
     if ($Prioridad) {
         $targets = @($LimitarFps) + @(if ($CalibrarJuego) { $CalibrarJuego })
-        if ($targets.Count -eq 0) { Write-Host '  -Prioridad va con -LimitarFps o -CalibrarJuego.' -ForegroundColor Yellow; return 2 }
         foreach ($exe in $targets) { [void](Set-JuicerPacerPriority $exe $Prioridad $monitor) }
         Write-Host "  Prioridad del frame pacer: $Prioridad ($($targets -join ', '))."
     }
@@ -2001,7 +2603,6 @@ function Start-Juicer {
         }
     }
     if ($LimitarFps.Count -gt 0) {
-        if ($Fps -and ($Fps -lt 20 -or $Fps -gt 1000)) { Write-Host '  -Fps va de 20 a 1000.' -ForegroundColor Yellow; return 2 }
         # A rate given by hand is kept when the rates are recalculated.
         $results = @(foreach ($exe in $LimitarFps) { if ($Fps) { Set-JuicerPacerFps $exe $Fps $monitor $ModoMonitor } else { Add-JuicerFpsLimit $exe 0 $monitor $ModoMonitor } })
         Show-JuicerResults $results
@@ -2010,10 +2611,9 @@ function Start-Juicer {
             $applied = Format-JuicerPacerApplied $exe -Console
             if ($applied) { Write-Host ''; Write-JuicerWrapped $applied 2 'Gray' }
         }
-        return $(if (@($results | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) { 1 } else { 0 })
+        return (Get-JuicerExitCode $results)
     }
     if ($MedirJuego) {
-        if ($MedirJuego -lt 10 -or $MedirJuego -gt 600) { Write-Host '  -MedirJuego va de 10 a 600 segundos.' -ForegroundColor Yellow; return 2 }
         try {
             $fgWarn = if ($Juego) { Get-JuicerFrameGenMeasureWarning (ConvertTo-JuicerExeName $Juego) } else { $null }
             if ($fgWarn) { Write-JuicerWrapped $fgWarn 2 'Yellow'; Write-Host '' }
@@ -2036,46 +2636,52 @@ function Start-Juicer {
     }
     if ($Medir -or $NuevaMedida) { Write-JuicerFindings (Invoke-JuicerMeasure -Reset:$NuevaMedida); return 0 }
     if ($Exportar) {
-        $cfg = Export-JuicerConfig $Exportar
-        Write-Host ('  Configuración guardada en {0}: {1}, {2}, {3}{4}.' -f $Exportar, (Format-JuicerCount @($cfg.Tweaks).Count 'ajuste'), (Format-JuicerCount $cfg.Toggles.Count 'preferencia'), (Format-JuicerCount @($cfg.Apps).Count 'app'), $(if ($cfg.Dns) { ", DNS $($cfg.Dns)" } else { '' }))
+        Write-JuicerExported (Export-JuicerConfig $Exportar) $Exportar
         return 0
     }
     $imported = $null
     if ($Importar) {
-        try { $imported = Read-JuicerConfig $Importar } catch { Write-Host "  $_" -ForegroundColor Red; return 2 }
-        if ($imported.Unknown.Count -gt 0) { Write-Host "  Se ignora lo que esta versión no conoce: $($imported.Unknown -join ', ')" -ForegroundColor Yellow }
-        # As in the window: an app this PC relies on (Game Bar on a dual-CCD X3D, Feedback Hub on
-        # Insider) is not removed because another PC's file says so.
-        $split = Split-JuicerImportApps $imported.Apps (Get-JuicerHardwareProfile)
-        if ($split.Needed.Count -gt 0) { Write-Host ("  No se quitarán estas apps: tu equipo las usa.`n  " + ($split.Needed -join "`n  ")) -ForegroundColor Yellow }
-        $imported.Apps = @($split.Keep)
+        try { $imported = Read-JuicerConsoleImport $Importar } catch { Write-Host "  $_" -ForegroundColor Red; return 2 }
     }
     if ($Equipo) { Show-JuicerEquipo; return 0 }
     if ($Instalar.Count -gt 0) {
-        foreach ($id in $Instalar) { if (-not (Test-JuicerWingetId $id)) { Write-Host "  Identificador de winget no válido: $id" -ForegroundColor Red; return 2 } }
+        foreach ($id in $Instalar) { if (-not (Test-JuicerWingetId $id)) { Write-Host "  Identificador de winget no válido: $id. $(Format-JuicerNameHint $id @(Get-JuicerWingetApps))" -ForegroundColor Red; return 2 } }
         try { Start-JuicerWinget 'install' $Instalar } catch { Write-Host "  $_" -ForegroundColor Red; return 1 }
         Write-Host '  winget sigue en su propia ventana.'
         return 0
     }
 
     $results = @()
-    if ($Simular -and ($DeshacerTodo -or $Deshacer.Count -gt 0)) {
-        # Only say what would go back; the journal and the machine stay as they are.
+    $undone = $false
+    if ($DeshacerTodo -or $Deshacer.Count -gt 0) {
         # Assigned as it comes: the journal is returned as one list, and @() would wrap it.
         $journal = Read-JuicerJournal
-        if ($DeshacerTodo) {
-            if ($journal.Count -eq 0) { Write-Host '  No hay cambios de Win Juicer que deshacer.' }
-            else { Write-JuicerWrapped (Format-JuicerUndoAllConfirm $journal -NoQuestion) 2 'Gray' }
-        }
+        if ($DeshacerTodo -and $journal.Count -eq 0) { Write-Host '  No hay cambios de Win Juicer que deshacer.' }
         $picked = @()
         foreach ($id in $Deshacer) {
             $e = Get-JuicerJournalEntry $journal $id
-            if ($e) { $picked += $e } else { Write-Host "  ${id}: no hay cambios de Win Juicer guardados para este ajuste." }
+            if ($e) { $picked += $e } elseif ($Simular) { Write-Host "  ${id}: no hay cambios de Win Juicer guardados para este ajuste." }
         }
-        if ($picked.Count -gt 0 -and -not $DeshacerTodo) { Write-JuicerWrapped (Format-JuicerUndoAllConfirm $picked -NoQuestion) 2 'Gray' }
-    } else {
-        if ($DeshacerTodo) { $results += @(Undo-JuicerAll) }
-        foreach ($id in $Deshacer) { $results += Undo-JuicerTweak $id }
+        $going = @(if ($DeshacerTodo) { $journal } else { $picked })
+        if ($Simular) {
+            # Only say what would go back; the journal and the machine stay as they are.
+            if ($going.Count -gt 0) { Write-JuicerWrapped (Format-JuicerUndoAllConfirm $going -NoQuestion) 2 'Gray' }
+        } else {
+            $go = $true
+            # One change named by its id says it all; everything, or several, is listed and asked first.
+            if ($script:Interactive -and $going.Count -gt $(if ($DeshacerTodo) { 0 } else { 1 })) {
+                Write-Host ''
+                Write-JuicerWrapped (Format-JuicerUndoAllConfirm $going -NoQuestion -ActiveTasks @(if ($DeshacerTodo) { Get-JuicerActiveTasks })) 2 'Gray'
+                $go = Confirm-JuicerAction (Get-JuicerUndoQuestion $going.Count)
+                if (-not $go -and $script:InputClosed) { Write-JuicerNobodyThere; return 2 }
+            }
+            if ($go) {
+                if ($DeshacerTodo) { $results += @(Undo-JuicerAll); $undone = $true }
+                foreach ($id in $Deshacer) { $results += Undo-JuicerEntry $id }
+            } else {
+                Write-Host '  No se ha deshecho nada.'
+            }
+        }
     }
 
     $tweaks = New-Object System.Collections.ArrayList
@@ -2095,7 +2701,11 @@ function Start-Juicer {
     }
     foreach ($name in $QuitarApps) {
         $t = Resolve-JuicerAppTweak $name
-        if (-not $t) { Write-Host "  No sé quitar «$name». Los nombres están en el menú Debloat." -ForegroundColor Red; return 2 }
+        if (-not $t) {
+            $known = @(foreach ($a in (Get-JuicerDebloatApps)) { @{ Id = $a.Name; Name = $a.Title } }) + @(foreach ($a in (Get-JuicerCatalog | Where-Object { $_.Category -eq 'Apps' })) { @{ Id = $a.Id; Name = $a.Title } })
+            Write-Host "  No sé quitar «$name». $(Format-JuicerNameHint $name $known)" -ForegroundColor Red
+            return 2
+        }
         & $add $t
     }
     if ($imported) { foreach ($t in @(Get-JuicerConfigTweaks $imported)) { & $add $t } }
@@ -2106,32 +2716,15 @@ function Start-Juicer {
         }
         & $add (New-JuicerDnsTweak $Dns)
     }
-    if ($tweaks.Count -gt 0) {
-        $journal = Read-JuicerJournal
-        $todo = @($tweaks | Where-Object { (Get-JuicerTweakState $_ $journal).State -in 'Pendiente', 'Parcial' })
-        if ($todo.Count -eq 0) {
-            Write-Host '  Ya está todo aplicado.' -ForegroundColor Green
-        } else {
-            if ($script:Interactive -and -not $Simular) {
-                Write-Host ''
-                foreach ($t in $todo) { Write-Host "  · $($t.Title)" }
-                if (-not (Confirm-JuicerAction "¿Aplicar $(Format-JuicerCount $todo.Count 'ajuste')?")) { return 0 }
-            }
-            $results += Invoke-JuicerTweakSet $todo -Simulate:$Simular -AcceptRisk:$AceptoRiesgos -NoRestorePoint:$SinPuntoDeRestauracion
-        }
-    }
-    if ($imported) {
-        foreach ($k in $imported.Toggles.Keys) {
-            $t = Find-JuicerTweak $k
-            if ($Simular) {
-                $target = if ($imported.Toggles[$k]) { $t } else { Get-JuicerInverseTweak $t }
-                $results += Invoke-JuicerTweak $target -Simulate
-            } else {
-                $results += @(Set-JuicerToggle $t ([bool]$imported.Toggles[$k]))
-            }
-        }
+    $unanswered = $false
+    if ($tweaks.Count -gt 0 -or $imported) {
+        $done = Invoke-JuicerChangeSet -Tweaks $tweaks.ToArray() -Config $imported -Simulate:$Simular -AcceptRisk:$AceptoRiesgos -NoRestorePoint:$SinPuntoDeRestauracion
+        # A no does not end it here: what was undone above still has to be told.
+        $results += @($done.Results)
+        $unanswered = -not $done.Go -and $script:InputClosed
     }
     if ($results.Count -gt 0) { Show-JuicerResults $results }
-    if (@($results | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) { return 1 }
-    0
+    if ($undone) { Invoke-JuicerTasksOff }
+    if ($unanswered) { Write-JuicerNobodyThere; return 2 }
+    Get-JuicerExitCode $results
 }

@@ -225,6 +225,9 @@ Describe 'Copia del diario' {
         @(Start-Juicer -RestaurarDiario 6>$null)[-1] | Should -Be 1
         (Read-JuicerJournal).Count | Should -Be 2
         @(Start-Juicer -RestaurarDiario -Si 6>$null)[-1] | Should -Be 0
+        # And it is the copy that is there now, not the journal that was already fine.
+        (Read-JuicerJournal).Count | Should -Be 1
+        [IO.File]::ReadAllText($Aside) | Should -BeLike '*"c"*'
     }
 }
 
