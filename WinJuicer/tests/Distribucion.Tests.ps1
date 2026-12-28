@@ -195,6 +195,18 @@ Describe 'Novedades' {
         $dates | Should -Be @($dates | Sort-Object -Descending)
         @(Get-JuicerNews (Join-Path $TestDrive 'no-existe')).Count | Should -Be 0
     }
+
+    It 'dos versiones del mismo día no se confunden: quien vio la segunda ve la tercera' {
+        $own = @(Get-JuicerNews $DistRoot)
+        # What somebody has seen is kept by its title: two alike and the newest would never be told.
+        @($own | ForEach-Object { $_.Title } | Group-Object | Where-Object { $_.Count -gt 1 }) | Should -BeNullOrEmpty
+        $new = @(Select-JuicerUnseenNews $own '28 de diciembre de 2026 (segunda versión)')
+        @($new | ForEach-Object { $_.Title }) | Should -Contain '28 de diciembre de 2026 (tercera versión)'
+        @($new | ForEach-Object { $_.Title }) | Should -Not -Contain '28 de diciembre de 2026 (segunda versión)'
+        $third = @($new | Where-Object { $_.Title -eq '28 de diciembre de 2026 (tercera versión)' })[0]
+        @($third.Lines).Count | Should -BeLessOrEqual 14
+        $third.Lines[0] | Should -BeLike '*«Mi red»*'
+    }
 }
 
 Describe 'Lo que se publica' {

@@ -148,9 +148,27 @@
     del monitor, con una marca y el motivo en cada línea. No cambia nada.
 
 .PARAMETER Conexion
-    Prueba tu conexión en unos 15 segundos: latencia, variación y paquetes
+    Prueba tu conexión en unos 10 segundos: latencia, variación y paquetes
     perdidos hasta tu router y hasta internet, y qué significa. Antes dice a qué
     dos direcciones contacta. No cambia ni guarda nada.
+
+.PARAMETER MiRed
+    Cómo está conectado este PC, qué falla en tu red y qué hacer primero. Mide
+    en calma y con la línea ocupada, que es cuando se estropean las partidas:
+    antes dice cuántos datos gasta y pregunta (con -Si, no; si Windows la tiene
+    como de uso medido, -Si no basta y sólo mide en calma). Guarda la medida
+    para compararla con la siguiente. No cambia ningún ajuste: enseña los que
+    podrías probar desde «Mi red», en la ventana o en el menú de texto.
+    Código de salida: 0 si ha medido, 1 si no ha podido, 2 si no había nadie
+    para contestar.
+
+.PARAMETER SinCarga
+    Con -MiRed, mide sólo en calma, sin ocupar la línea ni preguntar.
+
+.PARAMETER ConectadoPor
+    Con -MiRed, a qué aparato llega tu cable o te conectas por wifi: Router,
+    Repetidor, Mesh, Plc (un enchufe con internet), Movil o NoSe. Se recuerda
+    para esa red, y los consejos dependen de ello.
 
 .PARAMETER Novedades
     Qué trae de nuevo cada versión de Win Juicer. No cambia nada.
@@ -187,7 +205,11 @@
     Subir: de equilibrada a estricta. Bloquear: las webs de -BloquearWeb, para
     siempre. Estado: dice si está activa. Comprobar: prueba de verdad si este
     PC está filtrado y dice por qué no, si no lo está (una VPN, un navegador
-    abierto desde antes…). Mantener: lo que ejecuta su tarea.
+    abierto desde antes…) y qué hay en él que pueda saltárselo. Ayuda: qué hacer
+    en un mal momento, con quién hablar y cómo proteger el móvil; también con la
+    protección sin activar. Mantener: lo que ejecuta su tarea.
+    Antes de activarla o subirla mira si esta red deja usar el filtro; si no,
+    no lo hace, tampoco con -Si.
 
 .PARAMETER NivelProteccion
     Con -ProteccionAdultos Activar. Estricto (por defecto, el recomendado si es
@@ -197,8 +219,10 @@
 
 .PARAMETER BloquearWeb
     Webs que bloquear para siempre con la protección activa, separadas por
-    comas: X, Reddit, Tumblr o cualquier dominio (ejemplo.com, que bloquea ese
-    nombre y su www).
+    comas: X, Reddit, Tumblr, Telegram, Discord (también su app y su chat de
+    voz), Bluesky, IA (Grok y Character.AI), Buscadores (Qwant, Mojeek y
+    Startpage) o cualquier dominio: ejemplo.com bloquea ese nombre y su www, y
+    en Chrome, Edge, Brave y Firefox el sitio entero.
 
 .PARAMETER DeshacerTodo
     Deshace todos los cambios de Win Juicer. Antes los enseña y pregunta (con
@@ -219,8 +243,9 @@
 .PARAMETER Simular
     Muestra qué cambiaría, sin cambiar nada. Vale con -Recomendado, -Perfil,
     -Aplicar, -QuitarApps, -Dns, -Importar, -Revisar, -Deshacer, -DeshacerTodo,
-    -Desinstalar y -Conexion (dice qué haría, sin mandar nada); con cualquier
-    otra acción que cambie algo, se niega antes de hacer nada (código de salida 2).
+    -Desinstalar, -Conexion y -MiRed (dicen qué harían, sin mandar nada); con
+    cualquier otra acción que cambie algo, se niega antes de hacer nada (código
+    de salida 2).
 
 .PARAMETER Si
     No pregunta, tampoco antes de activar WSL, Sandbox o Hyper-V. Los ajustes
@@ -251,6 +276,9 @@
     .\WinJuicer.ps1 -Aplicar juegos.ventana,ui.menu -Si
 
 .EXAMPLE
+    .\WinJuicer.ps1 -MiRed -SinCarga -ConectadoPor Repetidor
+
+.EXAMPLE
     .\WinJuicer.ps1 -ProteccionAdultos Bloquear -BloquearWeb Reddit,ejemplo.com
 #>
 [CmdletBinding()]
@@ -277,7 +305,7 @@ param(
     [switch]$OptimizarJuegos,
     [switch]$Mantener,
     [ValidateSet('', 'Activar', 'Desactivar')][string]$MantenerJuegos = '',
-    [ValidateSet('Activar', 'Subir', 'Bloquear', 'Mantener', 'Estado', 'Comprobar')][string]$ProteccionAdultos,
+    [ValidateSet('Activar', 'Subir', 'Bloquear', 'Mantener', 'Estado', 'Comprobar', 'Ayuda')][string]$ProteccionAdultos,
     [ValidateSet('Equilibrado', 'Estricto')][string]$NivelProteccion,
     [string[]]$BloquearWeb = @(),
     [int]$Fps,
@@ -288,6 +316,9 @@ param(
     [switch]$RestaurarDiario,
     [switch]$Estado,
     [switch]$Conexion,
+    [switch]$MiRed,
+    [switch]$SinCarga,
+    [ValidateSet('Router', 'Repetidor', 'Mesh', 'Plc', 'Movil', 'NoSe')][string]$ConectadoPor,
     [switch]$Novedades,
     [switch]$Recomendado,
     [ValidateSet('Seguro', 'Rendimiento', 'Extremo')][string]$Perfil,
