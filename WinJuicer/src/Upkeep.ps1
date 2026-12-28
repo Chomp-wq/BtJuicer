@@ -76,7 +76,7 @@ function Invoke-JuicerUpkeep {
             $sum = Format-JuicerDriftSummary $drift
             Write-JuicerLog ('Mantener: {0}: {1}. {2} con -Revisar -Si.' -f $sum.Title, (($drift | ForEach-Object { $_.Id }) -join ', '), $(if ($sum.OnlyNew) { 'Se completan' } else { 'Se vuelven a aplicar' }))
         }
-    } catch { Write-JuicerLog "Mantener: no se pudo revisar lo que Windows ha deshecho: $_" }
+    } catch { Write-JuicerLog "Mantener: no se pudo revisar lo que ya no está puesto: $_" }
     $state = Read-JuicerUpkeepState
     # Hidden games (the ones marked «no es un juego») stay out of the setup but go into Seen:
     # otherwise un-hiding one later makes it look new and the frame pacer lands on it unasked.

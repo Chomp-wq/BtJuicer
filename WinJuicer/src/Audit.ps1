@@ -17,6 +17,25 @@ function New-JuicerFinding {
     @{ Area = $Area; Severity = $Severity; Title = $Title; Detail = $Detail; Fix = $Fix; Go = $Go }
 }
 
+# A part of the diagnosis that could not be looked at. Said out loud, because a gap reads as «nothing wrong
+# there», with the reason (the error) in registro.log.
+function New-JuicerUnreadFinding {
+    param([string]$Area, [string]$Title, $Reason)
+    $why = if ($Reason -is [System.Management.Automation.ErrorRecord]) { $Reason.Exception.GetBaseException().Message } else { [string]$Reason }
+    Write-JuicerLog "Diagnóstico: $($Title.TrimEnd('.')): $why"
+    $f = New-JuicerFinding $Area 'Info' $Title 'El motivo está en el archivo registro.log de Win Juicer.'
+    $f.Unread = $true
+    $f
+}
+
+# Whether a WMI question failed because this Windows does not have that class at all (an edition without
+# BitLocker, a Server without the security center): WBEM_E_INVALID_NAMESPACE or WBEM_E_INVALID_CLASS.
+# Then there is nothing to look at, which is not the same as not having been able to.
+function Test-JuicerCimMissing {
+    param($Reason)
+    [bool]([string]$Reason.FullyQualifiedErrorId -match '0x800410(0e|10)\b')
+}
+
 function Format-JuicerBytes {
     param([double]$Bytes)
     if ($Bytes -ge 1TB) { return '{0:N1} TB' -f ($Bytes / 1TB) }
@@ -376,7 +395,7 @@ function Get-JuicerSystemAudit {
             $out += New-JuicerFinding 'Sistema' 'Alto' "Win Juicer corre como $($mm.Me), pero la sesión es de $($mm.Session)" 'Los ajustes de usuario (ratón, animaciones, Game Bar…) se aplicarían a la cuenta de administrador, no a la tuya. Inicia sesión con tu cuenta y dale permisos de administrador.'
         }
     } catch {
-        Write-Verbose "No se pudo comparar usuarios: $_"
+        $out += New-JuicerUnreadFinding 'Sistema' 'No se ha podido comprobar con qué cuenta corre Win Juicer' $_
     }
     $out
 }
@@ -439,7 +458,7 @@ function Get-JuicerHardwareAudit {
     try {
         $out += Get-JuicerRamFindings @(Get-JuicerCimOnce 'Win32_PhysicalMemory') $laptop $cpu
     } catch {
-        $out += New-JuicerFinding 'Memoria' 'Info' 'No se pudo leer la memoria.'
+        $out += New-JuicerUnreadFinding 'Memoria' 'No se pudo leer la memoria.' $_
     }
 
     # On battery is said once, by «Listo para jugar» (Get-JuicerReadyStatus), from the same reading.
@@ -474,9 +493,10 @@ function Get-JuicerDriverAgeFinding {
 }
 
 # Resizable BAR only exists on cards whose firmware and driver support it: NVIDIA
-# RTX 30 and later, AMD RX 6000 and later, Intel Arc. On anything older it cannot be
-# turned on, so judging it would flag a «problem» nobody can fix. Takes the traits of
-# Get-JuicerGpuTraits; false for unknown cards.
+# RTX 30 and later, AMD RX 6000 and later, Intel Arc. The RX 5000 got it in 2021, but only
+# with some boards and processors: like anything older, they are not judged, or a «problem»
+# that many cannot fix would be flagged. Takes the traits of Get-JuicerGpuTraits; false for
+# unknown cards.
 function Test-JuicerRebarCapable {
     param($Traits)
     if (-not $Traits) { return $false }
@@ -513,21 +533,21 @@ function Get-JuicerGraphicsAudit {
             if ($stale) { $out += $stale }
         }
     } catch {
-        $out += New-JuicerFinding 'Gráfica' 'Info' 'No se pudo leer la tarjeta gráfica.'
+        $out += New-JuicerUnreadFinding 'Gráfica' 'No se pudo leer la tarjeta gráfica.' $_
     }
 
     try {
         $out += Get-JuicerDisplayFindings (Get-JuicerDisplays) @($real | ForEach-Object { Get-JuicerGpuTraits $_.Name }) (Test-JuicerLaptop)
     } catch {
-        $out += New-JuicerFinding 'Pantalla' 'Info' 'No se pudieron leer los modos de pantalla.'
+        $out += New-JuicerUnreadFinding 'Pantalla' 'No se pudieron leer los modos de pantalla.' $_
     }
 
     try {
         $traits = @($real | ForEach-Object { Get-JuicerGpuTraits $_.Name })
         $main = @($traits | Where-Object { $_.Discrete }) + @($traits) | Select-Object -First 1
-        $out += Get-JuicerMonitorFindings @(Get-JuicerMonitors) $(if ($main) { $main.Vendor } else { '' }) @(Read-JuicerFrameHistory)
+        $out += Get-JuicerMonitorFindings @(Get-JuicerMonitors) $(if ($main) { $main.Vendor } else { '' }) @(Read-JuicerFrameHistory) (Get-JuicerWindowsBuild)
     } catch {
-        Write-Verbose "Sin datos del monitor: $_"
+        $out += New-JuicerUnreadFinding 'Monitor' 'No se ha podido revisar el monitor' $_
     }
 
     $barCapable = @($real | ForEach-Object { Get-JuicerGpuTraits $_.Name } | Where-Object { $_.Vendor -eq 'NVIDIA' -and (Test-JuicerRebarCapable $_) }).Count -gt 0
@@ -626,13 +646,13 @@ function Get-JuicerStorageAudit {
         }
         $out += @(Get-JuicerStorageSenseFinding -Low $low -State (Get-JuicerStorageSenseState) -Drive $sys)
     } catch {
-        Write-Verbose "Sin espacio libre de ${sys}: $_"
+        $out += New-JuicerUnreadFinding 'Disco' "No se ha podido leer el espacio libre de $sys" $_
     }
 
     try {
         $out += Get-JuicerDiskHealthFindings (Get-JuicerDiskHealth)
     } catch {
-        Write-Verbose "Sin estado de salud de discos: $_"
+        $out += New-JuicerUnreadFinding 'Disco' 'No se ha podido leer la salud de los discos' $_
     }
 
     foreach ($lib in (Get-JuicerGameLibraries)) {
@@ -654,14 +674,17 @@ function Get-JuicerSecurityAudit {
     try {
         $dg = Get-JuicerDeviceGuard
         if ($dg.VirtualizationBasedSecurityStatus -eq 2) {
-            $hvci = @($dg.SecurityServicesRunning) -contains 2
-            $what = if ($hvci) { 'con integridad de memoria (HVCI)' } else { 'sin integridad de memoria' }
-            $out += New-JuicerFinding 'Seguridad' 'Medio' "Seguridad basada en virtualización activa, $what" 'Protege el núcleo de Windows a cambio de rendimiento en juegos. Win Juicer puede desactivarla en el nivel Extremo; lee antes qué pierdes.' 'seguridad.integridad' 'TabAjustes'
+            # Turning memory integrity off does nothing where it is not running: the rest goes with the hypervisor.
+            if (@($dg.SecurityServicesRunning) -contains 2) {
+                $out += New-JuicerFinding 'Seguridad' 'Medio' 'Seguridad basada en virtualización activa, con integridad de memoria (HVCI)' 'Protege el núcleo de Windows a cambio de rendimiento en juegos. Win Juicer puede quitar la integridad de memoria en el nivel Extremo; lee antes qué pierdes.' 'seguridad.integridad' 'TabAjustes'
+            } else {
+                $out += New-JuicerFinding 'Seguridad' 'Medio' 'Seguridad basada en virtualización activa, sin integridad de memoria' 'Protege el núcleo de Windows a cambio de rendimiento en juegos. Para quitarla hay que dejar de arrancar el hipervisor, en el nivel Extremo: también dejan de funcionar WSL 2, Hyper-V y Windows Sandbox.' 'seguridad.hipervisor' 'TabAjustes'
+            }
         } else {
             $out += New-JuicerFinding 'Seguridad' 'Info' 'Seguridad basada en virtualización inactiva'
         }
     } catch {
-        Write-Verbose "Sin estado de VBS: $_"
+        if (-not (Test-JuicerCimMissing $_)) { $out += New-JuicerUnreadFinding 'Seguridad' 'No se ha podido leer si la seguridad basada en virtualización está activa' $_ }
     }
 
     # Information only: whether to encrypt is a decision about the data, not
@@ -677,7 +700,7 @@ function Get-JuicerSecurityAudit {
             }
         }
     } catch {
-        Write-Verbose "Sin estado de BitLocker: $_"
+        if (-not (Test-JuicerCimMissing $_)) { $out += New-JuicerUnreadFinding 'Seguridad' 'No se ha podido leer si BitLocker está activo' $_ }
     }
     $out
 }
@@ -689,7 +712,7 @@ function Get-JuicerBootAudit {
         if ($last) {
             $detail = 'Hasta el escritorio {0:N1} s; después, {1:N1} s más cargando programas de inicio y servicios.' -f ($last.Main / 1000), ($last.Post / 1000)
             $sev = if ($last.Total -gt 90000) { 'Alto' } elseif ($last.Total -gt 45000) { 'Medio' } else { 'Ok' }
-            $out += New-JuicerFinding 'Arranque' $sev ('Último arranque completo: {0:N1} s ({1})' -f ($last.Total / 1000), $last.When.ToString('g')) $detail
+            $out += New-JuicerFinding 'Arranque' $sev ('Último arranque: {0:N1} s ({1})' -f ($last.Total / 1000), $last.When.ToString('g')) $detail
             if ($last.Post -gt $last.Main -and $last.Post -gt 20000) {
                 $out += New-JuicerFinding 'Arranque' 'Medio' 'Lo que más tarda es lo que arranca después del escritorio' 'Revisa Programas de inicio: cada programa que se abre solo alarga ese tramo.' -Go 'TabInicio'
             }
@@ -709,7 +732,7 @@ function Get-JuicerBootAudit {
         if ($junk.Count -gt 0) { $detail = "$($junk.Count) son prescindibles: $(($junk | ForEach-Object { $_.Name }) -join ', '). Funcionan igual abriéndolos cuando los necesites. " + $detail }
         $out += New-JuicerFinding 'Arranque' $sev $(if ($on.Count -eq 1) { 'Un programa, tarea o servicio arranca con Windows' } else { "$($on.Count) programas, tareas y servicios arrancan con Windows" }) $detail -Go $(if ($sev -eq 'Ok') { '' } else { 'TabInicio' })
     } catch {
-        Write-Verbose "Sin programas de inicio: $_"
+        $out += New-JuicerUnreadFinding 'Arranque' 'No se ha podido revisar lo que arranca con Windows' $_
     }
     $out
 }
@@ -769,6 +792,12 @@ $script:ReportWords = @(
     'steam', 'epic', 'xbox', 'nvidia', 'geforce', 'amd', 'radeon', 'ryzen', 'intel', 'core', 'asus', 'msi', 'lenovo', 'dell', 'acer', 'samsung', 'luz'
 )
 
+# A name that is only taken out where there is no doubt: a word of the report, or too short to look for.
+function Test-JuicerReportWord {
+    param([string]$Name)
+    $Name.Length -lt 3 -or $script:ReportWords -contains $Name
+}
+
 # The text without who and where: what gets pasted in a forum. Users are the accounts, as «EQUIPO\cuenta»
 # or just the name; Computer, the name of the PC.
 function ConvertTo-JuicerShareText {
@@ -786,7 +815,7 @@ function ConvertTo-JuicerShareText {
     if ($Computer) { $names += @{ Name = $Computer; As = '(equipo)' } }
     # The longest first: a PC called «ANA-PC» of an account called «Ana».
     foreach ($n in @($names | Sort-Object { $_.Name.Length } -Descending)) {
-        if ($n.Name.Length -lt 3 -or $script:ReportWords -contains $n.Name) { continue }
+        if (Test-JuicerReportWord $n.Name) { continue }
         $out = [regex]::Replace($out, "(?i)(?<![\p{L}\p{N}])$([regex]::Escape($n.Name))(?![\p{L}\p{N}])", $n.As)
     }
     $out
@@ -803,13 +832,23 @@ function Get-JuicerReportNames {
     @{ Users = @($users | Select-Object -Unique); Computer = [Environment]::MachineName }
 }
 
+# What to say about the names once the report is saved: in the file itself, in the window and in the console.
+function Get-JuicerReportNotice {
+    param([hashtable]$Who = (Get-JuicerReportNames))
+    $user = @($Who.Users | Where-Object { $_ -and (Test-JuicerReportWord (([string]$_ -split '\\', 2)[-1])) }).Count -gt 0
+    $pc = $Who.Computer -and (Test-JuicerReportWord $Who.Computer)
+    if ($user -and $pc) { return 'Revisa este informe antes de publicarlo: tu nombre de usuario y el de tu equipo pueden seguir en él, porque son muy cortos o palabras corrientes.' }
+    if (-not $user -and -not $pc) { return 'Se han quitado de este informe tu nombre de usuario y el de tu equipo. Revísalo antes de publicarlo.' }
+    "Revisa este informe antes de publicarlo: $(if ($user) { 'tu nombre de usuario' } else { 'el nombre de tu equipo' }) puede seguir en él, porque es muy corto o una palabra corriente."
+}
+
 # The report goes to a forum: without the names of the account and the PC. The screen keeps them.
 function Save-JuicerAuditReport {
     param([string]$Path, [string[]]$Summary, [object[]]$Findings)
     if (-not $Path) { $Path = Join-Path ([Environment]::GetFolderPath('Desktop')) ('WinJuicer-diagnostico-{0:yyyyMMdd-HHmm}.txt' -f (Get-Date)) }
     $who = Get-JuicerReportNames
     $text = ConvertTo-JuicerShareText (Format-JuicerAuditReport $Summary $Findings) $who.Users $who.Computer
-    $text += [Environment]::NewLine + 'Se han quitado de este informe tu nombre de usuario y el de tu equipo. Revísalo antes de publicarlo.' + [Environment]::NewLine
+    $text += [Environment]::NewLine + (Get-JuicerReportNotice $who) + [Environment]::NewLine
     # With BOM, so the Notepad of any Windows reads the accents right.
     [IO.File]::WriteAllText($Path, $text, (New-Object Text.UTF8Encoding $true))
     $Path
@@ -862,7 +901,7 @@ function Format-JuicerAuditTrend {
 
 # Notes down a finished review and returns how it compares with the one before (Format-JuicerAuditTrend).
 # A review with a part that failed is neither noted down nor compared: what it did not look at would
-# pass for solved.
+# pass for solved. For the same reason, two reviews that could not look at the same things are not compared.
 function Update-JuicerAuditState {
     param([object[]]$Findings = @(), [datetime]$Now = (Get-Date))
     $all = @($Findings | Where-Object { $_ })
@@ -870,6 +909,7 @@ function Update-JuicerAuditState {
     $entry = @{ Date = $Now.ToString('s') }
     foreach ($s in 'Alto', 'Medio', 'Bajo') { $entry[$s] = @($all | Where-Object { $_.Severity -eq $s }).Count }
     $entry.Ids = @($all | Where-Object { $_.Severity -in 'Alto', 'Medio' } | ForEach-Object { Get-JuicerFindingId $_ } | Select-Object -Unique)
+    $entry.Unread = @($all | Where-Object { $_.Unread } | ForEach-Object { [string]$_.Title } | Sort-Object -Unique) -join '|'
     $before = $null
     $lock = $null
     try {
@@ -882,6 +922,7 @@ function Update-JuicerAuditState {
     } finally {
         Exit-JuicerLock $lock
     }
+    if ($before -and [string]$before.Unread -ne $entry.Unread) { return '' }
     Format-JuicerAuditTrend $before $entry
 }
 
@@ -913,6 +954,7 @@ function Get-JuicerAudit {
         try {
             $all += @(& $s[1])
         } catch {
+            Write-JuicerLog "Diagnóstico: la parte «$($s[0])» falló: $_ $($_.InvocationInfo.PositionMessage)"
             $all += New-JuicerFinding 'Diagnóstico' 'Info' "Una parte del diagnóstico ($($s[0])) falló: $_"
         }
     }
@@ -938,7 +980,8 @@ function Get-JuicerPlanKind {
 }
 
 # In: GameMode, HagsConfigured, HagsRestart (configured after the last boot), Windowed, Rebar
-# (booleans or null); GameDvr (Game Bar records in the background: true, false or null);
+# (booleans or null); RebarGuess (a false Rebar is only a hint, see Test-JuicerRebarRanges);
+# GameDvr (Game Bar records in the background: true, false or null);
 # PlanKind, CpuMax (the processor's maximum state plugged in, %) and OwnPlan (false
 # where Win Juicer's plan does not suit this PC, see Test-JuicerOwnPlanSuits);
 # OnBattery (null on a desktop); MonitorHz and MonitorMaxHz (0 when unknown);
@@ -995,6 +1038,7 @@ function Get-JuicerReadyStatus {
     }
     if ($null -ne $In.Rebar) {
         if ($In.Rebar) { & $add 'rebar' $true 'Resizable BAR activado' '' }
+        elseif ($In.RebarGuess) { & $add 'rebar' $false 'Resizable BAR parece desactivado' 'Confírmalo en AMD Software, Intel Graphics Software o GPU-Z y, si está apagado, actívalo en la BIOS («Above 4G Decoding» y «Re-Size BAR Support»).' }
         else { & $add 'rebar' $false 'Resizable BAR desactivado' 'Actívalo en la BIOS («Above 4G Decoding» y «Re-Size BAR Support»). Ningún programa puede hacerlo desde Windows.' }
     }
     if ($In.PlanKind) {
@@ -1020,8 +1064,12 @@ function Get-JuicerReadyStatus {
     # Win Juicer neither turns it on nor off, it says what Windows will do. Only laptops give it.
     if ($null -ne $In.OnBattery -and ($null -ne $In.BatterySaver -or $null -ne $In.BatterySaverAt)) {
         $nm = if ([int]$In.Build -ge 26100) { 'Ahorro de energía' } else { 'Ahorro de batería' }
-        if ($In.BatterySaver -eq $true) {
-            & $add 'ahorro' $false "${nm} activo: Windows limita apps en segundo plano y brillo" 'Con el ahorro puesto, Windows frena las apps de fondo, baja el brillo y puede limitar el procesador: no es el equipo que quieres para jugar. Conecta el cargador (se apaga solo al cargar) o desactívalo en Configuración > Sistema > Batería.' @{ Open = 'ms-settings:batterysaver' }
+        if ($In.BatterySaver -eq $true -and -not $In.OnBattery) {
+            # From 24H2 it can stay on with the charger in.
+            & $add 'ahorro' $false "${nm} activo, aunque estás enchufado" 'Baja el brillo y puede limitar el procesador. Para jugar, apágalo en Configuración > Sistema > Energía y batería > Ahorro de energía.' @{ Open = 'ms-settings:batterysaver' }
+        } elseif ($In.BatterySaver -eq $true) {
+            $off = if ([int]$In.Build -ge 26100) { 'Conecta el cargador y, si sigue puesto, apágalo en Configuración > Sistema > Energía y batería.' } else { 'Conecta el cargador (se apaga solo al cargar) o desactívalo en Configuración > Sistema > Batería.' }
+            & $add 'ahorro' $false "${nm} activo: Windows limita apps en segundo plano y brillo" "Con el ahorro puesto, Windows frena las apps de fondo, baja el brillo y puede limitar el procesador: no es el equipo que quieres para jugar. $off" @{ Open = 'ms-settings:batterysaver' }
         } elseif ($null -ne $In.BatterySaverAt -and [int]$In.BatterySaverAt -gt 0) {
             [void]$out.Add(@{ Key = 'ahorro'; Ok = $true; Info = $true; Title = "${nm}: se activa al $([int]$In.BatterySaverAt) %"
                     Reason = 'Con batería, a ese nivel Windows limita las apps en segundo plano y baja el brillo. Si juegas sin cargador, notarás el recorte; enchufado no pasa. Se cambia en Configuración > Sistema > Batería.' })
@@ -1042,8 +1090,9 @@ function Get-JuicerReadyStatus {
     # about it is a decision about security (disabling it is Extremo). Not running: nothing to say.
     if ($In.Vbs -eq $true) {
         $what = if ($In.Hvci -eq $true) { 'con integridad de memoria (HVCI)' } else { 'sin integridad de memoria' }
+        $which = if ($In.Hvci -eq $true) { 'quitar la integridad de memoria es del nivel Extremo («seguridad.integridad»)' } else { 'quitarla es del nivel Extremo («seguridad.hipervisor»)' }
         [void]$out.Add(@{ Key = 'vbs'; Ok = $true; Info = $true; Title = "Seguridad basada en virtualización activa, $what"
-                Reason = 'Protege el núcleo de Windows a cambio de algo de rendimiento en juegos. Sólo informativo: quitarla es del nivel Extremo («seguridad.integridad») y decides tú, sabiendo qué pierdes.' })
+                Reason = "Protege el núcleo de Windows a cambio de algo de rendimiento en juegos. Sólo informativo: $which y decides tú, sabiendo qué pierdes." })
     }
     $out.ToArray()
 }
@@ -1116,9 +1165,20 @@ function Get-JuicerBatterySaverState {
     $o
 }
 
+# Hardware scheduling as it is asked for in Windows (HwSchMode), or null: unset, the driver decides, which
+# this cannot see; and on a card that is not known to do it (Get-JuicerGpuTraits), Windows may be
+# ignoring the value, so neither «activa» nor «desactivada» would be true.
+function Get-JuicerHagsConfigured {
+    param($Gpu)
+    if (-not $Gpu -or $Gpu.Hags -ne $true) { return $null }
+    $h = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode'
+    if (-not $h -or $null -eq $h.Value) { return $null }
+    [int]$h.Value -eq 2
+}
+
 # Reads this PC for Get-JuicerReadyStatus. Each part on its own: one that fails is unknown.
 function Get-JuicerReadyInputs {
-    $in = @{ GameMode = $null; HagsConfigured = $null; HagsRestart = $false; Windowed = $null; VrrOptimize = $null; MonitorUse = ''; GameDvr = $null; Rebar = $null; PlanKind = $null; CpuMax = $null; OwnPlan = $true; OnBattery = $null; BatterySaver = $null; BatterySaverAt = $null; Build = 0; MonitorHz = 0; MonitorMaxHz = 0; Vbs = $null; Hvci = $null; Audio = $null }
+    $in = @{ GameMode = $null; HagsConfigured = $null; HagsRestart = $false; Windowed = $null; VrrOptimize = $null; MonitorUse = ''; GameDvr = $null; Rebar = $null; RebarGuess = $false; PlanKind = $null; CpuMax = $null; OwnPlan = $true; OnBattery = $null; BatterySaver = $null; BatterySaverAt = $null; Build = 0; MonitorHz = 0; MonitorMaxHz = 0; Vbs = $null; Hvci = $null; Audio = $null }
     if (-not (Test-JuicerWindows)) { return $in }
     try {
         # Windows 11 has it on until someone turns it off: a missing value is «on».
@@ -1131,18 +1191,13 @@ function Get-JuicerReadyInputs {
     $main = $null
     if ($hw) { $main = @(@($hw.Gpus | Where-Object { $_.Discrete }) + @($hw.Gpus)) | Where-Object { $_ } | Select-Object -First 1 }
     try {
-        # Unset means the driver decides, which this cannot see: unknown. And a card that has no
-        # hardware scheduling has nothing to configure.
-        $h = Read-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode'
-        if ($h -and $null -ne $h.Value -and -not ($main -and $main.Hags -eq $false)) {
-            $in.HagsConfigured = ([int]$h.Value -eq 2)
-            if ($in.HagsConfigured) {
-                # What takes effect at the next boot is only «active» once there has been one: if Win Juicer
-                # set it after the last boot, it still waits.
-                $e = Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.hags'
-                $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
-                $in.HagsRestart = Test-JuicerAppliedAfterBoot $e $boot
-            }
+        $in.HagsConfigured = Get-JuicerHagsConfigured $main
+        if ($in.HagsConfigured) {
+            # What takes effect at the next boot is only «active» once there has been one: if Win Juicer
+            # set it after the last boot, it still waits.
+            $e = Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.hags'
+            $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+            $in.HagsRestart = Test-JuicerAppliedAfterBoot $e $boot
         }
     } catch { Write-Verbose "Sin HAGS: $_" }
     try { $in.Windowed = Get-JuicerWindowedState } catch { Write-Verbose "Sin optimizaciones de ventana: $_" }
@@ -1161,7 +1216,9 @@ function Get-JuicerReadyInputs {
                 $bar = Get-JuicerNvidiaBar
                 if ($bar) { $in.Rebar = [bool]$bar.Rebar }
             } else {
+                # As in Get-JuicerGpuTuningFindings: «no big window seen» is a hint, not proof.
                 $in.Rebar = Test-JuicerRebarRanges (Get-JuicerGpuMemoryRanges $main.PnpId)
+                $in.RebarGuess = $true
             }
         }
     } catch { Write-Verbose "Sin Resizable BAR: $_" }

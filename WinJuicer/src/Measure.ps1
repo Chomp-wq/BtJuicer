@@ -168,16 +168,12 @@ function Format-JuicerBootRange {
 function Get-JuicerBootComparison {
     param([Parameter(Mandatory)][hashtable]$Before, [Parameter(Mandatory)][hashtable]$After, $Changed)
     $area = 'Antes y después'
-    $name = 'Arranque completo'
+    $name = 'Arranque'
     $again = 'Reinicia el equipo, espera un par de minutos y vuelve a medir. Windows cronometra cada arranque, y hacen falta tres para poder compararlos.'
     if (-not $Changed) { $Changed = $Before.Date }
     # PowerShell 7 reads the dates back from JSON as DateTime, 5.1 as text.
     if ($Before.BootDate -and $After.BootDate -and ([datetime]$After.BootDate) -eq ([datetime]$Before.BootDate)) {
         return New-JuicerFinding $area 'Info' ('{0}: {1:N1} s, todavía el mismo arranque' -f $name, ([double]$After.BootMs / 1000)) $again
-    }
-    if ($null -ne $Before.FastStartup -and $null -ne $After.FastStartup -and [bool]$Before.FastStartup -ne [bool]$After.FastStartup) {
-        $kind = { param($on) if ($on) { 'con Inicio rápido (arranque híbrido tras apagar)' } else { 'sin Inicio rápido (arranque completo)' } }
-        return New-JuicerFinding $area 'Info' ('{0}: {1}. No es comparable: los dos arranques no son del mismo tipo' -f $name, (Format-JuicerMetricDelta $Before.BootMs $After.BootMs 's')) "La medida inicial se tomó $(& $kind ([bool]$Before.FastStartup)) y esta $(& $kind ([bool]$After.FastStartup)). Un arranque híbrido es bastante más corto que uno completo. Reiniciar (no apagar) siempre hace un arranque completo."
     }
     $old = @(Get-JuicerBootSamples $Before)
     $new = @(Get-JuicerBootSamples $After $Changed)
@@ -190,15 +186,24 @@ function Get-JuicerBootComparison {
     $best = 'False'
     if (@($old | Where-Object { $_.Kind }).Count -gt 0 -and @($new | Where-Object { $_.Kind }).Count -gt 0) {
         $best = $null; $most = 0
+        # With Fast Startup off there will be no more hybrid boots: they only count if there are enough already.
+        $noHybrid = $After.FastStartup -eq $false -and @($new | Where-Object { $_.Kind -eq 'True' }).Count -lt 3
         foreach ($k in 'False', 'True') {
+            if ($k -eq 'True' -and $noHybrid) { continue }
             $n = [Math]::Min(@($old | Where-Object { $_.Kind -eq $k }).Count, @($new | Where-Object { $_.Kind -eq $k }).Count)
             if ($n -gt $most) { $best = $k; $most = $n }
         }
         if (-not $best) {
-            return New-JuicerFinding $area 'Info' ('{0}: {1}. No es comparable: los arranques no son del mismo tipo' -f $name, (Format-JuicerMetricDelta (Get-JuicerMedian @($old | ForEach-Object { $_.Ms })) (Get-JuicerMedian @($new | ForEach-Object { $_.Ms })) 's')) "Unos son arranques completos (tras reiniciar) y otros rápidos (tras apagar), que son bastante más cortos. $($redo[@($old | Where-Object { $_.Kind })[0].Kind]) tres veces, espera un par de minutos y vuelve a medir."
+            $was = if (@($old | Where-Object { $_.Kind -eq 'False' }).Count -gt 0) { 'False' } else { 'True' }
+            $how = if ($was -eq 'True' -and $noHybrid) { 'Los de la medida inicial fueron rápidos (tras apagar, con Inicio rápido) y ahora Inicio rápido está apagado: no habrá más de ese tipo. Para seguir el arranque desde aquí, pulsa «Nueva medida inicial».' } else { "Unos son arranques completos (tras reiniciar) y otros rápidos (tras apagar), que son bastante más cortos. $($redo[$was]) tres veces, espera un par de minutos y vuelve a medir." }
+            return New-JuicerFinding $area 'Info' ('{0}: {1}. No es comparable: los arranques no son del mismo tipo' -f $name, (Format-JuicerMetricDelta (Get-JuicerMedian @($old | ForEach-Object { $_.Ms })) (Get-JuicerMedian @($new | ForEach-Object { $_.Ms })) 's')) $how
         }
         $old = @($old | Where-Object { $_.Kind -eq $best })
         $new = @($new | Where-Object { $_.Kind -eq $best })
+    } elseif ($null -ne $Before.FastStartup -and $null -ne $After.FastStartup -and [bool]$Before.FastStartup -ne [bool]$After.FastStartup) {
+        # Without the kind of each one, the switch of each day is the only clue.
+        $kind = { param($on) if ($on) { 'con Inicio rápido (arranque híbrido tras apagar)' } else { 'sin Inicio rápido (arranque completo)' } }
+        return New-JuicerFinding $area 'Info' ('{0}: {1}. No es comparable: los dos arranques no son del mismo tipo' -f $name, (Format-JuicerMetricDelta $Before.BootMs $After.BootMs 's')) "La medida inicial se tomó $(& $kind ([bool]$Before.FastStartup)) y esta $(& $kind ([bool]$After.FastStartup)). Un arranque híbrido es bastante más corto que uno completo. Reiniciar (no apagar) siempre hace un arranque completo."
     }
     $b = [double](Get-JuicerMedian @($old | ForEach-Object { $_.Ms })); $a = [double](Get-JuicerMedian @($new | ForEach-Object { $_.Ms }))
     $title = '{0}: {1}' -f $name, (Format-JuicerMetricDelta $b $a 's')
@@ -268,6 +273,10 @@ function Compare-JuicerMetrics {
         $out += New-JuicerFinding $area 'Info' 'La fluidez del escritorio no se compara: se midió con otra fuente de energía' "La medida inicial se tomó $was y esta $now. Con batería el portátil rinde menos a propósito, así que el resultado no sería justo. Vuelve a medir $was, o empieza una medida inicial nueva."
     } elseif ($null -eq $Before.ExplorerMs -and $null -eq $Before.NotepadMs -and ($null -ne $After.ExplorerMs -or $null -ne $After.NotepadMs)) {
         $out += New-JuicerFinding $area 'Info' 'La medida inicial no incluye la fluidez del escritorio' 'Pulsa «Nueva medida inicial» antes de aplicar ajustes y compárala después: la prueba abre y cierra una ventana del Explorador y el Bloc de notas tres veces cada uno, y guarda la mediana.'
+    } elseif ($null -ne $Before.NotepadMs -and $null -eq $After.NotepadMs -and $null -ne $After.ExplorerMs) {
+        $out += New-JuicerFinding $area 'Info' 'El Bloc de notas no se ha podido medir' 'Con uno ya abierto, la prueba no abre otro: ciérralo y vuelve a medir.'
+    } elseif ($null -eq $Before.NotepadMs -and $null -ne $After.NotepadMs) {
+        $out += New-JuicerFinding $area 'Info' 'La medida inicial no tiene el tiempo del Bloc de notas' 'Estaba abierto al medir, o la hizo una versión anterior de Win Juicer. Para compararlo, pulsa «Nueva medida inicial».'
     }
     $out
 }

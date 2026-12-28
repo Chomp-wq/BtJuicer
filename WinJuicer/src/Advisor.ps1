@@ -35,18 +35,19 @@ function Get-JuicerAdviceRule {
             if ($c.DualCcdX3D) { return New-JuicerVerdict 'NoRecomendado' "Tu $($c.Name) necesita el plan Equilibrado para aparcar el CCD sin 3D V-Cache." }
             if ($Hw.Laptop -and $win10) { return New-JuicerVerdict 'NoRecomendado' 'En un portátil cuesta batería y temperatura; con Windows 10 usa «Modo de energía: mejor rendimiento» (ajuste «energia.modo») enchufado.' }
             if ($Hw.Laptop) { return New-JuicerVerdict 'NoRecomendado' 'En un portátil cuesta batería y temperatura; usa el modo de energía de Windows o el del fabricante.' }
-            return New-JuicerVerdict 'Recomendado' 'Sobremesa: no hay batería que cuidar, y mejora los mínimos de FPS.'
+            return New-JuicerVerdict 'Recomendado' 'Sobremesa: no hay batería que cuidar, y puede mejorar los mínimos de FPS. Mídelo antes y después.'
         }
         'energia.modo' {
             if ($Hw.ModernStandby) { return New-JuicerVerdict 'Recomendado' 'Tu equipo usa Modern Standby: es el único control de rendimiento que Windows respeta. Aplícalo enchufado.' }
             if ($Hw.Laptop -and $win10) { return New-JuicerVerdict 'Recomendado' 'Con Windows 10 es la forma de ganar rendimiento en un portátil sin dejar un plan de máximo rendimiento puesto: el deslizador del icono de la batería, en «Mejor rendimiento». Es por fuente de energía: aplícalo enchufado.' }
             if ($Hw.Laptop) { return New-JuicerVerdict 'Opcional' 'Funciona con el plan Equilibrado y es por fuente de energía: aplícalo enchufado, y sólo si juegas con el cargador puesto.' }
+            if ($c.DualCcdX3D) { return New-JuicerVerdict 'NoRecomendado' "Tu $($c.Name) reparte los juegos entre sus dos CCD con la energía en Equilibrado: déjala así." }
             return New-JuicerVerdict 'NoRecomendado' 'En un sobremesa manda el plan de energía; este control sólo añade lo que el plan Win Juicer ya hace.'
         }
         'energia.limitacion' {
             if ($Hw.Laptop) { return New-JuicerVerdict 'Opcional' 'En portátil cuesta batería: sólo si juegas enchufado con OBS o Discord a la vista.' }
             if ($c.Hybrid) { return New-JuicerVerdict 'Recomendado' 'Procesador híbrido: evita que OBS, Discord o el navegador acaben en los núcleos de eficiencia mientras juegas.' }
-            return New-JuicerVerdict 'Recomendado' 'Sobremesa: no cuesta batería.'
+            return New-JuicerVerdict 'Opcional' 'Tu procesador no tiene núcleos de eficiencia: enchufado, apenas se nota.'
         }
         'energia.hibernar' {
             if ($Hw.Laptop -and $Hw.ModernStandby) { return New-JuicerVerdict 'Opcional' 'Tu portátil usa Modern Standby, que gasta más en suspensión: si lo dejas suspendido horas en la mochila, evita encontrarte la batería a cero.' }
@@ -60,8 +61,8 @@ function Get-JuicerAdviceRule {
             if ($c.DualCcdX3D) { return New-JuicerVerdict 'Recomendado' "Imprescindible en tu $($c.Name): el reparto entre CCD depende de él." }
         }
         'juegos.vrr' {
-            if ($Hw.Monitor -and $Hw.Monitor.Vrr) { return New-JuicerVerdict 'Recomendado' "Tu monitor tiene $($Hw.Monitor.Vrr.Kind): así la usan también los juegos que no la piden." }
-            if ($Hw.RefreshMax -gt 60) { return New-JuicerVerdict 'Recomendado' "Tu pantalla llega a $($Hw.RefreshMax) Hz: a esas frecuencias casi todas tienen G-Sync o FreeSync, y así lo usan todos los juegos." }
+            if ($Hw.Monitor -and $Hw.Monitor.Vrr) { return New-JuicerVerdict 'Recomendado' "Tu monitor tiene $($Hw.Monitor.Vrr.Kind): así la usan también los juegos DirectX 11 a pantalla completa que no la piden." }
+            if ($Hw.RefreshMax -gt 60) { return New-JuicerVerdict 'Recomendado' "Tu pantalla llega a $($Hw.RefreshMax) Hz: a esas frecuencias casi todas tienen G-Sync o FreeSync, y así la usan también los juegos DirectX 11 a pantalla completa que no la piden." }
             if ($Hw.RefreshMax -gt 0) { return New-JuicerVerdict 'NoRecomendado' 'Tu pantalla va a 60 Hz: casi ninguna de 60 Hz tiene frecuencia variable, así que no cambia nada.' }
             return New-JuicerVerdict 'Opcional' 'Sólo si tu pantalla tiene G-Sync o FreeSync.'
         }
@@ -70,10 +71,15 @@ function Get-JuicerAdviceRule {
             if (Test-JuicerAnyGpu $Hw { $_.Discrete -and $_.Hags -eq $true }) { return New-JuicerVerdict 'Recomendado' 'Tu gráfica lo admite: algo menos de carga en el procesador.' }
             if ($discrete -and -not (Test-JuicerAnyGpu $Hw { $_.Discrete -and $_.Hags -ne $false })) { return New-JuicerVerdict 'NoRecomendado' 'Tu gráfica no lo admite: Windows lo ignoraría.' }
             if (-not $discrete -and @($Hw.Gpus).Count -gt 0) { return New-JuicerVerdict 'Opcional' 'Con gráfica integrada apenas se nota.' }
+            return New-JuicerVerdict 'Opcional' 'No se sabe si tu gráfica lo admite; si no, Windows lo ignora.'
         }
         'juegos.grabacion' {
-            if (-not $Hw.Laptop -or $discrete) { return New-JuicerVerdict 'Recomendado' 'La grabación continua cuesta FPS aunque nunca guardes un clip; NVIDIA, AMD y OBS graban mejor.' }
-            return New-JuicerVerdict 'Recomendado' 'Sin gráfica dedicada, codificar vídeo todo el rato pesa todavía más.'
+            # Windows ships it off: only where somebody turned it on is there anything to gain.
+            $recording = $null
+            try { $recording = Get-JuicerGameDvrState } catch { Write-Verbose "Sin datos de la grabación de Game Bar: $_" }
+            if (-not $recording) { return New-JuicerVerdict 'Opcional' 'Windows no está grabando en segundo plano: aquí no ganas FPS.' }
+            if (-not $Hw.Laptop -or $discrete) { return New-JuicerVerdict 'Recomendado' 'Está grabando en segundo plano: cuesta FPS aunque nunca guardes un clip; NVIDIA, AMD y OBS graban mejor.' }
+            return New-JuicerVerdict 'Recomendado' 'Está grabando en segundo plano, y sin gráfica dedicada codificar vídeo todo el rato pesa todavía más.'
         }
         'audio.latencia' {
             $info = Get-JuicerAudioInfo
@@ -85,7 +91,7 @@ function Get-JuicerAdviceRule {
             return New-JuicerVerdict 'Opcional' 'Si juegas a shooters o a cualquier cosa de puntería, sí: el mismo gesto, el mismo giro. En el escritorio quizá subas la velocidad del puntero.'
         }
         'juegos.teclas' {
-            return New-JuicerVerdict 'Recomendado' 'Nada que perder: la accesibilidad sigue en Configuración; sólo desaparece el atajo que saca del juego al pulsar Mayús cinco veces.'
+            return New-JuicerVerdict 'Recomendado' 'La accesibilidad sigue como la tengas; sólo desaparece el atajo que saca del juego al pulsar Mayús cinco veces.'
         }
         'ui.animaciones' {
             if ($modest) { return New-JuicerVerdict 'Recomendado' 'Equipo modesto: aquí se nota.' }
@@ -103,7 +109,7 @@ function Get-JuicerAdviceRule {
             return New-JuicerVerdict 'Opcional' 'Se nota en carpetas con miles de archivos (Descargas, mods, fotos); si las tuyas son pequeñas, no cambia nada.'
         }
         'ui.busqueda' {
-            return New-JuicerVerdict 'Opcional' 'Si nunca buscas en la web desde Inicio, sólo ganas: la búsqueda deja de esperar a internet.'
+            return New-JuicerVerdict 'Opcional' 'Si nunca buscas en la web desde Inicio, la búsqueda deja de esperar a internet. A cambio, el Explorador no te sugerirá lo que buscaste antes.'
         }
         'ui.widgets' {
             if ($win10) { return New-JuicerVerdict 'Recomendado' '«Noticias e intereses» de la barra de tareas se actualiza desde internet en segundo plano y gasta CPU, RAM y batería sin que lo mires.' }
@@ -118,7 +124,7 @@ function Get-JuicerAdviceRule {
             return New-JuicerVerdict 'Opcional' 'Sólo hace algo en los PC Copilot+ con Recall activado; en el resto no cambia nada.'
         }
         'fondo.servicios' {
-            if ($modest) { return New-JuicerVerdict 'Recomendado' 'Equipo modesto: dos procesos menos desde el arranque, sin romper nada habitual.' }
+            if ($modest) { return New-JuicerVerdict 'Recomendado' 'Equipo modesto: uno o dos procesos menos desde el arranque, sin romper nada habitual.' }
             return New-JuicerVerdict 'Opcional' 'Ganancia pequeña en tu equipo, aunque tampoco rompe nada habitual.'
         }
         'fondo.telemetria' {
@@ -146,17 +152,18 @@ function Get-JuicerAdviceRule {
             return New-JuicerVerdict 'Opcional' 'Con SSD la diferencia es mínima; ayuda algo con juegos de miles de archivos pequeños.'
         }
         'red.nagle' {
-            return New-JuicerVerdict 'Opcional' 'Sólo cambia algo en juegos que usan TCP, como los MMO (World of Warcraft, Final Fantasy XIV). Los shooters usan UDP.'
+            return New-JuicerVerdict 'Opcional' 'Sólo cambia algo en juegos que usan TCP, como algunos MMO (Final Fantasy XIV). Los shooters usan UDP.'
         }
         'privacidad.consumidor' {
             return New-JuicerVerdict 'Opcional' 'Si no te interesan las apps que Windows propone por su cuenta, no pierdes nada.'
         }
         'privacidad.copilot' {
-            return New-JuicerVerdict 'Opcional' 'Si no usas Copilot, nada que perder. La app, si la tienes, se quita en Debloat.'
+            return New-JuicerVerdict 'Opcional' 'Sólo quita el panel antiguo y su botón. La app, si la tienes, se quita en Debloat.'
         }
         'update.reinicio' {
-            if (-not $Hw.Laptop) { return New-JuicerVerdict 'Recomendado' 'En un sobremesa que se queda encendido, reduce los reinicios nocturnos. No los impide del todo: reinicia tú de vez en cuando.' }
-            return New-JuicerVerdict 'Opcional' 'Reduce los reinicios con trabajo abierto, sin impedirlos del todo; a cambio, acuérdate de reiniciar tú.'
+            if ($Hw.Home) { return New-JuicerVerdict 'NoRecomendado' 'Windows Home no lo admite: elige tú las horas activas en Configuración > Windows Update.' }
+            if (-not $Hw.Laptop) { return New-JuicerVerdict 'Recomendado' 'En un sobremesa que se queda encendido, los reinicios de Windows Update quedan para la madrugada.' }
+            return New-JuicerVerdict 'Opcional' 'Si lo usas de 8:00 a 2:00, Windows Update no lo reiniciará en esas horas. Fuera de ellas, sí puede.'
         }
         'privacidad.ubicacion' {
             if ($Hw.Laptop) { return New-JuicerVerdict 'Opcional' 'En un portátil, «Buscar mi dispositivo» y la hora automática por ubicación pueden venirte bien.' }
@@ -167,7 +174,7 @@ function Get-JuicerAdviceRule {
             return New-JuicerVerdict 'Recomendado' 'Quita los picos de disco y CPU de CompatTelRunner.'
         }
         'update.drivers' {
-            if ($discrete) { return New-JuicerVerdict 'Recomendado' 'Tienes gráfica dedicada: que Windows Update no sustituya el driver que instalaste del fabricante.' }
+            if ($discrete) { return New-JuicerVerdict 'Recomendado' "Tienes gráfica dedicada: que Windows Update no sustituya el driver que instalaste del fabricante.$(if ($Hw.Home) { ' En Windows Home puede no respetarse.' })" }
             return New-JuicerVerdict 'Opcional' 'Con gráfica integrada, Windows Update suele traer el driver correcto: mejor dejarlo.'
         }
         'update.diferir' {
@@ -204,7 +211,7 @@ function Get-JuicerAdvice {
         $v = Get-JuicerAdviceRule $t.Id $Hw
         if (-not $v) {
             $v = switch ([int]$t.Level) {
-                1 { New-JuicerVerdict 'Recomendado' 'No cuesta nada a nadie.' }
+                1 { New-JuicerVerdict 'Recomendado' $(if ([string]$t.Cost -like 'Ninguno*') { 'Conviene en cualquier equipo y no cuesta nada.' } else { 'Conviene en cualquier equipo; mira qué cuesta.' }) }
                 3 { New-JuicerVerdict 'Opcional' 'Extremo: lee qué pierdes.' }
                 0 { New-JuicerVerdict 'Opcional' 'A tu gusto.' }
                 default { New-JuicerVerdict 'Opcional' 'Depende de cómo uses el equipo: lee qué cuesta.' }

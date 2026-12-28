@@ -4,26 +4,29 @@
 # they complete what it sets from outside (the FPS cap, the NVIDIA profile).
 #
 # The table only states what is known for sure of each game: whether it has
-# NVIDIA Reflex or AMD Anti-Lag 2, whether it is played competitively, and
+# NVIDIA Reflex (NoReflex: it is known not to; neither: look for it in the game)
+# or AMD Anti-Lag 2, whether it is played competitively, and
 # the odd fact that changes the advice
 # (Elden Ring is capped at 60 FPS by the game itself). The rest comes from
 # the hardware and applies to any game.
 
 $script:GameTips = @(
     @{ P = '^cs2\.exe$'; Competitive = $true; Name = 'Counter-Strike 2'; Reflex = $true; AntiLag2 = $true }
-    @{ P = '^valorant-win64-shipping\.exe$'; Competitive = $true; Name = 'VALORANT'; Reflex = $true }
+    @{ P = '^valorant-win64-shipping\.exe$'; Competitive = $true; Name = 'VALORANT'; Reflex = $true; AntiLag2 = $true }
+    @{ P = '^dota2\.exe$'; Competitive = $true; Name = 'Dota 2'; Reflex = $true; AntiLag2 = $true }
     @{ P = '^fortniteclient-win64-shipping'; Competitive = $true; Name = 'Fortnite'; Reflex = $true; Notes = 'Con un procesador o una gráfica modestos, el modo de renderizado «Rendimiento» da muchos más FPS a cambio de calidad; con hardware actual, DirectX 12.' }
     @{ P = '^r5apex(_dx12)?\.exe$'; Competitive = $true; Name = 'Apex Legends'; Reflex = $true }
     @{ P = '^overwatch\.exe$'; Competitive = $true; Name = 'Overwatch 2'; Reflex = $true }
-    @{ P = '^(cod|modernwarfare|blackopscoldwar|vanguard)\.exe$'; Competitive = $true; Name = 'Call of Duty'; Reflex = $true }
+    # The names $script:AntiCheatExes (Safety.ps1) knows, and vanguard.exe.
+    @{ P = '^(cod\d*(-cod)?|modernwarfare\d*|blackopscoldwar|blackops\d|warzone|vanguard)\.exe$'; Competitive = $true; Name = 'Call of Duty'; Reflex = $true }
     @{ P = '^rainbowsix(_vulkan|_dx12)?(_be)?\.exe$'; Competitive = $true; Name = 'Rainbow Six Siege'; Reflex = $true }
     @{ P = '^marvel-win64-shipping\.exe$'; Competitive = $true; Name = 'Marvel Rivals'; Reflex = $true }
     @{ P = '^discovery\.exe$'; Competitive = $true; Name = 'THE FINALS'; Reflex = $true }
-    @{ P = '^tslgame\.exe$'; Competitive = $true; Name = 'PUBG: BATTLEGROUNDS'; Reflex = $true }
+    @{ P = '^tslgame\.exe$'; Competitive = $true; Name = 'PUBG: BATTLEGROUNDS' }
     @{ P = '^cyberpunk2077\.exe$'; Name = 'Cyberpunk 2077'; Reflex = $true }
     @{ P = '^ghostoftsushima\.exe$'; Name = 'Ghost of Tsushima'; Reflex = $true; AntiLag2 = $true }
     @{ P = '^eldenring\.exe$'; Name = 'Elden Ring'; Cap60 = $true; Notes = 'El propio juego no pasa de 60 FPS: con una pantalla de más Hz, la frecuencia variable es lo que evita los tirones.' }
-    @{ P = '^league of legends\.exe$'; Competitive = $true; Name = 'League of Legends'; Notes = 'No tiene Reflex: su limitador de FPS propio, si lo usas, a la misma cifra que el frame pacer de Win Juicer.' }
+    @{ P = '^league of legends\.exe$'; Competitive = $true; Name = 'League of Legends'; NoReflex = $true; Notes = 'No tiene Reflex: su limitador de FPS propio, si lo usas, a la misma cifra que el frame pacer de Win Juicer.' }
     @{ P = '^rocketleague\.exe$'; Competitive = $true; Name = 'Rocket League' }
 )
 
@@ -75,9 +78,11 @@ function Get-JuicerUnrealLimit {
 # Measured, the last measurement of this game (GpuBound, AvgFps, Low1); Tech,
 # what its folder shows it can do (Find-JuicerGameTech); UnrealLimit, the
 # game's own limit (Get-JuicerUnrealLimit); WjFps, the cap Win Juicer has set
-# or would set for it.
+# or would set for it; VSyncBy, who forces vertical sync (Get-JuicerVsyncSource;
+# empty, by the card); Build, Windows' (0, not known).
 function Get-JuicerGameTips {
-    param([Parameter(Mandatory)][string]$ExeName, [string]$Title = '', [string]$GpuVendor = '', [string]$Use = 'Fijo', [hashtable]$Measured, [int]$Hz, [hashtable]$Tech, [hashtable]$UnrealLimit, [int]$WjFps = 0)
+    param([Parameter(Mandatory)][string]$ExeName, [string]$Title = '', [string]$GpuVendor = '', [string]$Use = 'Fijo', [hashtable]$Measured, [int]$Hz, [hashtable]$Tech, [hashtable]$UnrealLimit, [int]$WjFps = 0, [string]$VSyncBy = '', [int]$Build = 0)
+    if (-not $VSyncBy) { $VSyncBy = $(if ($GpuVendor -eq 'NVIDIA') { 'Driver' } else { 'Panel' }) }
     $tip = Find-JuicerGameTip $ExeName
     $name = if ($tip) { $tip.Name } elseif ($Title) { $Title } else { $ExeName }
     $area = "Consejos: $name"
@@ -99,19 +104,23 @@ function Get-JuicerGameTips {
             $boost = if ($cpuBound) { '«Activado + Boost»: tu medida dice que el procesador limita, y Boost mantiene la gráfica a tope de frecuencia para que no pierda tiempo' } else { '«Activado» (o «Activado + Boost» si notas que el procesador limita)' }
             $how = if ($tip -and $tip.Reflex) { '' } else { ' La carpeta del juego trae sus archivos de Reflex (sl.reflex.dll): el juego puede usarlo, y que lo tenga activado lo decides tú en sus opciones.' }
             $out += New-JuicerFinding $area 'Info' 'NVIDIA Reflex: actívalo' "En las opciones de vídeo, NVIDIA Reflex Low Latency $boost. Con Reflex activo, el ritmo del frame pacer de Win Juicer (en el driver) se aplica a través de él, y el «Modo de baja latencia» del panel deja de importar.$how"
-        } elseif (-not $tip) {
-            $out += New-JuicerFinding $area 'Info' 'Si tiene NVIDIA Reflex, actívalo' 'Búscalo en las opciones de vídeo o gráficos: es la mayor reducción de latencia que hay. Si no lo tiene, el modo de baja latencia que Win Juicer pone en su perfil hace ese papel.'
+        } elseif (-not ($tip -and $tip.NoReflex)) {
+            $out += New-JuicerFinding $area 'Info' 'Si tiene NVIDIA Reflex, actívalo' 'Búscalo en las opciones de vídeo o gráficos: es la mayor reducción de latencia que hay. Si no lo tiene, el modo de baja latencia que Win Juicer pone en su perfil ayuda en DirectX 9 y 11.'
         }
     } elseif ($GpuVendor -eq 'AMD') {
         if ($tip -and $tip.AntiLag2) {
-            $out += New-JuicerFinding $area 'Info' 'AMD Anti-Lag 2: actívalo en el juego' 'Este juego lo integra: menos latencia que el Anti-Lag del panel, y sin riesgo con el anti-trampas porque lo activa el propio juego.'
+            $out += New-JuicerFinding $area 'Info' 'AMD Anti-Lag 2: actívalo en el juego' 'Este juego lo integra: menos latencia que el Anti-Lag del panel, y sin riesgo con el anti-trampas porque lo activa el propio juego. Si no ves la opción (pide una Radeon y un driver recientes), usa Radeon Anti-Lag en AMD Software.'
         } else {
             $out += New-JuicerFinding $area 'Info' 'Radeon Anti-Lag en AMD Software' 'En AMD Software > Juegos > este juego (o en global), activa Radeon Anti-Lag: recorta la cola de fotogramas como el modo de baja latencia de NVIDIA.'
         }
     }
 
     # Sync and the game's own limiter, by how the monitor is used.
-    $vsyncDriver = if ($GpuVendor -eq 'NVIDIA') { 'Win Juicer ya la fuerza en el perfil de NVIDIA de este juego' } else { 'actívala en el panel de tu gráfica' }
+    $vsyncDriver = switch ($VSyncBy) {
+        'Driver' { 'Win Juicer la fuerza en el perfil de NVIDIA de este juego con el frame pacer' }
+        'Prudente' { 'en modo prudente Win Juicer no la toca, así que actívala tú en el panel de NVIDIA' }
+        default { 'actívala en el panel de tu gráfica' }
+    }
     switch ($Use) {
         { $_ -in 'VRR', 'EstroboSync' } {
             $out += New-JuicerFinding $area 'Info' 'Sincronización vertical del juego: desactivada' "Con G-SYNC/FreeSync, la del juego desactivada y la del driver activada ($vsyncDriver); con el límite por debajo de los Hz no añade latencia y tapa los cortes en los picos."
@@ -138,7 +147,7 @@ function Get-JuicerGameTips {
             $with = if ($WjFps -gt 0) { "con el de Win Juicer a $WjFps" } else { 'con el de Win Juicer' }
             $out += New-JuicerFinding $area $(if ($WjFps -le 0 -or $limit -lt $WjFps) { 'Medio' } else { 'Info' }) "El juego tiene su propio límite a $limit FPS" "El juego tiene su propio límite a $limit FPS${vs}: $with manda el menor. Ponlo en ilimitado en el juego."
         } else {
-            $vsTail = if ($UnrealLimit.VSync -and $Use -in 'VRR', 'EstroboSync', 'Estrobo') { ' Eso sí, tiene la V-Sync del juego activada: desactívala en el juego, que la del driver la fuerza Win Juicer.' } else { '' }
+            $vsTail = if ($UnrealLimit.VSync -and $Use -in 'VRR', 'EstroboSync', 'Estrobo') { ' Eso sí, tiene la V-Sync del juego activada: desactívala en el juego' + $(if ($VSyncBy -eq 'Driver') { ', que la del driver la fuerza Win Juicer.' } else { ' y usa la del panel de tu gráfica.' }) } else { '' }
             $out += New-JuicerFinding $area 'Info' 'El límite de FPS del juego está en ilimitado' "El límite propio del juego está en ilimitado: bien, manda el de Win Juicer.$vsTail"
         }
     }
@@ -150,7 +159,12 @@ function Get-JuicerGameTips {
         $forces = if ($Tech.DlssFG) { ' La generación de DLSS fuerza NVIDIA Reflex, así que su tope con G-SYNC también cuenta.' } else { '' }
         $out += New-JuicerFinding $area 'Info' 'Generación de fotogramas: el límite cuenta los generados' "La carpeta del juego trae los archivos de ${fg}: el juego puede usarla (que esté activada lo decides tú, y su ausencia no prueba que no la tenga). Si la activas, el límite de FPS cuenta también los fotogramas generados: el ratón sólo responde al ritmo de los reales (la mitad al doble, un tercio al triple, un cuarto al cuádruple).$real$forces"
     }
-    $out += New-JuicerFinding $area 'Info' 'Pantalla completa, o sin bordes con la optimización de Windows' 'Pantalla completa, o «ventana sin bordes» con «Optimizaciones para juegos en ventana» (Win Juicer la activa en Ajustes): así el juego presenta directo a la pantalla, sin pasar por el escritorio.'
+    # Windows only has that option from Windows 11 22H2, and for these two versions of DirectX.
+    if ($Build -gt 0 -and $Build -lt 22621) {
+        $out += New-JuicerFinding $area 'Info' 'Pantalla completa, mejor que sin bordes' 'En pantalla completa el juego presenta directo a la pantalla; en ventana, aunque sea sin bordes, puede pasar antes por el escritorio.'
+    } else {
+        $out += New-JuicerFinding $area 'Info' 'Pantalla completa, o sin bordes con la optimización de Windows' 'Pantalla completa, o «ventana sin bordes» con «Optimizaciones para juegos en ventana» (Win Juicer la activa en Ajustes; vale con DirectX 10 y 11): así el juego presenta directo a la pantalla, sin pasar por el escritorio.'
+    }
 
     # What the last measurement said.
     if ($cpuBound) {
@@ -262,5 +276,5 @@ function Get-JuicerGameTipsHere {
     try { $unreal = Get-JuicerUnrealLimit $(if ($Game.Exe) { [string]$Game.Exe } else { [string]$Game.ExeName }) } catch { Write-Verbose "Sin ajustes del juego: $_" }
     $wj = 0
     if ($Game.Fps) { $wj = [int]$Game.Fps } else { try { $r = Get-JuicerRecommendedFps ([string]$Game.ExeName) $m; if ($r) { $wj = [int]$r.Fps } } catch { Write-Verbose "Sin ritmo: $_" } }
-    Get-JuicerGameTips -ExeName $Game.ExeName -Title $Game.Name -GpuVendor $vendor -Use (Resolve-JuicerMonitorUse $m) -Measured (Get-JuicerPreviousFrameResult $Game.ExeName) -Hz $(if ($m) { [int]$m.Display.Hz } else { 0 }) -Tech $tech -UnrealLimit $unreal -WjFps $wj
+    Get-JuicerGameTips -ExeName $Game.ExeName -Title $Game.Name -GpuVendor $vendor -Use (Resolve-JuicerMonitorUse $m) -Measured (Get-JuicerPreviousFrameResult $Game.ExeName) -Hz $(if ($m) { [int]$m.Display.Hz } else { 0 }) -Tech $tech -UnrealLimit $unreal -WjFps $wj -VSyncBy (Get-JuicerVsyncSource ([string]$Game.ExeName)) -Build (Get-JuicerWindowsBuild)
 }

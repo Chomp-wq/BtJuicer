@@ -16,11 +16,13 @@
 #                private or guest windows and no browser proxy; and the DNS
 #                can only go to the filter. The one for an addiction.
 #
-# Nothing filters on the PC itself, so nothing slows down:
+# Nothing filters on the PC itself: only the first visit to each site may take a
+# little longer, if the filter's server is further away than the operator's:
 #   DNS        The filter on every physical adapter, IPv4 and IPv6: adult
 #              domains go nowhere, for every browser, app and game. If
 #              CleanBrowsing does not answer, Cloudflare for Families until it
-#              does: never an unfiltered one, and never no internet.
+#              does: never an unfiltered one. If neither answers (a network that
+#              only lets its own DNS out), no site opens.
 #   Firewall   Windows' own, so that changing the DNS is no way around it: DNS
 #              to the public resolvers (at the strict level, to anything but
 #              the filter), DNS over TLS and QUIC, and DNS over HTTPS to the
@@ -238,8 +240,9 @@ function Get-JuicerShieldPolicies {
         @{ Type = 'Registry'; Path = $w.Path; Name = 'ForceGoogleSafeSearch'; Kind = 'DWord'; Value = 1; Label = "${n}: búsqueda segura de Google" }
         @{ Type = 'Registry'; Path = $w.Path; Name = 'ForceYouTubeRestrict'; Kind = 'DWord'; Value = $(if ($strict) { 2 } else { 1 }); Label = "${n}: modo restringido de YouTube ($(if ($strict) { 'estricto' } else { 'moderado' }))" }
         # Closing the window must close the browser: one left running in the
-        # background keeps old DNS answers and old rules.
-        @{ Type = 'Registry'; Path = $w.Path; Name = 'BackgroundModeEnabled'; Kind = 'DWord'; Value = 0; Label = "${n}: se cierra del todo al cerrarlo" }
+        # background keeps old DNS answers and old rules. (Edge may start again
+        # on its own after that, with its Startup boost: new, so with none.)
+        @{ Type = 'Registry'; Path = $w.Path; Name = 'BackgroundModeEnabled'; Kind = 'DWord'; Value = 0; Label = "${n}: al cerrarlo no deja apps en segundo plano" }
         if ($w.Bing) { @{ Type = 'Registry'; Path = $w.Path; Name = 'ForceBingSafeSearch'; Kind = 'DWord'; Value = 2; Label = "${n}: búsqueda segura estricta de Bing" } }
         if ($w.Brave) {
             # A Tor window goes around any DNS filter, at either level.
@@ -684,6 +687,23 @@ function Get-JuicerShieldBlockedSummary {
     @{ Presets = $presets; Sites = $sites; Count = $list.Count }
 }
 
+# What blocking a site typed by hand closes, for the question of the window and
+# the console: the hosts file takes names one by one, so the other names of the
+# site stay open until they are added too. Empty for X, Reddit and Tumblr, which
+# bring all theirs, and for what is not a site.
+function Get-JuicerShieldBlockNotice {
+    param([string[]]$Sites)
+    $names = @($Sites | Where-Object { $_ } | ForEach-Object {
+            $site = $_.Trim()
+            if (@($script:ShieldPresets.Keys | Where-Object { $_ -eq $site }).Count -eq 0) { ConvertTo-JuicerBlockHosts $site }
+        } | Select-Object -Unique)
+    if ($names.Count -eq 0) { return '' }
+    # Always two or more: the name and its www. The example is one that is not among them.
+    $said = (@($names | Select-Object -First ($names.Count - 1)) -join ', ') + " y $($names[-1])"
+    $other = if ($names[0] -like 'm.*') { $names[0].Substring(2) } else { "m.$($names[0])" }
+    "Se bloquean $said. Si la web usa otras direcciones, como $other, añádelas también."
+}
+
 # A site as typed or pasted (a name, an address, a link) into the names the
 # hosts file needs: the site and its www, in ASCII. Nothing for what is not
 # the name of a site.
@@ -805,13 +825,14 @@ function Repair-JuicerShield {
 # --- Checking that it works ------------------------------------------------------------
 
 # Whether the protection actually filters on this PC, as a list of
-# @{ Ok; Title; Detail }: Ok is $true, $false (that is why it fails) or $null
+# @{ Ok; Title; Detail; Key }: Ok is $true, $false (that is why it fails) or $null
 # (could not tell). It looks at the way traffic really leaves, asks Windows for
-# a name every filter blocks, and lists the browsers opened before the rules.
+# a name every filter blocks (Key 'Prueba'), and lists the browsers opened before
+# the rules. What the list says as a whole is Get-JuicerShieldVerdict's to tell.
 function Get-JuicerShieldCheck {
     $b = Get-JuicerBackend
     $out = New-Object System.Collections.ArrayList
-    $add = { param($Ok, $Title, $Detail = '') [void]$out.Add(@{ Ok = $Ok; Title = $Title; Detail = $Detail }) }
+    $add = { param($Ok, $Title, $Detail = '', $Key = '') [void]$out.Add(@{ Ok = $Ok; Title = $Title; Detail = $Detail; Key = $Key }) }
     if (-not (Test-JuicerShield)) {
         & $add $false 'La protección no está activada' 'Actívala primero.'
         return $out.ToArray()
@@ -849,14 +870,19 @@ function Get-JuicerShieldCheck {
         $viaWindows = & $b.ResolveName $probe ''
         $filterBlocks = @($viaFilter.Ips | Where-Object { Test-JuicerPublicIp $_ }).Count -eq 0
         $leak = @($viaWindows.Ips | Where-Object { (Test-JuicerPublicIp $_) -and @($viaFilter.Ips) -notcontains $_ })
-        if (($viaWindows.Error -and -not $viaWindows.NxDomain) -and ($viaFilter.Error -and -not $viaFilter.NxDomain)) {
-            & $add $null 'No se pudo hacer la prueba con una web para adultos' 'Puede que ahora no haya conexión.'
-        } elseif ($leak.Count -gt 0) {
-            & $add $false "Windows todavía abre $probe ($($leak -join ', '))" 'El DNS de esta conexión no es el filtrado (mira el punto anterior), o algo responde por él.'
+        # «No such name» is how the filter blocks; any other error is no answer, and proves nothing.
+        $windowsSilent = $viaWindows.Error -and -not $viaWindows.NxDomain
+        $filterSilent = $viaFilter.Error -and -not $viaFilter.NxDomain
+        if ($leak.Count -gt 0) {
+            & $add $false "Windows todavía abre $probe ($($leak -join ', '))" 'El DNS de esta conexión no es el filtrado (mira el punto anterior), o algo responde por él.' 'Prueba'
+        } elseif ($windowsSilent -or $filterSilent) {
+            $why = if ($windowsSilent -and $filterSilent) { 'Puede que ahora no haya conexión.' }
+            elseif ($filterSilent) { 'El servidor del filtro no ha contestado.' } else { 'Windows no ha tenido respuesta de su DNS.' }
+            & $add $null 'No se pudo hacer la prueba con una web para adultos' $why 'Prueba'
         } elseif (-not $filterBlocks) {
-            & $add $null "El filtro no bloqueó $probe en esta prueba" 'No se puede saber si filtra: vuelve a comprobarlo en unos minutos.'
+            & $add $null "El filtro no bloqueó $probe en esta prueba" 'No se puede saber si filtra: vuelve a comprobarlo en unos minutos.' 'Prueba'
         } else {
-            & $add $true "Prueba real: $probe está bloqueada en este PC"
+            & $add $true "Prueba real: $probe está bloqueada en este PC" '' 'Prueba'
         }
     }
 
@@ -878,7 +904,7 @@ function Get-JuicerShieldCheck {
         $names = @{ brave = 'Brave'; chrome = 'Chrome'; msedge = 'Edge'; firefox = 'Firefox' }
         $stale = @(& $b.Browsers | Where-Object { $_.Started -and $_.Started -lt $since } | ForEach-Object { $names[[string]$_.Name] })
         if ($stale.Count -gt 0) {
-            $tip = if (@($stale | Where-Object { $_ -ne 'Firefox' }).Count -gt 0) { ' Cerrar la ventana no basta: siguen abiertos en segundo plano. Usa el icono junto al reloj, «Salir», o reinicia el PC. Desde ahora, cerrarlos los cierra del todo.' } else { '' }
+            $tip = if (@($stale | Where-Object { $_ -ne 'Firefox' }).Count -gt 0) { ' Cerrar la ventana no basta: siguen abiertos en segundo plano. Usa el icono junto al reloj, «Salir», o reinicia el PC.' } else { '' }
             & $add $false "$($stale -join ', ') está abierto desde antes de la protección" "Todavía usa las respuestas de DNS y las reglas de antes, así que puede seguir cargando webs bloqueadas.$tip"
         } else {
             & $add $true 'Ningún navegador abierto desde antes de la protección'
@@ -892,6 +918,22 @@ function Get-JuicerShieldCheck {
         & $add $null "$list, sin las reglas de navegador de Win Juicer" ('Win Juicer no pone reglas propias dentro. El filtro del DNS y el cortafuegos sí ' + $(if ($bare.Count -gt 1) { 'les afectan' } else { 'le afectan' }) + '. No actives en su configuración el «DNS seguro».')
     }
     $out.ToArray()
+}
+
+# What the check says as a whole, for the window, the console and the exit code alike:
+# @{ Ok; Title; End }. One point wrong is a no. It works only if the real test came back blocked:
+# without an answer nothing has been proven, however quiet the rest of the list is.
+function Get-JuicerShieldVerdict {
+    param([object[]]$Checks)
+    $list = @($Checks | Where-Object { $_ })
+    $bad = @($list | Where-Object { $_.Ok -eq $false }).Count
+    if ($bad -gt 0) {
+        return @{ Ok = $false; Title = "La protección tiene $(Format-JuicerCount $bad 'problema')"; End = 'Corrige lo que sale mal y vuelve a comprobarlo.' }
+    }
+    if (@($list | Where-Object { $_.Key -eq 'Prueba' -and $_.Ok -eq $true }).Count -gt 0) {
+        return @{ Ok = $true; Title = 'La protección funciona'; End = 'Si aun así una web carga, cierra el navegador del todo y vuelve a abrirlo.' }
+    }
+    @{ Ok = $null; Title = 'No se ha podido comprobar si la protección funciona'; End = 'La protección sigue puesta. Vuelve a comprobarlo en unos minutos.' }
 }
 
 # Installed browsers that get no rules of their own: Opera, Opera GX and Vivaldi.
@@ -979,14 +1021,14 @@ function Get-JuicerShieldExplanation {
     if ($Level -ge 2) {
         @(
             'Estricta, la recomendada si es para dejar el porno. Bloquea las webs para adultos en todo el equipo, en cualquier navegador, app o juego, con el filtro familiar de CleanBrowsing, que además cierra proxies y VPN, y Reddit y otras webs con contenido mixto. Obliga a la búsqueda segura de Google y Bing, pone YouTube en modo restringido estricto y quita las ventanas privadas y de invitado de Chrome, Edge, Brave y Firefox. En Brave también las de Tor, y su buscador, Brave Search, sólo funciona con la búsqueda segura.'
-            'Y cierra los atajos: el DNS sólo puede ir al filtro (el cortafuegos de Windows bloquea cualquier otro, también el cifrado de Google, Cloudflare y compañía), los navegadores no usan ni su propio DNS ni un proxy, la VPN de Opera no conecta, y lo que se añada al archivo hosts para saltárselo se desactiva. Además puedes bloquear para siempre X, Reddit, Tumblr o la web que quieras. Nada filtra dentro de tu PC: las webs cargan igual de rápido.'
+            'Y cierra los atajos: el DNS sólo puede ir al filtro (el cortafuegos de Windows bloquea cualquier otro, también el cifrado de Google, Cloudflare y compañía), los navegadores no usan ni su propio DNS ni un proxy, la VPN de Opera no conecta, y lo que se añada al archivo hosts para saltárselo se desactiva. Además puedes bloquear para siempre X, Reddit, Tumblr o la web que quieras. Nada filtra dentro de tu PC: sólo la primera visita a cada web puede tardar un poco más.'
             'Es para siempre: una vez activada, Win Juicer no te deja desactivarla ni bajarla de nivel. No hay botón para quitarla, «Deshacer todo» no la toca y, si algo la cambia, una tarea la vuelve a poner sola, en segundos si es el cortafuegos.'
             'Lo que no puede: una VPN o Tor instalados como programa, ni apps que sirven ese contenido desde sus propios dominios. Una VPN que traiga su propio DNS, también la del trabajo, no resolverá nombres, y alguna Wi-Fi de hotel con página de acceso puede no abrirla. Chrome y Edge dirán que «los administra tu organización»: son estas reglas. Para el móvil, en Android: Ajustes, Red, DNS privado: family-filter-dns.cleanbrowsing.org.'
         )
     } else {
         @(
             'Equilibrada. Bloquea las webs para adultos en todo el equipo, en cualquier navegador, app o juego, con el filtro de adultos de CleanBrowsing, y obliga a la búsqueda segura de Google y Bing y al modo restringido de YouTube en Chrome, Edge y Brave. En Brave, además, quita las ventanas de Tor y obliga a la búsqueda segura de su buscador, Brave Search. Reddit, las VPN y las ventanas privadas normales siguen funcionando.'
-            'Cierra los atajos más comunes: el DNS de Google, Cloudflare, Quad9 y otros públicos no responde (tampoco el cifrado), los navegadores no usan su propio DNS, la VPN de Opera no conecta, y lo que se añada al archivo hosts para saltárselo se desactiva. Puedes bloquear para siempre X, Reddit, Tumblr o la web que quieras. Nada filtra dentro de tu PC: las webs cargan igual de rápido.'
+            'Cierra los atajos más comunes: el DNS de Google, Cloudflare, Quad9 y otros públicos no responde (tampoco el cifrado), los navegadores no usan su propio DNS, la VPN de Opera no conecta, y lo que se añada al archivo hosts para saltárselo se desactiva. Puedes bloquear para siempre X, Reddit, Tumblr o la web que quieras. Nada filtra dentro de tu PC: sólo la primera visita a cada web puede tardar un poco más.'
             'Es para siempre: una vez activada, Win Juicer no te deja desactivarla. No hay botón para quitarla, «Deshacer todo» no la toca y, si algo la cambia, una tarea la vuelve a poner sola. Más adelante puedes pasar a la estricta, pero no volver.'
             'Lo que no puede: una VPN, un proxy o Tor, ni apps que sirven ese contenido desde sus propios dominios. En Firefox bloquea las webs, pero no obliga a la búsqueda segura. Chrome y Edge dirán que «los administra tu organización»: son estas reglas. Para el móvil, en Android: Ajustes, Red, DNS privado: adult-filter-dns.cleanbrowsing.org.'
         )

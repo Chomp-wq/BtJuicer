@@ -717,7 +717,7 @@ function Remove-JuicerJournalCaptures {
         $keep = New-Object System.Collections.ArrayList
         foreach ($a in $entry.Actions) { if ($CaptureIds -notcontains [string]$a.Id) { [void]$keep.Add($a) } }
         $entry.Actions = $keep
-        if ($entry.Recipe) { $entry.Recipe = @($entry.Recipe | Where-Object { $CaptureIds -notcontains [string]$_ }) }
+        if ($entry.Recipe) { $entry.Recipe = @($entry.Recipe | Where-Object { $CaptureIds -notcontains [string]$_ -and $CaptureIds -notcontains ([string]$_ -replace '#\d+$', '') }) }
         if ($keep.Count -eq 0) { $journal.Remove($entry) }
         Save-JuicerJournal $journal
     } catch {
@@ -832,6 +832,15 @@ function Get-JuicerActionId {
         'Custom' { return ('Custom|{0}|{1}' -f $TweakId, $Action.Key) }
     }
     throw "Tipo de acción desconocido: $($Action.Type)"
+}
+
+# What the journal's Recipe calls this action: its id and, when the same setting is written another
+# way than it used to be, the number of that way (Rev). Without it a corrected value would look like
+# one that Windows changed. The captures keep the plain id: undo goes back to the very first state.
+function Get-JuicerRecipeId {
+    param([Parameter(Mandatory)]$Action, [string]$TweakId)
+    $id = Get-JuicerActionId $Action $TweakId
+    if ($Action.Rev) { '{0}#{1}' -f $id, $Action.Rev } else { $id }
 }
 
 function Format-JuicerRegValue {
@@ -956,6 +965,7 @@ function Save-JuicerActionState {
             $cur = & $b.SvcRead $Action.Name
             $c.Name = $Action.Name; $c.Exists = ($null -ne $cur)
             if ($cur) { $c.Start = $cur.Start; $c.Running = [bool]$cur.Running }
+            if ($Action.StartNow) { $c.StartNow = $true }
         }
         'Spi' {
             $c.Get = [uint32]$Action.Get; $c.Set = [uint32]$Action.Set
@@ -1046,6 +1056,10 @@ function Invoke-JuicerAction {
                 # Best effort: the start type is what matters after a reboot.
                 try { & $b.SvcStop $Action.Name } catch { Write-JuicerLog "No se pudo detener $($Action.Name): $_" }
             }
+            # The start type alone does nothing until the next restart: what says it needs none starts it now.
+            if ($Action.StartNow -and -not $Capture.Running) {
+                try { & $b.SvcStart $Action.Name } catch { Write-JuicerLog "No se pudo arrancar $($Action.Name) ahora; arrancará con Windows: $_" }
+            }
         }
         'Spi' { & $b.SpiSet $Action.Set ([bool]$Action.Value) }
         'Task' { if ($Capture.Exists) { & $b.TaskWrite $Action.Path $Action.Name ([bool]$Action.Enabled) } }
@@ -1101,6 +1115,9 @@ function Restore-JuicerActionState {
             if ($cur.Start -ne $c.Start) { & $b.SvcWrite $c.Name $c.Start }
             if ($c.Running -and -not $cur.Running) {
                 try { & $b.SvcStart $c.Name } catch { Write-JuicerLog "No se pudo arrancar $($c.Name): $_" }
+            }
+            if ($c.StartNow -and -not $c.Running -and $cur.Running) {
+                try { & $b.SvcStop $c.Name } catch { Write-JuicerLog "No se pudo detener $($c.Name): $_" }
             }
         }
         'Spi' { & $b.SpiSet $c.Set ([bool]$c.Old) }
@@ -1192,12 +1209,35 @@ function Get-JuicerTweakState {
     $s
 }
 
+# A list of tweaks by what there is to do with each: Todo, the ones still to apply, and LeftOut, what is
+# neither applied nor going to be, as @{ Id; Title; State; Reason }: it does not apply here (NoAplica) or
+# could not be read (Error). «Ya está todo aplicado» is only true with both empty.
+function Split-JuicerPending {
+    param([object[]]$Tweaks = @(), [System.Collections.IList]$Journal)
+    if ($null -eq $Journal) { $Journal = Read-JuicerJournal }
+    $r = @{ Todo = @(); LeftOut = @() }
+    foreach ($t in $Tweaks) {
+        if (-not $t) { continue }
+        $s = Get-JuicerTweakState $t $Journal
+        if ($s.State -in 'Pendiente', 'Parcial') { $r.Todo += $t }
+        elseif ($s.State -ne 'Aplicado') { $r.LeftOut += @{ Id = [string]$t.Id; Title = [string]$t.Title; State = $s.State; Reason = [string]$s.Reason } }
+    }
+    $r
+}
+
+# The words for what was left out, one line each, the ones that do not apply first.
+function Format-JuicerLeftOut {
+    param([object[]]$LeftOut = @())
+    foreach ($i in @($LeftOut | Where-Object { $_ -and $_.State -ne 'Error' })) { "· $($i.Title): no aplica en este equipo. $($i.Reason)" }
+    foreach ($i in @($LeftOut | Where-Object { $_ -and $_.State -eq 'Error' })) { "· $($i.Title): no se ha podido leer cómo está. $($i.Reason)" }
+}
+
 # What Windows (a feature update, a driver installer, another tool) has undone since Win
 # Juicer applied it: journaled tweaks whose live state is no longer in place. Left out on
 # purpose: what the engine skips (NoAplica, a state it could not read) and a game's
 # profile while the game runs, which is not touched then and would only look like drift.
-# Kind 'Ampliado' is not something undone: the tweak is made of more than when it was applied
-# (a newer version of it, a network card that was not there).
+# Kind 'Ampliado' is not something undone: the tweak is made of more than when it was applied, or
+# writes something another way (a newer version of it, a network card that was not there).
 # Returns @{ Id; Title; Tweak; State; Level; Pending; Kind } per tweak, in journal order (wrap the
 # call in @(): none gives nothing).
 function Get-JuicerDrift {
@@ -1229,7 +1269,9 @@ function Get-JuicerDrift {
         # What it was made of when it was applied. An entry from before Recipe only knows what it
         # changed: something that was already in place then, and is not now, reads as new.
         $known = @(if ($e.Recipe) { $e.Recipe } else { $e.Actions | Where-Object { $_ } | ForEach-Object { $_.Id } })
-        $mine = @(if ($known.Count -eq 0) { $pend } else { $pend | Where-Object { $known -contains (Get-JuicerActionId $_ $id) } })
+        # Undone: whoever wrote the action says that this setting is out of place whichever way it was
+        # applied, so an entry from before its Rev counts too.
+        $mine = @(if ($known.Count -eq 0) { $pend } else { $pend | Where-Object { $known -contains (Get-JuicerRecipeId $_ $id) -or ($_.Undone -and $known -contains (Get-JuicerActionId $_ $id)) } })
         $item = @{ Id = $id; Title = [string]$t.Title; Tweak = $t; State = 'Parcial'; Level = [int]$t.Level; Pending = $mine; Kind = '' }
         if ($mine.Count -eq 0) {
             $item.Kind = 'Ampliado'
@@ -1255,6 +1297,20 @@ function Get-JuicerDrift {
     $out
 }
 
+# What Get-JuicerDrift could not look at: applied tweaks whose state cannot be read now, in the shape
+# of Split-JuicerPending's LeftOut. Without it, «todo sigue en su sitio» would be said of them too.
+function Get-JuicerDriftUnread {
+    param([System.Collections.IList]$Journal, [hashtable]$States)
+    if ($null -eq $Journal) { $Journal = Read-JuicerJournal }
+    foreach ($e in $Journal) {
+        $id = [string]$e.Id
+        $t = Resolve-JuicerJournalTweak $id
+        if (-not $t) { continue }
+        $s = if ($States -and $States.ContainsKey($id)) { $States[$id] } else { Get-JuicerTweakState $t $Journal }
+        if ($s.State -eq 'Error') { @{ Id = $id; Title = [string]$t.Title; State = 'Error'; Reason = [string]$s.Reason } }
+    }
+}
+
 # The words for a list of drifted tweaks (screens and CLI): a title with the count, one line per
 # tweak (at most Max of them) and a note that says what happened. OnlyNew: nothing was undone, there
 # is only more to apply than before, so «volver a aplicar» would not be the word.
@@ -1278,14 +1334,14 @@ function Format-JuicerDriftSummary {
     if ($d.Count -eq 0) {
         $newLines = @($new | Select-Object -First $Max | ForEach-Object { '· ' + $_.Title })
         if ($new.Count -gt $Max) { $newLines += "· y $($new.Count - $Max) más" }
-        return @{ Title = $newText; Lines = $newLines; Note = 'Lo que aplicaste sigue puesto. Hay algo más que poner porque esta versión de Win Juicer amplía el ajuste, o porque en tu equipo hay algo que entonces no estaba (otro adaptador de red, por ejemplo) o estaba de otra manera.'; OnlyNew = $true }
+        return @{ Title = $newText; Lines = $newLines; Note = 'Lo que aplicaste sigue puesto. Hay algo más que poner porque esta versión de Win Juicer amplía o corrige el ajuste, o porque en tu equipo hay algo que entonces no estaba (otro adaptador de red, por ejemplo) o estaba de otra manera.'; OnlyNew = $true }
     }
-    $title = if ($d.Count -eq 1) { 'Windows ha deshecho 1 cambio tuyo' } else { "Windows ha deshecho $($d.Count) cambios tuyos" }
+    $title = if ($d.Count -eq 1) { '1 cambio tuyo ya no está puesto' } else { "$($d.Count) cambios tuyos ya no están puestos" }
     $lines = @($d | Select-Object -First $Max | ForEach-Object { '· ' + $_.Title + $(if ($_.State -eq 'Parcial') { ' (en parte)' } else { '' }) })
     if ($d.Count -gt $Max) { $lines += "· y $($d.Count - $Max) más" }
     if ($new.Count -gt 0) { $lines += $newLine }
     if ($fps.Count -gt 0) { $lines += '· ' + $fpsText.Substring(0, 1).ToLowerInvariant() + $fpsText.Substring(1) + ': ' + (($fps | Select-Object -First 5 | ForEach-Object { $_.Exe }) -join ', ') }
-    @{ Title = $title; Lines = $lines; Note = 'Una actualización de Windows u otro programa ha cambiado esto después de que lo aplicaras.'; OnlyNew = $false }
+    @{ Title = $title; Lines = $lines; Note = 'Lo ha cambiado una actualización de Windows, otro programa o tú en Configuración, después de que lo aplicaras.'; OnlyNew = $false }
 }
 
 function New-JuicerResult {
@@ -1326,7 +1382,7 @@ function Invoke-JuicerTweak {
     # Into the journal before touching anything, so that even a crash halfway
     # leaves a way back. If it cannot be noted, nothing is applied.
     try {
-        $recipe = @($actions | ForEach-Object { Get-JuicerActionId $_ $Tweak.Id })
+        $recipe = @($actions | ForEach-Object { Get-JuicerRecipeId $_ $Tweak.Id })
         $noted = Add-JuicerJournalCaptures $Tweak $captures $recipe
     } catch {
         return (New-JuicerResult $Tweak 'Error' "No se cambió nada, porque no se pudo apuntar cómo estaba para poder deshacerlo: $_")
@@ -1494,7 +1550,8 @@ function Format-JuicerPreviewLines {
 function Format-JuicerApplyConfirm {
     param([object[]]$Tweaks, [switch]$NoQuestion, [switch]$SystemRestoreOff)
     $t = @($Tweaks | Where-Object { $_ })
-    $p = Format-JuicerPreviewLines $t
+    # Every one of them: nothing is applied without its name having been on the screen.
+    $p = Format-JuicerPreviewLines $t -Max $t.Count
     $head = if ($t.Count -eq 1) { 'Se aplicará 1 ajuste que conviene a tu equipo:' } else { "Se aplicarán $($t.Count) ajustes que convienen a tu equipo:" }
     $out = "$head`n`n" + ($p.Lines -join "`n")
     if ($p.Note) { $out += "`n`n$($p.Note)" }
@@ -1545,7 +1602,7 @@ function Format-JuicerUndoAllConfirm {
     $out = "$head`n`n" + ($p.Lines -join "`n")
     if ($p.Note) { $out += "`n`n$($p.Note)" }
     $apps = @($j | Where-Object { [string]$_.Id -like 'app:*' })
-    if ($apps.Count -gt 0) { $out += "`n`nLas apps quitadas se reinstalan desde Microsoft Store con winget (hace falta internet); si alguna no tiene identificador en la Tienda, tendrás que reinstalarla tú." }
+    if ($apps.Count -gt 0) { $out += "`n`nLas apps quitadas se reinstalan desde Microsoft Store con winget (hace falta internet), vacías y sólo en tu cuenta de Windows; si alguna no tiene identificador en la Tienda, tendrás que reinstalarla tú." }
     $out + "`n`nLo que Win Juicer no puede deshacer se queda como está: la protección contra contenido adulto (es para siempre), la limpieza y el resto de Mantenimiento (temporales borrados, restablecer la red o Windows Update) y los programas que instalaste con winget. Los puntos de restauración tampoco se borran.$(Format-JuicerActiveTasks $ActiveTasks)$(if (-not $NoQuestion) { "`n`n¿Seguir?" })"
 }
 

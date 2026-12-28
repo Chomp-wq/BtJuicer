@@ -40,7 +40,7 @@ function Get-JuicerPowerCapFindings {
         $out += New-JuicerFinding $area 'Alto' "El plan de energía limita el procesador al $($MaxState.AC) % enchufado" 'Alguien bajó el «Estado máximo del procesador», a veces para bajar temperaturas: nunca llega a su frecuencia máxima. Si lo bajaste tú a propósito, déjalo. Si no, este ajuste lo devuelve al 100 % en el plan que usas, sólo enchufado.' 'reparar.turbo'
     }
     if ($Boost -and $Boost.AC -eq 0) {
-        $out += New-JuicerFinding $area 'Alto' 'El turbo del procesador está desactivado en el plan de energía' 'El procesador se queda en su frecuencia base: en juegos, fácilmente un 20-40 % menos. Si lo apagaste tú a propósito, déjalo, aunque para bajar temperatura o ruido es mejor un límite de potencia en la BIOS o un undervolt, que cuestan mucho menos rendimiento. Si no, este ajuste lo vuelve a encender en el plan que usas, sólo enchufado.' 'reparar.turbo'
+        $out += New-JuicerFinding $area 'Alto' 'El turbo del procesador está desactivado en el plan de energía' 'El procesador se queda en su frecuencia base: donde manda él, los juegos pierden mucho; donde manda la gráfica, casi nada. Si lo apagaste tú a propósito, déjalo, aunque para bajar temperatura o ruido es mejor un límite de potencia en la BIOS o un undervolt, que cuestan mucho menos rendimiento. Si no, este ajuste lo vuelve a encender en el plan que usas, sólo enchufado.' 'reparar.turbo'
     }
     if ($out.Count -eq 0 -and ($MaxState -or $Boost)) {
         $out += New-JuicerFinding $area 'Ok' 'El plan de energía no limita el procesador'
@@ -77,7 +77,7 @@ function New-JuicerTurboTweak {
         Id = 'reparar.turbo'; Category = 'Reparación'; Level = 0; Impact = 'Alto'; Reboot = 'No'
         Title = 'Quitar el límite del procesador enchufado'
         What = 'En el plan de energía que usas, con el cargador puesto (o en un sobremesa), vuelve a poner el «Estado máximo del procesador» al 100 % y enciende el turbo si estaba apagado. Con batería no cambia nada.'
-        Gain = 'El procesador vuelve a llegar a su frecuencia máxima. Con el turbo apagado, los juegos pierden fácilmente un 20-40 %.'
+        Gain = 'El procesador vuelve a llegar a su frecuencia máxima: se nota mucho en los juegos que limita él, y casi nada en los que limita la gráfica.'
         Cost = 'Más calor y ruido enchufado: si alguien lo bajó por temperatura, volverá a subir.'
         Skip = {
             # Done already on another plan: doing it here too would leave this one without its way back,
@@ -261,8 +261,9 @@ function Get-JuicerStabilityFindings {
             $out += New-JuicerFinding $area 'Medio' "La gráfica se reinició $Tdr veces en 30 días$(if ($when) { " (la última, $when)" })" "$why Prueba sin overclock ni undervolt y, si sigue, reinstala el driver limpio con DDU."
         }
     }
+    # Without a figure: Windows writes one entry per core each time, so their number says nothing.
     if ($Throttle -gt 0) {
-        $out += New-JuicerFinding $area 'Medio' "El firmware frenó el procesador $Throttle veces en 7 días" 'Windows registra cada vez que la BIOS limita la velocidad del procesador: por temperatura o por límites de potencia. Revisa la refrigeración (polvo, pasta térmica, curva de ventiladores); en portátiles, el modo de rendimiento del programa del fabricante.'
+        $out += New-JuicerFinding $area 'Medio' 'El firmware ha frenado el procesador en los últimos 7 días' 'Windows apunta cuando la BIOS limita la velocidad del procesador: por temperatura o por límites de potencia. Revisa la refrigeración (polvo, pasta térmica, curva de ventiladores); en portátiles, el modo de rendimiento del programa del fabricante.'
     }
     if ($out.Count -eq 0 -and $Incomplete) {
         $out += New-JuicerFinding $area 'Info' 'No se pudo leer todo el registro de errores' 'En la parte que sí se pudo leer no hay errores de hardware, pantallazos ni cuelgues de la gráfica en 30 días, pero falta el resto.'
@@ -296,7 +297,7 @@ function Get-JuicerFirmwareFindings {
         $out += New-JuicerFinding $area 'Alto' 'BIOS de AM5 anterior a mayo de 2023' 'Las BIOS de AM5 anteriores a AGESA 1.0.0.7b no limitaban el voltaje SoC con EXPO activo, y algunos procesadores (sobre todo 7800X3D) se dañaron. Actualiza la BIOS antes de volver a usar EXPO.'
     }
     if ($Cpu.Am4 -and $TpmVendor -match 'AMD' -and $BiosDate -and $BiosDate -lt [datetime]'2022-05-01') {
-        $out += New-JuicerFinding $area 'Medio' 'TPM por firmware de AMD con una BIOS anterior a 2022' 'Con el fTPM de AMD y una BIOS anterior a AGESA 1.2.0.7, el equipo se congela una fracción de segundo de vez en cuando, audio incluido. Actualiza la BIOS.'
+        $out += New-JuicerFinding $area 'Medio' 'TPM por firmware de AMD con una BIOS anterior a mayo de 2022' 'Con el fTPM de AMD y una BIOS anterior a AGESA 1.2.0.7, el equipo se congela una fracción de segundo de vez en cuando, audio incluido. Actualiza la BIOS.'
     }
     if ($BiosDate) {
         $years = [Math]::Floor(($Now - [datetime]$BiosDate).TotalDays / 365.25)
@@ -480,7 +481,7 @@ function Get-JuicerTuningAudit {
         $bb = Get-JuicerCimOnce 'Win32_BaseBoard'
         $board = ('{0} {1}' -f $bb.Manufacturer, $bb.Product).Trim()
     } catch {
-        Write-Verbose "Sin datos de BIOS: $_"
+        $out += New-JuicerUnreadFinding 'Overclock y BIOS' 'No se ha podido leer la BIOS ni el modelo de la placa' $_
     }
     try { $tpm = [string](Get-CimInstance -Namespace root/cimv2/Security/MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop).ManufacturerIdTxt } catch { Write-Verbose "Sin TPM: $_" }
     $out += Get-JuicerFirmwareFindings -Cpu $cpu -BiosDate $(if ($bios) { $bios.Date }) -BiosVersion $(if ($bios) { $bios.Version } else { '' }) -Board $board -TpmVendor $tpm -Laptop $hw.Laptop
@@ -512,7 +513,7 @@ function Get-JuicerCpuTuningFindings {
     $n = $Cpu.Name
     $test = ' Pruébalo con OCCT o CoreCycler durante horas: si aparecen errores WHEA o cierres, sube el valor (menos negativo) en ese núcleo.'
     if ($n -match 'Ryzen [3579] 5\d{3}X3D') {
-        return (New-JuicerFinding $area 'Info' "Tu $n no admite overclock, pero sí Curve Optimizer" ("Con una BIOS de AGESA 1.2.0.8 o posterior (en PBO > Curve Optimizer), o con la herramienta PBO2 Tuner desde Windows: un valor negativo de -15 a -30 baja 5-10 °C y sostiene la frecuencia máxima más tiempo, que en un X3D es casi todo lo que se puede ganar." + $test))
+        return (New-JuicerFinding $area 'Info' "Tu $n no admite overclock, pero sí Curve Optimizer" ("Con una BIOS de AGESA 1.2.0.8 o posterior, en PBO > Curve Optimizer: un valor negativo de -15 a -30 baja 5-10 °C y sostiene la frecuencia máxima más tiempo, que en un X3D es casi todo lo que se puede ganar." + $test))
     }
     if ($n -match 'Ryzen [3579] 7\d{3}X3D') {
         return (New-JuicerFinding $area 'Info' "Tu $n admite Curve Optimizer, no overclock" ("En la BIOS, PBO > Curve Optimizer, negativo de -15 a -30: menos temperatura y más tiempo a la frecuencia máxima. Subir la frecuencia o el PPT no está permitido en los 7000X3D." + $test))
@@ -544,10 +545,11 @@ function Get-JuicerGpuTuningAudit {
     @(Get-JuicerGpuTuningFindings -Nvidia $nv -Rebar $rebar -Laptop $hw.Laptop) + @(Get-JuicerDriverAdvice $hw.Gpus)
 }
 
+# How many, or -1 when the log cannot be read: that is not «none».
 function Get-JuicerEventCount {
     param([hashtable]$Filter)
     $e = Get-JuicerEvents $Filter
-    if ($null -eq $e) { return 0 }
+    if ($null -eq $e) { return -1 }
     $e.Count
 }
 
@@ -718,8 +720,15 @@ function Invoke-JuicerConnectionTest {
 
 function Get-JuicerSoftwareAudit {
     $av = @()
-    try { $av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object { [string]$_.displayName }) } catch { Write-Verbose "Sin Centro de seguridad: $_" }
-    Get-JuicerSoftwareFindings -Installed (Get-JuicerInstalledPrograms) -Antivirus $av
+    try {
+        $av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object { [string]$_.displayName })
+    } catch {
+        if (-not (Test-JuicerCimMissing $_)) { New-JuicerUnreadFinding 'Programas' 'No se ha podido leer qué antivirus tienes' $_ }
+    }
+    $programs = @(Get-JuicerInstalledPrograms)
+    # A program with no installer: Windows only knows about it while it runs.
+    if (@(Get-Process -Name 'ThrottleStop' -ErrorAction SilentlyContinue).Count -gt 0) { $programs += 'ThrottleStop' }
+    Get-JuicerSoftwareFindings -Installed $programs -Antivirus $av
 }
 
 # --- Combinations ------------------------------------------------------------
@@ -752,8 +761,8 @@ function Get-JuicerPcie3Reason {
     }
     if ($Cpu.Vendor -eq 'Intel' -and -not $Cpu.Mobile) {
         if ($n -match 'i[3579]-(?:[2-9]\d{3}|10\d{3})(?!\d)') { return "tu $n da como mucho PCIe 3.0" }
-        # With an 11th gen Core, Z490/H470/B560 give 4.0; H510 never does.
-        if ($Board -match '\bH510') { return "la placa ($Board) da PCIe 3.0 a la gráfica" }
+        # From the 11th generation on the graphics slot is the processor's own and gives 4.0 on every
+        # board, H510 included.
     }
     $null
 }

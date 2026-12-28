@@ -8,9 +8,9 @@
     anterior, de modo que cualquier ajuste se puede deshacer, uno a uno o todos
     a la vez.
 
-    Código de salida: 0 si todo fue bien, 1 si algo falló o Windows no lo
-    mantuvo, 2 si la orden no es válida (o dos no van juntas) o hacía falta una
-    respuesta y no había nadie para darla.
+    Código de salida: 0 si todo fue bien, 1 si algo falló, no se pudo leer o
+    Windows no lo mantuvo, 2 si la orden no es válida (o dos no van juntas) o
+    hacía falta una respuesta y no había nadie para darla.
 
 .PARAMETER Diagnostico
     Revisa el equipo, BIOS y overclock incluidos, y dice qué lo frena. No cambia nada.
@@ -74,18 +74,20 @@
 .PARAMETER MantenerJuegos
     Activar: copia Win Juicer a Program Files (sólo administradores pueden
     cambiarlo) y crea una tarea que hace -Mantener al iniciar sesión.
-    Desactivar: quita la tarea y la copia.
+    Desactivar: quita la tarea, y también la copia si la protección contra
+    contenido adulto no la necesita.
 
 .PARAMETER LimitarFps
     Juegos (.exe, separados por comas) a los que poner el frame pacer: un
     ritmo de fotogramas que se aplica solo cada vez que se abren, con NVIDIA
-    en el driver y si no con RivaTuner Statistics Server. Sin -Fps, el
-    recomendado para tu monitor.
+    en el driver y si no con RivaTuner Statistics Server, que tiene que estar
+    abierto. Sin -Fps, el recomendado para tu monitor.
 
 .PARAMETER CalibrarJuego
     Mide ese juego (.exe) con su frame pacer durante 60 segundos (o los de
-    -MedirJuego), empezando a los 10, y ajusta su ritmo a lo que sostiene de
-    verdad: lo baja si no llega, lo sube si le sobra margen.
+    -MedirJuego), empezando a los 10, y propone el ritmo que sostiene de
+    verdad: más bajo si no llega, más alto si le sobra margen. Lo aplica si
+    dices que sí, o con -Si sin preguntar.
 
 .PARAMETER Prioridad
     Con -LimitarFps o -CalibrarJuego, qué pone primero el frame pacer en esos
@@ -130,9 +132,8 @@
     Muestra todos los ajustes, con su nombre corto y su estado.
 
 .PARAMETER Revisar
-    Lista lo que Windows (una actualización de funciones, otro programa) ha
-    deshecho de lo que Win Juicer aplicó: ajustes del diario cuyo estado real ya
-    no es el aplicado. No cambia nada. Con -Si los vuelve a aplicar, con las
+    Lista lo que Win Juicer aplicó y ya no está puesto, porque lo ha cambiado
+    Windows, otro programa o tú. No cambia nada. Con -Si lo vuelve a aplicar, con las
     mismas confirmaciones de siempre (los ajustes Extremo, con -AceptoRiesgos);
     con -Simular, dice qué cambiaría.
 
@@ -165,6 +166,7 @@
 
 .PARAMETER QuitarApps
     Apps que quitar (debloat), por nombre de paquete: Microsoft.BingNews,Clipchamp.Clipchamp.
+    Se borra también lo que cada una guarda dentro.
 
 .PARAMETER Dns
     Servidor DNS para los adaptadores conectados: Automatico, Cloudflare,
@@ -195,7 +197,8 @@
 
 .PARAMETER BloquearWeb
     Webs que bloquear para siempre con la protección activa, separadas por
-    comas: X, Reddit, Tumblr o cualquier dominio (ejemplo.com).
+    comas: X, Reddit, Tumblr o cualquier dominio (ejemplo.com, que bloquea ese
+    nombre y su www).
 
 .PARAMETER DeshacerTodo
     Deshace todos los cambios de Win Juicer. Antes los enseña y pregunta (con

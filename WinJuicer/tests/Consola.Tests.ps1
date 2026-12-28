@@ -353,6 +353,11 @@ Describe 'Menú del frame pacer' {
         Should -Invoke -ModuleName WinJuicer Set-JuicerPacerPriority -Times 0 -Exactly
     }
 
+    It 'un cambio en espera que al final no se ha hecho se dice con su motivo' {
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerPending { New-MenuResult 'Frame pacer: a.exe' 'NoAplica' 'fps:a.exe' 'Sin tocar: tiene antitrampas.' }
+        Invoke-MenuScreen 'Show-JuicerLimiter' @('') | Should -BeLike '*Frame pacer: a.exe*Sin tocar: tiene antitrampas.*'
+    }
+
     It 'un juego que falla desde que se optimizó sale con su aviso' {
         Mock -ModuleName WinJuicer Update-JuicerGameSafety { @{ Protected = @(); Warned = @(@{ Exe = 'cs2.exe'; Name = 'Counter-Strike 2'; Kind = 'Cierre'; Before = 0; Count = 2; Worse = $false }); Unread = $false } }
         Invoke-MenuScreen 'Show-JuicerLimiter' @('') | Should -BeLike '*Counter-Strike 2 se ha cerrado con error 2 veces*T es el modo prudente*'
@@ -386,6 +391,37 @@ Describe 'Perfiles, exportar e importar' {
         Should -Invoke -ModuleName WinJuicer Invoke-JuicerTweakSet -Times 2 -Exactly
     }
 
+    It 'cada nivel dice lo que hace de verdad' {
+        $text = Invoke-MenuScreen 'Show-JuicerProfiles' @('')
+        $text | Should -BeLike '*sin grabación de Game Bar*'
+        $text | Should -BeLike '*sin parte de la seguridad de Windows*'
+        $text | Should -BeLike '*Cada ajuste se puede deshacer.*'
+        # Not everything can be undone: the protection and Mantenimiento cannot.
+        $text | Should -Not -BeLike '*Todo se puede deshacer*'
+    }
+
+    It 'un perfil con algo que aquí no aplica o no se puede leer lo nombra, y no dice que está todo aplicado' {
+        $script:MenuSplit = @{
+            Todo = @(); LeftOut = @(
+                @{ Id = 'a'; Title = 'Ajuste de Windows 11'; State = 'NoAplica'; Reason = 'Sólo en Windows 11.' }
+                @{ Id = 'b'; Title = 'Ajuste ilegible'; State = 'Error'; Reason = 'Acceso denegado.' }
+            )
+        }
+        Mock -ModuleName WinJuicer Split-JuicerPending { $script:MenuSplit }
+        $want = '*Se queda fuera:*Ajuste de Windows 11: no aplica en este equipo. Sólo en Windows 11.*Ajuste ilegible: no se ha podido leer cómo está. Acceso denegado.*No queda nada más que aplicar.*'
+        $text = Invoke-MenuScreen 'Show-JuicerProfiles' @('1', '')
+        $text | Should -BeLike $want
+        $text | Should -Not -BeLike '*Ya está todo aplicado*'
+        Mock -ModuleName WinJuicer Get-JuicerRecommendedTweaks { @() }
+        $text = Invoke-MenuScreen 'Show-JuicerRecommended'
+        $text | Should -BeLike $want
+        $text | Should -Not -BeLike '*todo lo recomendado*'
+        # Nothing left out: then it is all applied.
+        $script:MenuSplit = @{ Todo = @(); LeftOut = @() }
+        Invoke-MenuScreen 'Show-JuicerProfiles' @('1', '') | Should -BeLike '*Ya está todo aplicado.*'
+        Invoke-MenuScreen 'Show-JuicerRecommended' | Should -BeLike '*Ya tienes aplicado todo lo recomendado para este equipo.*'
+    }
+
     It 'exportar: una carpeta vale, dice dónde queda y pregunta antes de pisar un archivo' {
         [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
         $folder = Join-Path $TestDrive 'exportar'
@@ -413,6 +449,24 @@ Describe 'Perfiles, exportar e importar' {
         Get-JuicerJournalEntry $journal 'pref.oscuro' | Should -Not -BeNullOrEmpty
         # A second time there is nothing left, and nothing to ask.
         Invoke-MenuScreen 'Show-JuicerImport' @($file) | Should -BeLike '*Ya está todo aplicado.*'
+    }
+
+    It 'importar nombra las preferencias que se quedan fuera, y lo que se pierde al quitar una app' {
+        Mock -ModuleName WinJuicer Get-JuicerConfigToggles { @() }
+        Mock -ModuleName WinJuicer Get-JuicerConfigTogglesLeftOut { @{ Id = 'pref.x'; Title = 'Finalizar tarea'; State = 'NoAplica'; Reason = 'Necesita Windows 11 23H2 o posterior.' } }
+        $file = Join-Path $TestDrive 'fuera.json'
+        [IO.File]::WriteAllText($file, '{ "Version": 1, "Tweaks": ["juegos.modo"], "Toggles": { "pref.oscuro": true }, "Apps": [], "Dns": null }')
+        $text = Invoke-MenuScreen 'Show-JuicerImport' @($file, 'n')
+        $text | Should -BeLike '*Se queda fuera:*Finalizar tarea: no aplica en este equipo. Necesita Windows 11 23H2 o posterior.*Modo juego*'
+        $text | Should -Not -BeLike '*guarda dentro*'
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        $text = Invoke-MenuScreen 'Show-JuicerImport' @($file)
+        $text | Should -BeLike '*Finalizar tarea*No queda nada más que aplicar.*'
+        $text | Should -Not -BeLike '*Ya está todo aplicado*'
+        # An app: what goes with it is said before the question.
+        Mock -ModuleName WinJuicer Split-JuicerPending { @{ Todo = @(@{ Id = 'app:Microsoft.MicrosoftStickyNotes'; Title = 'Quitar Notas rápidas'; Level = 2 }); LeftOut = @() } }
+        $text = Invoke-MenuScreen 'Show-JuicerImport' @($file, 'n')
+        $text | Should -BeLike '*Quitar Notas rápidas*lo que guarda dentro*tus notas se pierden para siempre.*'
     }
 
     It 'importar un archivo que no lo es lo dice y no toca nada' {
@@ -499,7 +553,7 @@ Describe 'Instalar, debloat y red' {
 
         Invoke-MenuScreen 'Show-JuicerInstall' @('Q 1', '') | Should -BeLike '*con winget para desinstalar *'
         Should -Invoke -ModuleName WinJuicer Start-JuicerWinget -Times 1 -Exactly -ParameterFilter { $Action -eq 'uninstall' }
-        Invoke-MenuScreen 'Show-JuicerInstall' @('A', '') | Should -BeLike '*para actualizar todos tus programas*'
+        Invoke-MenuScreen 'Show-JuicerInstall' @('A', '') | Should -BeLike '*para actualizar los programas que reconoce*'
         Should -Invoke -ModuleName WinJuicer Start-JuicerWinget -Times 1 -Exactly -ParameterFilter { $Action -eq 'upgrade' }
     }
 
@@ -508,6 +562,24 @@ Describe 'Instalar, debloat y red' {
         Mock -ModuleName WinJuicer Invoke-JuicerTweakSet { return }
         Invoke-MenuScreen 'Show-JuicerDebloat' @('T', '') | Should -BeLike '*No queda ninguna app marcada con «+».*'
         Should -Invoke -ModuleName WinJuicer Invoke-JuicerTweakSet -Times 0 -Exactly
+    }
+
+    It 'debloat: lo que guarda dentro la app se dice antes de quitarla' {
+        Mock -ModuleName WinJuicer Get-JuicerDebloatState { @{ Name = 'Microsoft.MicrosoftStickyNotes'; Title = 'Notas rápidas'; What = 'Notas.'; Class = 'Opcional'; Need = ''; Recommended = $false; Retired = '' } }
+        Mock -ModuleName WinJuicer Invoke-JuicerTweakSet { throw 'no se ha dicho que sí' }
+        $text = Invoke-MenuScreen 'Show-JuicerDebloat' @('1', 'n', '')
+        $text | Should -BeLike '*Se borra también lo que guarda dentro.*vacía, y sólo en tu cuenta.*tus notas se pierden para siempre.*'
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerTweakSet -Times 0 -Exactly
+    }
+
+    It 'limpiar: dice qué borra antes de preguntar, sin quitarle hierro' {
+        Mock -ModuleName WinJuicer Get-JuicerCleanupPreview { @{} }
+        Mock -ModuleName WinJuicer Format-JuicerCleanupPreview { 'Temporales: 1 GB' }
+        Mock -ModuleName WinJuicer Invoke-JuicerCleanup { throw 'no se ha dicho que sí' }
+        $text = Invoke-MenuScreen 'Show-JuicerMaintenance' @('1', 'n', '')
+        $text | Should -BeLike '*Temporales: 1 GB*No se puede deshacer: borra temporales*informes de programas que se cerraron solos*'
+        $text | Should -Not -BeLike '*sólo borra lo que Windows*'
+        Should -Invoke -ModuleName WinJuicer Invoke-JuicerCleanup -Times 0 -Exactly
     }
 
     It 'restablecer la red: dice lo que se pierde antes de preguntar, y con un no no toca nada' {
@@ -683,6 +755,19 @@ Describe 'Protección contra contenido adulto en la consola' {
     It 'en la estricta, «1» no es una opción y se dice' {
         Invoke-MenuScreen 'Show-JuicerShield' @('1', '') | Should -BeLike '*Opción no válida: 1*'
         Should -Invoke -ModuleName WinJuicer Invoke-JuicerShieldCli -Times 0 -Exactly
+    }
+
+    It 'la comprobación acaba con el mismo veredicto que la ventana' {
+        $script:MenuChecks = @(@{ Key = 'Dns'; Ok = $true; Title = 'DNS puesto'; Detail = '' }, @{ Key = 'Prueba'; Ok = $null; Title = 'Sin conexión'; Detail = '' })
+        Mock -ModuleName WinJuicer Get-JuicerShieldCheck { $script:MenuChecks }
+        $out = @(Write-JuicerShieldCheck 6>&1)
+        Join-MenuText $out | Should -BeLike '*No se ha podido comprobar si la protección funciona. La protección sigue puesta.*'
+        $out[-1].Ok | Should -Be $null
+        @($out[-1].Checks).Count | Should -Be 2
+        $script:MenuChecks[1].Ok = $true
+        Join-MenuText @(Write-JuicerShieldCheck 6>&1) | Should -BeLike '*La protección funciona. Si aun así*'
+        $script:MenuChecks[1].Ok = $false
+        Join-MenuText @(Write-JuicerShieldCheck 6>&1) | Should -BeLike '*La protección tiene 1 problema. Corrige lo que sale mal*'
     }
 }
 

@@ -134,7 +134,7 @@ function Get-JuicerBatteryFindings {
     # The vendors' own software does this; Win Juicer never writes to it.
     $limit = 'Muchos fabricantes (Lenovo Vantage, Dell Power Manager, MyASUS, HP Support Assistant…) permiten limitar la carga al 80 %, y eso alarga la vida de la batería. Win Juicer no toca ese ajuste: está en el programa de tu fabricante.'
     if ($null -ne $Battery.AcShare -and [double]$Battery.AcShare -ge 0.7) {
-        $detail += (' Pasa el {0:N0} % del tiempo enchufado: ' -f (100 * [double]$Battery.AcShare)) + $limit
+        $detail += (' En los últimos días ha pasado el {0:N0} % del tiempo enchufado: ' -f (100 * [double]$Battery.AcShare)) + $limit
     } elseif ($null -eq $Battery.AcShare) {
         $detail += ' Si lo usas casi siempre enchufado: ' + $limit
     }
@@ -336,7 +336,7 @@ function Get-JuicerWakeFindings {
         New-JuicerFinding $area 'Info' "Un temporizador puede despertar al portátil: $n" 'Es una tarea programada con permiso para despertar el equipo (actualizaciones, mantenimiento…). Se cambia en Opciones de energía > Configuración avanzada > Suspender > «Permitir temporizadores de reactivación».'
     }
     foreach ($e in @($Info.Requests | Select-Object -First 5)) {
-        $detail = 'Mientras siga así, Windows no suspende el equipo.'
+        $detail = 'Mientras siga así, Windows no lo suspende solo por inactividad; al cerrar la tapa, sí.'
         if ($e.Reason) { $detail = "$($e.Reason). $detail" }
         New-JuicerFinding $area 'Info' "Impide la suspensión: $($e.Name)" ($detail + ' Es normal si está reproduciendo o descargando; si no es el caso, ciérralo.')
     }
@@ -402,7 +402,7 @@ function Get-JuicerSleepFindings {
         $tail = " Hibernación: $what" + '. Inicio rápido: ' + $(if ($Hibernation.FastStartup) { 'activado' } else { 'desactivado' }) + '.'
     }
     if ($States.S0) {
-        New-JuicerFinding 'Portátil' 'Info' 'Tu portátil usa Modern Standby (S0) al suspenderse' ('Cuando lo suspendes (o cierras la tapa) sigue «medio despierto»: conectado a la red y recibiendo avisos, y por eso gasta más batería que una suspensión clásica y puede calentarse en la mochila. Es cosa del firmware: Windows no deja cambiarlo. Lo que sí puedes hacer es que, tras unas horas, pase a hibernación y no gaste nada (ajuste «Hibernar tras unas horas de suspensión»).' + $tail) 'energia.hibernar'
+        New-JuicerFinding 'Portátil' 'Info' 'Tu portátil usa Modern Standby (S0) al suspenderse' ('Cuando lo suspendes (o cierras la tapa) sigue «medio despierto»: conectado a la red y recibiendo avisos, y por eso gasta más batería que una suspensión clásica y puede calentarse en la mochila. Es cosa del firmware: Windows no deja cambiarlo. Lo que sí puedes hacer es que, tras unas horas, pase a hibernación y no gaste nada (ajuste «Hibernar tras 3 horas de suspensión con batería»).' + $tail) 'energia.hibernar'
     } else {
         New-JuicerFinding 'Portátil' 'Info' 'Tu portátil se suspende de forma clásica (S3)' ('En suspensión S3 sólo la memoria sigue con corriente: gasta muy poco y se reanuda rápido. No hace falta cambiar nada; si lo dejas suspendido días sin cargador, la hibernación evita que la batería llegue a cero.' + $tail)
     }
@@ -568,17 +568,22 @@ function Get-JuicerLaptopMetrics {
 
 function Get-JuicerLaptopAudit {
     if (-not (Test-JuicerLaptop)) { return @() }
+    $parts = [ordered]@{
+        'la batería' = { Get-JuicerBatteryFindings (Get-JuicerBatteryHealth) }
+        'lo que tarda en reanudar' = { Get-JuicerResumeFindings (Get-JuicerLastResume) }
+        'lo que despierta al portátil' = { Get-JuicerWakeFindings (Get-JuicerWakeInfo) }
+        'cómo se suspende' = { Get-JuicerSleepFindings (Get-JuicerSleepStates) (Get-JuicerHibernateState) }
+        'los drivers del Wi-Fi y del chipset' = { Get-JuicerDriverFindings (Get-JuicerPnpDrivers) }
+        'la memoria' = {
+            $ram = [int64](Get-JuicerHardwareProfile).RamBytes
+            $startup = -1
+            try { $startup = @(Get-JuicerStartupItems -Store | Where-Object { $_.Enabled }).Count } catch { Write-Verbose "Sin inicio: $_" }
+            Get-JuicerLowRamFindings $ram (Get-JuicerMemoryState) $startup
+        }
+    }
     $out = @()
-    try { $out += @(Get-JuicerBatteryFindings (Get-JuicerBatteryHealth)) } catch { Write-Verbose "Sin batería: $_" }
-    try { $out += @(Get-JuicerResumeFindings (Get-JuicerLastResume)) } catch { Write-Verbose "Sin reanudación: $_" }
-    try { $out += @(Get-JuicerWakeFindings (Get-JuicerWakeInfo)) } catch { Write-Verbose "Sin despertares: $_" }
-    try { $out += @(Get-JuicerSleepFindings (Get-JuicerSleepStates) (Get-JuicerHibernateState)) } catch { Write-Verbose "Sin estados de suspensión: $_" }
-    try { $out += @(Get-JuicerDriverFindings (Get-JuicerPnpDrivers)) } catch { Write-Verbose "Sin drivers: $_" }
-    try {
-        $ram = [int64](Get-JuicerHardwareProfile).RamBytes
-        $startup = -1
-        try { $startup = @(Get-JuicerStartupItems -Store | Where-Object { $_.Enabled }).Count } catch { Write-Verbose "Sin inicio: $_" }
-        $out += @(Get-JuicerLowRamFindings $ram (Get-JuicerMemoryState) $startup)
-    } catch { Write-Verbose "Sin memoria: $_" }
+    foreach ($p in $parts.GetEnumerator()) {
+        try { $out += @(& $p.Value) } catch { $out += New-JuicerUnreadFinding 'Portátil' "No se ha podido revisar $($p.Key)" $_ }
+    }
     $out
 }

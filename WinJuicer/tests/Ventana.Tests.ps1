@@ -492,6 +492,19 @@ Describe 'Ventana: lo que hace al abrirse' {
         $u.Update | Should -BeNullOrEmpty
     }
 
+    It 'pone al día la vigilancia del ajuste fino de quien ya la tenía, y si no puede sigue con lo demás' {
+        foreach ($n in 'Repair-JuicerShield', 'Repair-JuicerTaskWindows', 'Get-JuicerUserMismatch', 'Invoke-JuicerPacerPending', 'Repair-JuicerGameSetups', 'Get-JuicerPacerPending') { Mock -ModuleName WinJuicer $n { return } }
+        Mock -ModuleName WinJuicer Get-JuicerShieldInfo { @{ Active = $false } }
+        # A change of the window's own: closing waits for it.
+        Mock -ModuleName WinJuicer Update-JuicerTuneWatch { $script:WatchMutating = [bool]$script:WatchSync.Mutating; throw 'sin tareas' }
+        $script:WatchSync = @{ Mutating = $false }
+        $r = & $Wj { param($Sync, $A) & $script:GuiWork.Extras } $WatchSync @{}
+        Should -Invoke -ModuleName WinJuicer Update-JuicerTuneWatch -Times 1 -Exactly
+        $WatchMutating | Should -BeTrue
+        $WatchSync.Mutating | Should -BeFalse
+        $r.Shield.Active | Should -BeFalse
+    }
+
     It 'un diario que sólo está ocupado no se ofrece restaurar' {
         [void](Set-FakeGui)
         Mock -ModuleName WinJuicer Show-JuicerGuiMessage { 'OK' }
@@ -709,6 +722,254 @@ Describe 'Ventana: lo que dice cuando algo no sale' {
         $l = Get-JuicerGuiLimiter
         $l.Unread | Should -BeLike '*otro programa*'
         @($l.Limits).Count | Should -Be 0
+    }
+}
+
+Describe 'Ventana: lo que dice es lo que ha pasado' {
+    AfterEach { & $Wj { $script:Gui = $null } }
+
+    It 'Empezar sólo dice que está todo aplicado si ha podido leerlo todo' {
+        $tweaks = @(@{ Id = 'a'; Level = 1; Title = 'Uno' }, @{ Id = 'b'; Level = 2; Title = 'Dos' }, @{ Id = 'c'; Level = 1; Title = 'Tres' }, @{ Id = 'd'; Level = 0; Title = 'Cuatro' })
+        $advice = @{ a = @{ Verdict = 'Recomendado' }; b = @{ Verdict = 'Recomendado' }; c = @{ Verdict = 'Opcional' }; d = @{ Verdict = 'Recomendado' } }
+        # What is not recommended here, and the preferences, do not count.
+        $states = @{ a = @{ State = 'Aplicado' }; b = @{ State = 'NoAplica' }; c = @{ State = 'Error' }; d = @{ State = 'Error' } }
+        $say = Get-JuicerGuiNothingLeft $tweaks $states $advice
+        $say.All | Should -BeTrue
+        $say.Text | Should -Be 'Ya tienes aplicado todo lo que conviene a tu equipo.'
+        $states.b.State = 'Error'
+        $say = Get-JuicerGuiNothingLeft $tweaks $states $advice
+        $say.All | Should -BeFalse
+        $say.Text | Should -BeLike 'No se ha podido leer cómo está «Dos».*lo demás ya está aplicado.'
+        $states.Remove('a')
+        (Get-JuicerGuiNothingLeft $tweaks $states $advice).Text | Should -BeLike 'No se ha podido leer cómo están 2 ajustes que convienen*'
+        $say = Get-JuicerGuiNothingLeft $tweaks $states @{}
+        $say.All | Should -BeFalse
+        $say.Text | Should -BeLike 'No se ha podido saber qué conviene*'
+    }
+
+    It 'la página de un juego no dice «Hecho» si no se ha hecho' {
+        $again = 'se aplica solo cada vez que abras el juego'
+        $wait = 'al cerrarlo, si esta ventana sigue abierta.'
+        $cases = @(
+            @{ Do = 'PacerOn'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Aplicado' }); Want = "Hecho: $again." }
+            @{ Do = 'PacerOn'; Engine = 'rtss'; Res = @(@{ Outcome = 'Aplicado' }); Want = "Hecho: $again, con RivaTuner abierto." }
+            @{ Do = 'GpuOn'; Engine = 'rtss'; Res = @(@{ Outcome = 'Aplicado' }); Want = "Hecho: $again." }
+            @{ Do = 'Optimizar'; Engine = 'nvidia'; Res = @(@{ Outcome = 'YaEstaba' }); Want = "Ya estaba así: $again." }
+            @{ Do = 'Quitar'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Deshecho' }); Want = 'Quitado lo que Win Juicer puso en este juego.' }
+            @{ Do = 'Quitar'; Engine = 'nvidia'; Res = @(); Want = 'Ya no hay nada de Win Juicer que quitar.' }
+            @{ Do = 'PacerOff'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Deshecho' }); Want = 'Frame pacer quitado de este juego.' }
+            @{ Do = 'PacerOff'; Engine = 'nvidia'; Res = @(); Want = 'Este juego no tiene frame pacer.' }
+            @{ Do = 'GpuOff'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Deshecho' }); Want = 'Quitado: la gráfica de este juego vuelve a como estaba.' }
+            @{ Do = 'PrioOff'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Deshecho' }); Want = 'Quitado: la prioridad de este juego vuelve a como estaba.' }
+            @{ Do = 'Ocultar'; Engine = 'nvidia'; Res = @(); Want = 'Oculto: está en «Mostrar ocultos», en Juegos.' }
+            @{ Do = 'Mostrar'; Engine = 'nvidia'; Res = @(); Want = 'Este juego vuelve a salir en Juegos.' }
+            @{ Do = 'Exe'; Engine = 'nvidia'; Res = @(); Want = 'Guardado: Win Juicer usará ese .exe para este juego.' }
+            @{ Do = 'Prioridad'; Engine = 'nvidia'; Res = @(); Want = 'Guardado: se usará cuando se le ponga un ritmo a este juego.' }
+            @{ Do = 'PacerOn'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Pendiente' }); Want = "El juego está abierto: el cambio se aplicará $wait" }
+            @{ Do = 'PacerOff'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Pendiente' }); Want = "El juego está abierto: el frame pacer se quitará $wait" }
+            @{ Do = 'PacerOn'; Engine = 'rtss'; Res = @(@{ Outcome = 'NoAplica'; Message = 'Tiene antitrampas.' }); Want = 'No se ha cambiado nada. Tiene antitrampas.' }
+            @{ Do = 'Fps'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Error'; Message = 'Acceso denegado.' }); Want = 'No se ha podido. Acceso denegado.' }
+            @{ Do = 'Fps'; Engine = 'nvidia'; Res = @(@{ Outcome = 'NoSeMantuvo'; Message = 'El driver puso otro.' }); Want = 'El cambio no se ha quedado puesto. El driver puso otro.' }
+            @{ Do = 'Optimizar'; Engine = 'nvidia'; Res = @(@{ Outcome = 'Aplicado' }, @{ Outcome = 'Error'; Message = 'Sin permiso.' }); Want = 'Hecho sólo en parte. Sin permiso.' }
+        )
+        foreach ($t in $cases) { Format-JuicerGuiGameDone $t.Do $t.Res $t.Engine | Should -Be $t.Want -Because "$($t.Do), $($t.Engine), $(@($t.Res | ForEach-Object { $_.Outcome }) -join '+')" }
+    }
+
+    It 'cambiar la prioridad con el juego abierto dice que se ha perdido su calibración' {
+        $fake = New-FakeMachine
+        $fake.Backend.State.FpsBackend = 'nvidia'
+        Mock -ModuleName WinJuicer Get-JuicerMainGpuVendor { 'NVIDIA' }
+        $screen = @{
+            Display = [pscustomobject]@{ Monitor = 'X'; MonitorId = 'X'; Hz = 180; MaxHz = 180; ExactHz = 180.0; Primary = $true; RefreshRates = @(60, 180) }
+            Info = @{ Brand = 'ASUS'; Name = 'X' }; Vrr = @{ Min = 48; Max = 180; Kind = 'FreeSync'; Trusted = $true }
+        }
+        try {
+            (Add-JuicerFpsLimit 'calibrado.exe' 0 $screen).Outcome | Should -Be 'Aplicado'
+            $pacer = Read-JuicerPacer
+            Set-JuicerCalibrationEntry $pacer 'calibrado.exe' 'firma' @{ Fps = 150; Why = 'x'; Signature = 'firma'; Date = '2026-01-01T10:00:00' }
+            Save-JuicerPacer $pacer
+            [void]$fake.Backend.State.Running.Add('calibrado.exe')
+            $res = @(Set-JuicerPacerPriority 'calibrado.exe' 'Latencia' $screen)
+            $res[0].Outcome | Should -Be 'Pendiente'
+            # The words it looks for are the limiter's: if they change there, this says so.
+            Format-JuicerGuiGameDone 'Prioridad' $res 'nvidia' | Should -BeLike 'El juego está abierto:*al cerrarlo, si esta ventana sigue abierta. Se ha borrado su calibración: vuelve a calibrar.'
+        } finally {
+            Remove-Item -LiteralPath (Get-JuicerPacerPath), (Get-JuicerJournalPath) -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'varios juegos a la vez: cuenta los que cambian, los que esperan y los que no, con su motivo' {
+        $words = @{ Did = 'Juegos optimizados'; Same = 'Ya estaban optimizados'; None = 'No hay juegos.' }
+        Format-JuicerGuiGamesDone @() @words | Should -Be 'No hay juegos.'
+        Format-JuicerGuiGamesDone @(@{ Outcome = 'YaEstaba' }) @words | Should -Be 'Ya estaban optimizados: se aplica solo cada vez que abras esos juegos.'
+        Format-JuicerGuiGamesDone @(@{ Outcome = 'Aplicado' }, @{ Outcome = 'YaEstaba' }) @words | Should -Be 'Juegos optimizados (1 cambio): se aplica solo cada vez que abras esos juegos.'
+        $refused = @{ Outcome = 'NoAplica'; Message = 'Tiene antitrampas.' }
+        # None of them changed: not a word about «optimizados».
+        Format-JuicerGuiGamesDone @($refused, $refused.Clone()) @words | Should -Be 'No se ha cambiado nada. Tiene antitrampas.'
+        Format-JuicerGuiGamesDone @(@{ Outcome = 'Aplicado' }, $refused) @words | Should -BeLike 'Juegos optimizados (1 cambio): *1 cambio no se ha hecho. Tiene antitrampas.'
+        Format-JuicerGuiGamesDone @(@{ Outcome = 'Error'; Message = 'A.' }, @{ Outcome = 'NoSeMantuvo'; Message = 'B.' }) @words | Should -Be 'No se ha cambiado nada.'
+        Format-JuicerGuiGamesDone @(@{ Outcome = 'Pendiente' }) @words | Should -Be '1 juego abierto: el cambio se aplicará al cerrarlo, si esta ventana sigue abierta.'
+        Format-JuicerGuiGamesDone @(@{ Outcome = 'Pendiente' }, @{ Outcome = 'Pendiente' }) @words | Should -Be '2 juegos abiertos: el cambio se aplicará al cerrarlos, si esta ventana sigue abierta.'
+    }
+
+    It 'una calibración que no se ha podido poner no se da por puesta' {
+        $good = Format-JuicerGuiCalibrated @{ Outcome = 'Aplicado'; Title = 'x'; Detail = '' } 150
+        $good.Ok | Should -BeTrue
+        $good.Text | Should -BeLike 'Ritmo aplicado: 150 FPS.*'
+        $later = Format-JuicerGuiCalibrated @{ Outcome = 'Pendiente'; Title = 'x'; Detail = '' } 150
+        $later.Ok | Should -BeTrue
+        $later.Text | Should -Not -BeLike '*Ritmo aplicado*'
+        $later.Status | Should -BeLike '*al cerrar el juego, si esta ventana sigue abierta.'
+        foreach ($outcome in 'NoAplica', 'Error', 'NoSeMantuvo', '') {
+            $bad = Format-JuicerGuiCalibrated @{ Outcome = $outcome; Title = 'No se ha podido poner'; Detail = 'Tiene antitrampas.' } 150
+            $bad.Ok | Should -BeFalse -Because "«$outcome»"
+            $bad.Kind | Should -Be 'Warning'
+            $bad.Status | Should -Be 'No se ha podido poner.'
+            $bad.Text | Should -BeLike 'No se ha podido poner.*Tiene antitrampas.'
+        }
+    }
+
+    It 'optimizar todos los juegos dice cómo lo hace el motor que hay' {
+        $driver = Format-JuicerGuiOptimizeAllConfirm 3 'nvidia'
+        $driver | Should -BeLike 'A tus 3 juegos:*sin inyectar nada en él*¿Seguir?'
+        $riva = Format-JuicerGuiOptimizeAllConfirm 1 'rtss'
+        $riva | Should -BeLike 'A tu juego:*enganche de RivaTuner, que tiene que estar abierto*antitrampas se dejan como están*'
+        $riva | Should -Not -BeLike '*sin inyectar*'
+        Format-JuicerGuiOptimizeAllConfirm 2 '' | Should -Not -BeLike '*inyectar*'
+    }
+
+    It 'lo que esperaba a que se cerrara el juego y no se ha podido poner también se dice' {
+        [void](Set-FakeGui)
+        Mock -ModuleName WinJuicer Show-JuicerGuiGallery { $null }
+        Mock -ModuleName WinJuicer Show-JuicerGuiLimiter { $null }
+        Mock -ModuleName WinJuicer Show-JuicerGuiUndo { $null }
+        Mock -ModuleName WinJuicer Update-JuicerGuiPendingWatch { $null }
+        Mock -ModuleName WinJuicer Show-JuicerGuiMessage { 'OK' }
+        Mock -ModuleName WinJuicer Set-JuicerGuiStatus { $script:PendingSaid = [string]$Text }
+        $script:PendingSaid = ''
+        Complete-JuicerGuiPending @{ Games = @(); Limiter = @{}; Pending = @(); Results = @(@{ Title = 'Frame pacer: a.exe'; Outcome = 'NoAplica'; Message = 'Tiene antitrampas.' }) }
+        Should -Invoke -ModuleName WinJuicer Show-JuicerGuiMessage -Times 1 -Exactly -ParameterFilter { $Kind -eq 'Warning' -and $Text -eq 'Frame pacer: a.exe: Tiene antitrampas.' }
+        $PendingSaid | Should -Be ''
+        Complete-JuicerGuiPending @{ Games = @(); Limiter = @{}; Pending = @(); Results = @(@{ Title = 'Frame pacer: a.exe'; Outcome = 'Deshecho'; Message = '' }, @{ Title = 'Frame pacer: a.exe'; Outcome = 'Aplicado'; Message = '' }, @{ Title = 'Frame pacer: b.exe'; Outcome = 'Deshecho'; Message = '' }) }
+        $PendingSaid | Should -Be 'Juego cerrado. Puesto: Frame pacer: a.exe. Quitado: Frame pacer: b.exe.'
+    }
+
+    It 'al abrirse, un cambio que al final no se ha hecho se dice con su motivo' {
+        $script:M = New-FakeMachine
+        $script:Said = @()
+        Mock -ModuleName WinJuicer Start-JuicerGuiTask { if ($Work -eq 'Extras') { & $Done @{ User = $null; Shield = $null; Pending = @(); GameFixes = @(@{ Title = 'Frame pacer: a.exe'; Outcome = 'NoAplica'; Message = 'Tiene antitrampas.' }) } } }
+        Mock -ModuleName WinJuicer Update-JuicerGuiPendingWatch { $null }
+        Mock -ModuleName WinJuicer Set-JuicerGuiStatus { $script:Said += [string]$Text }
+        [void](Set-FakeGui)
+        Start-JuicerGuiBackground -NoReading
+        $Said | Should -Be @('Frame pacer: a.exe. Tiene antitrampas.')
+    }
+}
+
+Describe 'Ventana: sus textos no prometen de más' {
+    BeforeAll { $script:GuiText = [IO.File]::ReadAllText((Join-Path $Root 'src/Gui.ps1')) }
+
+    It 'no dice «<_>»' -ForEach @(
+        'sin que nada vaya más lento', 'sólo borran lo que Windows regenera', 'sólo borra lo que Windows regenera', 'Todo lo que hace Win Juicer se puede deshacer',
+        'Todo lo que haga Win Juicer se podrá deshacer', 'todo se puede deshacer', 'todo lo que tenga versión nueva', 'en cuanto lo cierres', 'ábrelo una vez', 'Win Juicer lo activa solo si un juego falla'
+    ) { $GuiText.Contains($_) | Should -BeFalse }
+
+    It 'lo que no se puede deshacer se dice donde se habla de deshacer, y dónde aplica cada cosa' {
+        $xaml = & $Wj { $script:GuiXaml }
+        $note = { param([string]$Name) [regex]::Match($xaml, "x:Name=""$Name""[^>]* Text=""([^""]+)""").Groups[1].Value }
+        & $note 'HomeUndoNote' | Should -BeLike '*la protección contra contenido adulto y el Mantenimiento, no.'
+        & $note 'HomeAuditNote' | Should -BeLike '*frenazos del procesador*'
+        # Scheduled tasks and services are not Task Manager's switch.
+        $xaml | Should -BeLike '*mismo interruptor del Administrador de tareas; las tareas programadas se desactivan y los servicios pasan a manual*'
+    }
+}
+
+Describe 'Ventana: lo que se pierde se dice antes' {
+    It 'quitar una app: lo que guarda dentro, y Notas rápidas con sus notas' {
+        $app = { param([string]$Name, [string]$Title, [string]$Need = '', [string]$Gone = '') @{ Name = $Name; Title = $Title; Need = $Need; Retired = $Gone } }
+        $ask = Format-JuicerGuiRemoveConfirm @((& $app 'Microsoft.WindowsAlarms' 'Reloj y alarmas')) @('OneDrive')
+        $ask.Kind | Should -Be 'Question'
+        $ask.Text | Should -BeLike 'Se quitará:*· Reloj y alarmas*· OneDrive*Se borra también lo que guarda dentro.*reinstala vacía, y sólo en tu cuenta.*¿Seguir?'
+        $ask = Format-JuicerGuiRemoveConfirm @((& $app 'Microsoft.MicrosoftStickyNotes' 'Notas rápidas'))
+        $ask.Kind | Should -Be 'Warning'
+        $ask.Text | Should -BeLike '*tus notas se pierden para siempre*'
+        $ask = Format-JuicerGuiRemoveConfirm @((& $app 'Microsoft.WindowsMaps' 'Mapas' '' 'Ya no está en la Tienda.'), (& $app 'Microsoft.GamingApp' 'App Xbox' 'Tienes juegos de Game Pass.'))
+        $ask.Kind | Should -Be 'Warning'
+        $ask.Text | Should -BeLike '*Tu equipo las usa:*App Xbox: Tienes juegos*no se puedan volver a instalar:*Mapas: Ya no está*'
+        # Only OneDrive, which is not a Store app: nothing about an empty app.
+        (Format-JuicerGuiRemoveConfirm @() @('OneDrive')).Text | Should -Not -BeLike '*vacía*'
+    }
+
+    It 'importar: lo que se queda fuera se nombra con su motivo, y también lo que borra quitar una app' {
+        $states = @{
+            'pref.a' = @{ State = 'NoAplica'; Reason = 'Sólo en Windows 11.'; Inverse = 'NoAplica'; InverseReason = 'Sólo en Windows 11.' }
+            'pref.b' = @{ State = 'Pendiente'; Reason = ''; Inverse = 'Error'; InverseReason = 'Acceso denegado.' }
+            'pref.c' = @{ State = 'Pendiente'; Reason = ''; Inverse = 'Aplicado'; InverseReason = '' }
+        }
+        $out = @(Get-JuicerGuiImportLeftOut @{ 'pref.a' = $true; 'pref.b' = $false; 'pref.c' = $true; 'pref.d' = $true } $states)
+        @($out | ForEach-Object { "$($_.Id) $($_.State) $($_.Reason)" }) | Should -Be @('pref.a NoAplica Sólo en Windows 11.', 'pref.b Error Acceso denegado.')
+        $config = @{ Tweaks = @('juegos.modo'); Toggles = @{}; Apps = @('Microsoft.MicrosoftStickyNotes'); Dns = ''; Unknown = @() }
+        $ask = Format-JuicerGuiImportConfirm $config $out
+        $ask.Kind | Should -Be 'Warning'
+        $ask.Text | Should -BeLike '*tus notas se pierden para siempre*Se queda fuera:*pref.a: no aplica en este equipo. Sólo en Windows 11.*pref.b: no se ha podido leer cómo está.*'
+        Format-JuicerGuiImportConfirm @{ Tweaks = @('juegos.modo'); Toggles = @{}; Apps = @(); Dns = ''; Unknown = @() } | ForEach-Object { $_.Text } | Should -Not -BeLike '*Se queda fuera*'
+    }
+
+    It 'el estado de cada preferencia trae el porqué de su contrario' {
+        $script:M = New-FakeMachine
+        Mock -ModuleName WinJuicer Get-JuicerTweakState { if ([string]$Tweak.Id -like '*!') { @{ State = 'Error'; Reason = 'No se lee.' } } else { @{ State = 'Pendiente'; Reason = '' } } }
+        $snap = Get-JuicerGuiSnapshot -SkipChanges
+        $snap.States['pref.extensiones'].Inverse | Should -Be 'Error'
+        $snap.States['pref.extensiones'].InverseReason | Should -Be 'No se lee.'
+    }
+}
+
+Describe 'Ventana: la protección dice lo que ha comprobado' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        $script:ShieldSaid = @()
+        Mock -ModuleName WinJuicer Show-JuicerGuiShield { $null }
+        Mock -ModuleName WinJuicer Show-JuicerGuiPowerAndDns { $null }
+        Mock -ModuleName WinJuicer Set-JuicerGuiStatus { $script:ShieldSaid += "estado: $Text" }
+        Mock -ModuleName WinJuicer Show-JuicerGuiMessage { $script:ShieldSaid += "$(if ($Kind) { $Kind } else { 'Information' }): $Text"; 'OK' }
+        [void](Set-FakeGui)
+    }
+    AfterEach { & $Wj { $script:Gui = $null } }
+
+    It 'si no ha podido hacer la prueba no dice que funciona' {
+        Mock -ModuleName WinJuicer Start-JuicerGuiTask { & $Done @{ Checks = $script:ShieldChecks } }
+        $script:ShieldChecks = @(@{ Key = 'Dns'; Ok = $true; Title = 'DNS puesto'; Detail = '' }, @{ Key = 'Prueba'; Ok = $null; Title = 'Sin conexión'; Detail = '' })
+        Invoke-JuicerGuiShieldCheck
+        $ShieldSaid[0] | Should -BeLike 'Warning: No se ha podido comprobar si la protección funciona*✓ DNS puesto*? Sin conexión*sigue puesta*'
+        $ShieldSaid[1] | Should -Be 'estado: No se ha podido comprobar si la protección funciona.'
+        $script:ShieldSaid = @()
+        $script:ShieldChecks[1].Ok = $true
+        Invoke-JuicerGuiShieldCheck
+        $ShieldSaid[0] | Should -BeLike 'Information: La protección funciona*'
+        $script:ShieldSaid = @()
+        $script:ShieldChecks[1].Ok = $false
+        Invoke-JuicerGuiShieldCheck
+        $ShieldSaid[0] | Should -BeLike 'Warning: La protección tiene 1 problema*'
+    }
+
+    It 'lo del cortafuegos es lo que hace cada nivel' {
+        $rules = @('Cortafuegos: una', 'Cortafuegos: dos', 'Cortafuegos: tres')
+        Complete-JuicerGuiShieldTask @{ Info = @{ Active = $true; Level = 1 }; Fixed = $rules } 'Protección activada'
+        $ShieldSaid[0] | Should -BeLike '*3 reglas (los DNS públicos sin filtro no responden, ni cifrados)*'
+        $script:ShieldSaid = @()
+        Complete-JuicerGuiShieldTask @{ Info = @{ Active = $true; Level = 2 }; Fixed = $rules } 'Protección activada'
+        $ShieldSaid[0] | Should -BeLike '*3 reglas (el DNS no puede salir del filtro, ni cifrado)*'
+    }
+
+    It 'bloquear una web dice qué nombres se bloquean, antes de que digas que sí' {
+        Mock -ModuleName WinJuicer Confirm-JuicerGui { $script:ShieldSaid += "$Text"; $false }
+        Mock -ModuleName WinJuicer Start-JuicerGuiTask { throw 'no se ha dicho que sí' }
+        & $Wj { $script:Gui.Shield = @{ Active = $true } }
+        Invoke-JuicerGuiShieldBlock 'ejemplo.com'
+        $ShieldSaid[0] | Should -BeLike '¿Bloquear ejemplo.com*para siempre?*Se bloquean ejemplo.com y www.ejemplo.com.*m.ejemplo.com*'
+        # X closes its other addresses too: nothing to add.
+        Invoke-JuicerGuiShieldBlock 'X'
+        $ShieldSaid[1] | Should -Not -BeLike '*añádelas*'
     }
 }
 
@@ -1736,6 +1997,20 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
             & $open $games[0]
             Show-JuicerGuiGamePage (& $page $changed.Clone())
             $o.Normal = @($c.GamePacerOn.IsEnabled, $c.GamePacerBox.IsEnabled, $c.GamePrioOn.IsEnabled)
+            # RivaTuner and an anti-cheat: nothing that puts a pace there, and it says why. One it already has can go.
+            $cheat = & $page $changed.Clone()
+            $cheat.Engine = 'rtss'; $cheat.AntiCheat = 'BattlEye'; $cheat.AntiCheatNote = 'Tiene BattlEye.'; $cheat.Game.Fps = 0
+            $look = { @($c.GamePacerOn.IsEnabled, $c.GamePacerBox.IsEnabled, (-not $script:Gui.Off.ContainsKey('BtnGameCalibrate')), $c.GamePrioOn.IsEnabled) }
+            Show-JuicerGuiGamePage $cheat
+            $o.Cheat = & $look
+            $o.CheatNote = [string]$c.GamePacerNote.Text
+            $o.CheatWhy = @([string]$c.GamePacerOn.ToolTip, [string]$c.BtnGameCalibrate.ToolTip)
+            $cheat.Game.Fps = 120
+            Show-JuicerGuiGamePage $cheat
+            $o.CheatSet = & $look
+            $cheat.Engine = 'nvidia'; $cheat.Game.Fps = 0
+            Show-JuicerGuiGamePage $cheat
+            $o.CheatDriver = & $look
             Disable-JuicerGuiGameControls
             $o.Reading = @($c.GamePacerOn.IsEnabled, $c.GamePacerBox.IsEnabled, $c.GamePrioOn.IsEnabled, $c.GameGpuOn.IsEnabled)
             $script:Gui.Window.Close()
@@ -1747,6 +2022,11 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
         $r.Java | Should -Be @($false, $false, $false)
         $r.JavaNote | Should -BeLike '*Java*'
         $r.Normal | Should -Be @($true, $true, $true)
+        $r.Cheat | Should -Be @($false, $false, $false, $true)
+        $r.CheatNote | Should -BeLike 'No disponible con RivaTuner en este juego*límite de FPS del propio juego.'
+        foreach ($why in $r.CheatWhy) { $why | Should -BeLike '*antitrampas (BattlEye)*' }
+        $r.CheatSet | Should -Be @($true, $false, $false, $true)
+        $r.CheatDriver | Should -Be @($true, $true, $true, $true)
         $r.Reading | Should -Be @($false, $false, $false, $false)
     }
 
@@ -1990,6 +2270,7 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
                 $script:Gui.Silent.Clear()
                 Invoke-GuiButton $name
                 $o.Kinds[$name] = & $kind
+                if ($name -eq 'BtnCleanup') { $o.Cleanup = [string]@($script:Gui.Silent)[-1] }
             }
             $script:Gui.Silent.Clear()
             Invoke-JuicerGuiForgetApp @('app:Microsoft.WindowsMaps')
@@ -2006,6 +2287,7 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
         $r.Kinds.Count | Should -Be 8
         foreach ($name in $r.Kinds.Keys) { $r.Kinds[$name] | Should -Be '[Warning]' -Because $name }
         $r.Install | Should -Be '[Question]'
+        $r.Cleanup | Should -BeLike '*Temporales: 1 GB*informes de programas que se cerraron solos*¿Seguir?'
     }
 
     It 'en Empezar todo acaba en el mismo sitio, diga lo que diga cada tarjeta y quepan dos columnas o una' {
@@ -2173,6 +2455,26 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
         $r.Lines | Should -Be @('Noticias', 'Titulares del día.')
         $r.Needed | Should -Be @('Xbox', 'La tienda de juegos.', 'Necesaria aquí: juegas con Game Pass')
         $r.Tile | Should -BeLike 'Uno: ?*'
+    }
+
+    It 'quitar apps: las de «con cuidado» se preguntan una a una, y con un no se quedan' {
+        $r = Invoke-InWindow {
+            $script:Gui.Task = @{ Work = 'Audit'; Arguments = @{}; Handle = @{ IsCompleted = $false }; Plain = $true; Key = 'tarea|Audit' }
+            $app = { param([string]$Name, [string]$Title, [string]$Class) @{ Name = $Name; Title = $Title; What = 'x'; Class = $Class; Need = ''; Retired = '' } }
+            Show-JuicerGuiDebloat @((& $app 'Microsoft.GamingApp' 'App Xbox' 'Cuidado'), (& $app 'Microsoft.WindowsAlarms' 'Reloj y alarmas' 'Opcional'))
+            foreach ($n in 'Microsoft.GamingApp', 'Microsoft.WindowsAlarms') { $script:Gui.AppChecks[$n].Check.IsChecked = $true }
+            $script:Gui.Silent.Clear()
+            Invoke-GuiButton 'BtnDebloatRemove'
+            $o = @{ Said = @($script:Gui.Silent | ForEach-Object { [string]$_ }) }
+            $script:Gui.Queue.Clear()
+            $script:Gui.Task = $null
+            $script:Gui.Window.Close()
+            $o
+        }
+        $r.Said.Count | Should -Be 2
+        $r.Said[0] | Should -BeLike '?Warning?*CON CUIDADO: quitar App Xbox*¿Quitarla?'
+        $r.Said[1] | Should -BeLike '?Question?*· Reloj y alarmas*Se borra también lo que guarda dentro*¿Seguir?'
+        $r.Said[1] | Should -Not -BeLike '*Xbox*'
     }
 
     It 'lo que se hizo queda escrito en Empezar, y lo que falta para completarlo, con su botón' {
@@ -2814,6 +3116,7 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
             function script:Save-JuicerAuditReport { 'C:\x\informe.txt' }
             Invoke-GuiButton 'BtnAuditSave'
             $o.Report = [string]@($script:Gui.Silent)[-1]
+            $o.Notice = [string](Get-JuicerReportNotice)
             $script:Gui.Queue.Clear()
             $script:Gui.Task = $null
             $script:Gui.Window.Close()
@@ -2825,7 +3128,9 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
         $r.Said | Should -Be 1
         $r.Reset | Should -BeFalse
         $r.After | Should -Be 0
-        $r.Report | Should -BeLike '*informe.txt*Se han quitado tu nombre de usuario y el de tu equipo. Revísalo antes de publicarlo.'
+        # Which of its sentences depends on the names of this PC.
+        $r.Report.EndsWith($r.Notice) | Should -BeTrue
+        $r.Report | Should -BeLike '*informe.txt*publicarlo*'
     }
 
     It 'si el monitor es OLED: rellenar la lista no escribe nada, y lo que se elige se guarda' {

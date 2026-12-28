@@ -29,8 +29,16 @@ BeforeAll {
         @{ Id = "steam:$Exe"; Name = 'Juego de prueba'; Launcher = 'steam'; ExeName = $Exe; Exe = $Exe; Dir = $Dir }
     }
 
+    # A game the gallery remembers: its .exe with its path, which is how the limiter finds its folder from the name.
+    function Add-SafeLibraryGame {
+        param([string]$Id, [string]$Path)
+        $s = Read-JuicerLibraryState
+        $s.Exe[$Id] = $Path
+        Save-JuicerLibraryState $s
+    }
+
     function Clear-SafeState {
-        Remove-Item -LiteralPath (Get-JuicerPacerPath), (Get-JuicerJournalPath), (Get-JuicerMonitorModesPath) -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Get-JuicerPacerPath), (Get-JuicerJournalPath), (Get-JuicerMonitorModesPath), (Get-JuicerLibraryPath) -ErrorAction SilentlyContinue
         $root = Join-Path (Get-JuicerHome) 'respaldo-nvidia'
         if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
     }
@@ -41,6 +49,7 @@ BeforeAll {
 Describe 'Antitrampas: qué se detecta' {
     BeforeEach {
         $script:M = New-FakeMachine
+        Clear-SafeState
         $script:Dir = New-SafeDir
     }
     AfterEach { Remove-Item -LiteralPath $script:Dir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -71,6 +80,60 @@ Describe 'Antitrampas: qué se detecta' {
         [IO.File]::WriteAllText((Join-Path $script:Dir 'juego.exe'), 'x')
         Get-JuicerGameAntiCheat $script:Dir 'juego.exe' | Should -Be ''
         Get-JuicerGameAntiCheat '' '' | Should -Be ''
+    }
+
+    It 'también junto al .exe, por muy dentro del juego que esté, y con sólo el nombre si el juego está en la lista' {
+        $deep = Join-Path $script:Dir 'Motor\Juego\Binaries\Win64'
+        New-Item -ItemType Directory -Path (Join-Path $deep 'BattlEye') -Force | Out-Null
+        $deepExe = Join-Path $deep 'hondo.exe'
+        [IO.File]::WriteAllText($deepExe, 'x')
+        # From the game's folder alone it is out of reach: nothing is searched that deep.
+        Get-JuicerGameAntiCheat $script:Dir | Should -Be ''
+        Get-JuicerGameAntiCheat $script:Dir $deepExe | Should -Be 'BattlEye'
+        Test-JuicerRtssBlocked @{ Dir = $script:Dir; Exe = $deepExe; ExeName = 'hondo.exe' } | Should -Be 'BattlEye'
+        Get-JuicerGameAntiCheat $script:Dir 'hondo.exe' | Should -Be ''
+        Add-SafeLibraryGame 'steam:9' $deepExe
+        Get-JuicerGameAntiCheat $script:Dir 'hondo.exe' | Should -Be 'BattlEye'
+        Get-JuicerGameAntiCheat '' 'Hondo.exe' | Should -Be 'BattlEye'
+        # Another game of the list with the same name is not this one.
+        Get-JuicerGameAntiCheat (Join-Path $script:Dir 'Otro') 'hondo.exe' | Should -Be ''
+    }
+
+    It 'con sólo el .exe, mira la carpeta del juego, no las de los juegos de al lado' {
+        $unreal = Join-Path $script:Dir 'Uno\Proyecto\Binaries\Win64\uno.exe'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $unreal) -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $script:Dir 'Uno\EasyAntiCheat') | Out-Null
+        Get-JuicerGameAntiCheat '' $unreal | Should -Be 'Easy Anti-Cheat'
+        # Straight in the folder of all the games: its neighbour's anti-cheat is not its own.
+        $next = Join-Path $script:Dir 'Dos\Binaries\Win64\dos.exe'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $next) -Force | Out-Null
+        Get-JuicerGameAntiCheat '' $next | Should -Be ''
+        $steam = @(Get-JuicerAntiCheatFolders '' 'D:\Steam\steamapps\common\Tres\Motor\Binaries\Win64\tres.exe')
+        @($steam | ForEach-Object { '{0}|{1}' -f $_.Path, $_.Depth }) | Should -Be @('D:\Steam\steamapps\common\Tres\Motor\Binaries\Win64|1', 'D:\Steam\steamapps\common\Tres|1')
+    }
+
+    It 'un juego suelto en la raíz de un disco no hace recorrer el disco' {
+        $top = @(Get-JuicerAntiCheatFolders 'D:\' 'D:\juego.exe')
+        $top.Count | Should -Be 1
+        $top[0].Depth | Should -Be 0
+    }
+
+    It 'un juego en Archivos de programa no carga con el Easy Anti-Cheat de los demás' {
+        # Easy Anti-Cheat installs its own folder in Program Files (x86), next to the games' ones.
+        $programs = $env:ProgramFiles
+        $loose = @(Get-JuicerAntiCheatFolders '' (Join-Path $programs 'Juego suelto\Binaries\Win64\suelto.exe') | ForEach-Object { $_.Path })
+        $loose | Should -Contain (Join-Path $programs 'Juego suelto')
+        $loose | Should -Not -Contain $programs
+    }
+
+    It 'PUBG, Fortnite y los nombres de Call of Duty, también por el nombre' {
+        Get-JuicerGameAntiCheat '' 'TslGame.exe' | Should -Be 'BattlEye'
+        Get-JuicerGameAntiCheat '' 'FortniteClient-Win64-Shipping.exe' | Should -Be 'Easy Anti-Cheat'
+        # What has Ricochet is Call of Duty for the advice too.
+        foreach ($n in 'cod.exe', 'cod24-cod.exe', 'modernwarfare.exe', 'modernwarfare2.exe', 'blackopscoldwar.exe', 'blackops6.exe', 'warzone.exe') {
+            Get-JuicerGameAntiCheat '' $n | Should -Be 'Ricochet (Call of Duty)' -Because $n
+            (Find-JuicerGameTip $n).Name | Should -Be 'Call of Duty' -Because $n
+        }
     }
 
     It 'Ricochet y Hyperion también por el nombre del .exe, aunque no haya carpeta' {
@@ -151,6 +214,94 @@ Describe 'Antitrampas: el frame pacer no usa RivaTuner con ellos' {
         } finally { Remove-Item -LiteralPath $clean -Recurse -Force }
     }
 
+    It 'pedido directamente al limitador, tampoco: ni se pone, ni se guarda, ni queda esperando' {
+        $M.Backend.State.FpsBackend = 'rtss'
+        Add-SafeLibraryGame 'steam:1' (Join-Path $Dir 'testgame.exe')
+        $r = Add-JuicerFpsLimit 'testgame.exe' 0 $Mon
+        $r.Id | Should -Be 'fps:testgame.exe'
+        $r.Outcome | Should -Be 'NoAplica'
+        $r.Message | Should -BeLike '*antitrampas (Easy Anti-Cheat)*usa el limitador del propio juego*'
+        (Set-JuicerPacerFps 'testgame.exe' 120 $Mon).Outcome | Should -Be 'NoAplica'
+        Get-JuicerPacerFps 'testgame.exe' | Should -Be 0
+        [void]$M.Backend.State.Running.Add('testgame.exe')
+        (Add-JuicerFpsLimit 'testgame.exe' 0 $Mon).Outcome | Should -Be 'NoAplica'
+        (Set-JuicerPacerFps 'testgame.exe' 120 $Mon).Outcome | Should -Be 'NoAplica'
+        @(Get-JuicerPacerPending).Count | Should -Be 0
+        $M.Backend.State.FpsLimits.Count | Should -Be 0
+        # With the driver nothing changes.
+        $M.Backend.State.Running.Clear()
+        $M.Backend.State.FpsBackend = 'nvidia'
+        (Set-JuicerPacerFps 'testgame.exe' 178 $Mon).Outcome | Should -Be 'Aplicado'
+        $M.Backend.State.FpsLimits['testgame.exe'] | Should -Be 178
+    }
+
+    It 'quien lo pide sabiéndolo (-LimitarFps) lo tiene, también si el juego está abierto, y después se le dice' {
+        $M.Backend.State.FpsBackend = 'rtss'
+        Add-SafeLibraryGame 'steam:1' (Join-Path $Dir 'testgame.exe')
+        (Add-JuicerFpsLimit 'testgame.exe' 0 $Mon -AllowAntiCheat).Outcome | Should -Be 'Aplicado'
+        $M.Backend.State.FpsLimits['testgame.exe'] | Should -Be 171
+        [void]$M.Backend.State.Running.Add('testgame.exe')
+        (Set-JuicerPacerFps 'testgame.exe' 120 $Mon -AllowAntiCheat).Outcome | Should -Be 'Pendiente'
+        $M.Backend.State.Running.Clear()
+        @(Invoke-JuicerPacerPending $Mon)[0].Outcome | Should -Be 'Aplicado'
+        $M.Backend.State.FpsLimits['testgame.exe'] | Should -Be 120
+        # What is there stays, and it is said: in the result of recalculating and among the warnings.
+        $again = @(Update-JuicerFpsLimits $Mon)
+        $again[0].Outcome | Should -Be 'NoAplica'
+        $again[0].Message | Should -BeLike '*Ya tenía un ritmo puesto con RivaTuner, y ahí sigue*'
+        $M.Backend.State.FpsLimits['testgame.exe'] | Should -Be 120
+        $state = @{ RtssInstalled = $true; RtssRunning = $true; RtssGlobal = 0; RtssGames = @{}; NvGlobal = 0 }
+        $risk = @(Get-JuicerPacerStateConflicts $state 'rtss' @(Get-JuicerFpsLimits) $Mon | Where-Object { $_.Title -like 'RivaTuner marca el ritmo de un juego con antitrampas*' })
+        $risk.Count | Should -Be 1
+        $risk[0].Severity | Should -Be 'Alto'
+        $risk[0].Title | Should -BeLike '*testgame.exe (Easy Anti-Cheat)*'
+    }
+
+    It 'al pasar el motor a RivaTuner, el juego con antitrampas se queda con el límite del driver' {
+        $M.Backend.State.FpsBackend = 'nvidia'
+        $M.Backend.State.FpsEngines = @('nvidia', 'rtss')
+        Add-SafeLibraryGame 'steam:1' (Join-Path $Dir 'testgame.exe')
+        [void](Add-JuicerFpsLimit 'testgame.exe' 0 $Mon)
+        [void](Add-JuicerFpsLimit 'limpio.exe' 0 $Mon)
+        $r = @(Set-JuicerPacerEngine 'rtss' $Mon)
+        $kept = @($r | Where-Object { $_.Id -eq 'fps:testgame.exe' })
+        $kept.Count | Should -Be 1
+        $kept[0].Outcome | Should -Be 'NoAplica'
+        $kept[0].Message | Should -BeLike '*Sigue con el ritmo que le puso el driver de NVIDIA*'
+        @($r | Where-Object { $_.Id -eq 'fps:limpio.exe' })[0].Outcome | Should -Be 'Aplicado'
+        $l = @(Get-JuicerFpsLimits)
+        @($l | Where-Object { $_.Exe -eq 'testgame.exe' })[0].Backend | Should -Be 'nvidia'
+        @($l | Where-Object { $_.Exe -eq 'testgame.exe' })[0].Fps | Should -Be 171
+        @($l | Where-Object { $_.Exe -eq 'limpio.exe' })[0].Backend | Should -Be 'rtss'
+    }
+
+    It 'un cambio de motor que esperaba a que se cerrara el juego no le quita lo que tenía' {
+        $M.Backend.State.FpsBackend = 'nvidia'
+        $M.Backend.State.FpsEngines = @('nvidia', 'rtss')
+        [void](Add-JuicerFpsLimit 'testgame.exe' 0 $Mon)
+        [void]$M.Backend.State.Running.Add('testgame.exe')
+        @(Set-JuicerPacerEngine 'rtss' $Mon)[0].Outcome | Should -Be 'Pendiente'
+        # By the time it closes, the gallery knows where it is.
+        Add-SafeLibraryGame 'steam:1' (Join-Path $Dir 'testgame.exe')
+        $M.Backend.State.Running.Clear()
+        $r = @(Invoke-JuicerPacerPending $Mon)
+        $r.Count | Should -Be 1
+        $r[0].Outcome | Should -Be 'NoAplica'
+        $M.Backend.State.FpsLimits['testgame.exe'] | Should -Be 171
+        @(Get-JuicerPacerPending).Count | Should -Be 0
+    }
+
+    It 'calibrar no lo mide para nada: dice que no se le pone' {
+        $M.Backend.State.FpsBackend = 'rtss'
+        Add-SafeLibraryGame 'steam:1' (Join-Path $Dir 'testgame.exe')
+        Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { throw 'no debería medir' }
+        $f = @(Invoke-JuicerPacerCalibration 'testgame.exe' -Monitor $Mon)
+        $f.Count | Should -Be 1
+        $f[0].Title | Should -BeLike 'Sin calibrar*'
+        $f[0].Detail | Should -BeLike '*Easy Anti-Cheat*'
+        $M.Backend.State.FpsLimits.Count | Should -Be 0
+    }
+
     It 'la prioridad y Quitar no se ven afectados' {
         $M.Backend.State.FpsBackend = 'rtss'
         $g = New-SafeGame $Dir
@@ -218,6 +369,56 @@ Describe 'Cambios en espera que fallan' {
         $p = (Read-JuicerPacer).Pending['g.exe']
         $p.Op | Should -Be 'Remove'
         $p.Attempts | Should -BeNullOrEmpty
+    }
+
+    It 'un fallo que llega como resultado, sin excepción, también se reintenta: <_>' -ForEach 'Error', 'NoSeMantuvo', 'NoAplica' {
+        [void]$M.Backend.State.Running.Add('g.exe')
+        [void](Add-JuicerPacerPending 'g.exe' 'Set' 0)
+        $M.Backend.State.Running.Clear()
+        $script:PendingHow = $_
+        Mock -ModuleName WinJuicer Add-JuicerFpsLimit { New-JuicerResult @{ Id = 'fps:g.exe'; Title = 'Frame pacer: g.exe'; Reboot = 'No' } $script:PendingHow 'el driver no contesta' }
+        $one = @(Invoke-JuicerPacerPending $Mon)
+        $one.Count | Should -Be 1
+        $one[0].Outcome | Should -Be 'Pendiente'
+        $one[0].Message | Should -BeLike '*intento 1 de 3*el driver no contesta*'
+        (Read-JuicerPacer).Pending['g.exe'].Attempts | Should -Be 1
+        [void](Invoke-JuicerPacerPending $Mon)
+        $three = @(Invoke-JuicerPacerPending $Mon)
+        $three[0].Outcome | Should -Be 'Error'
+        $three[0].Message | Should -BeLike '*tras 3 intentos*'
+        (Read-JuicerPacer).Pending.ContainsKey('g.exe') | Should -BeFalse
+    }
+
+    It 'si el driver no está un momento, el cambio se pone cuando vuelve' {
+        [void]$M.Backend.State.Running.Add('g.exe')
+        [void](Add-JuicerPacerPending 'g.exe' 'Set' 0)
+        $M.Backend.State.Running.Clear()
+        $M.Backend.State.FpsBackend = ''
+        @(Invoke-JuicerPacerPending $Mon)[0].Outcome | Should -Be 'Pendiente'
+        $M.Backend.State.FpsBackend = 'nvidia'
+        @(Invoke-JuicerPacerPending $Mon)[0].Outcome | Should -Be 'Aplicado'
+        $M.Backend.State.FpsLimits['g.exe'] | Should -Be 171
+    }
+
+    It 'si no se puede quitar lo de antes, no se pone otro encima' {
+        [void](Add-JuicerFpsLimit 'g.exe' 0 $Mon)
+        [void]$M.Backend.State.Running.Add('g.exe')
+        [void](Add-JuicerPacerPending 'g.exe' 'Set' 0 -Reset)
+        $M.Backend.State.Running.Clear()
+        Mock -ModuleName WinJuicer Undo-JuicerTweak { New-JuicerResult @{ Id = 'fps:g.exe'; Title = 'Frame pacer: g.exe'; Reboot = 'No' } 'Error' 'no se deja quitar' }
+        Mock -ModuleName WinJuicer Add-JuicerFpsLimit { throw 'no debería ponerlo' }
+        $r = @(Invoke-JuicerPacerPending $Mon)
+        Should -Invoke -ModuleName WinJuicer Add-JuicerFpsLimit -Times 0 -Exactly
+        $r.Count | Should -Be 1
+        $r[0].Outcome | Should -Be 'Pendiente'
+        $r[0].Message | Should -BeLike '*no se deja quitar*'
+        (Read-JuicerPacer).Pending['g.exe'].Reset | Should -BeTrue
+    }
+
+    It 'el aviso de la espera no promete que se aplique solo sin la ventana abierta' {
+        [void]$M.Backend.State.Running.Add('g.exe')
+        (Add-JuicerPacerPending 'g.exe' 'Set' 0).Message | Should -BeLike 'g.exe está abierto*se aplicará al cerrarlo, si la ventana de Win Juicer sigue abierta; si no, la próxima vez que la abras*'
+        (Add-JuicerPacerPending 'g.exe' 'Remove').Message | Should -BeLike '*se quitará al cerrarlo*'
     }
 
     It 'sin fallos se aplica y se quita de la lista, como siempre' {
@@ -340,6 +541,8 @@ Describe 'Copia de los perfiles de NVIDIA' {
         $w = Get-JuicerNvRestoreWarning
         $w | Should -BeLike '*TODOS los ajustes*'
         $w | Should -BeLike '*reiniciar*'
+        # Putting the caps back is the sign-in upkeep's, if it is on.
+        $w | Should -BeLike '*los repone el mantenimiento al iniciar sesión, si lo tienes activado*'
     }
 
     It '-RestaurarPerfilesNvidia pregunta, y con -Si restaura' {
@@ -544,7 +747,7 @@ Describe 'Qué se ha puesto' {
         $t = Format-JuicerPacerApplied 'cs2.exe'
         $t | Should -BeLike 'Qué se ha puesto en cs2.exe:*'
         $t | Should -BeLike '*Límite de 171 FPS (5?85 ms por fotograma) con el driver de NVIDIA, sin inyectar nada en el juego*'
-        $t | Should -BeLike '*Fotogramas pre-renderizados: 1*'
+        $t | Should -BeLike '*Fotogramas pre-renderizados: 1 (la cola más corta, en DirectX 9 y 11)*'
         $t | Should -BeLike '*V-Sync forzada*'
         $t | Should -BeLike '*«Quitar lo de Win Juicer»*'
         $t | Should -Not -BeLike '*«Q»*'
@@ -578,7 +781,8 @@ Describe 'Qué se ha puesto' {
         [void](Add-JuicerFpsLimit 'cs2.exe' 0 $Mon)
         [void]$M.Backend.State.Running.Add('cs2.exe')
         [void](Add-JuicerFpsLimit 'cs2.exe' 120 $Mon)
-        Format-JuicerPacerApplied 'cs2.exe' | Should -BeLike '*Hay un cambio en espera*en cuanto cierres cs2.exe*'
+        # Nobody watches the game once the window is closed, and the console never does.
+        Format-JuicerPacerApplied 'cs2.exe' | Should -BeLike '*Hay un cambio en espera*al cerrar cs2.exe, si la ventana de Win Juicer sigue abierta, o la próxima vez que la abras*'
     }
 
     It 'con -LimitarFps, la consola lo cuenta después' {

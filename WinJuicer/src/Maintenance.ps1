@@ -1,5 +1,8 @@
-﻿# One-off maintenance. Unlike tweaks these are not reversible, so they only
-# remove what Windows regenerates or never needs again. Shader caches and
+﻿# One-off maintenance, which unlike a tweak is not reversible. The cleanup only
+# removes temporary files, what Windows downloads again and the reports of
+# programs that crashed, which nobody but who looks into one needs; resetting
+# the network does wipe what was set by hand, says so and keeps a copy
+# (Network.ps1). Shader caches and
 # Prefetch are left alone on purpose: emptying them makes the next game session
 # stutter and the next boot slower.
 
@@ -151,7 +154,12 @@ function Format-JuicerCleanupPreview {
         else { '· {0}: {1}' -f $i.Name, (Format-JuicerBytes $i.Bytes) }
     }
     $unmeasured = if (@($Preview.Items | Where-Object { $_.Unmeasured }).Count -gt 0) { ' (sin contar lo no medido)' } else { '' }
-    @($lines) + ('Total: {0}{1}. Lo reciente o en uso no se toca, y la caché de shaders tampoco.' -f (Format-JuicerBytes $Preview.Total), $unmeasured)
+    @($lines) + ('Total: {0}{1}. De los temporales no se toca lo de las últimas 24 horas ni lo que está en uso; la caché de shaders, tampoco.' -f (Format-JuicerBytes $Preview.Total), $unmeasured)
+}
+
+# What cannot come back, for the question that follows the lines above, in the window and the console.
+function Get-JuicerCleanupWarning {
+    'No se puede deshacer: borra temporales, descargas que Windows vuelve a bajar si le hacen falta e informes de programas que se cerraron solos. Si estás investigando por qué se cierra uno, espera.'
 }
 
 function Invoke-JuicerCleanup {
