@@ -745,6 +745,14 @@ Describe 'Prueba de conexión' {
             param([hashtable]$Machine)
             $Machine.Backend.State.Calls | Where-Object { $_ -like 'ping *' }
         }
+        # Forty answers of each at the same instants; Bad, which of them were lost.
+        function New-PairedPings {
+            param([int[]]$NearBad = @(), [int[]]$FarBad = @(), [double]$Near = 2, [double]$Far = 14)
+            @{
+                Near = @(for ($i = 0; $i -lt 40; $i++) { if ($i -in $NearBad) { $null } else { $Near } })
+                Far  = @(for ($i = 0; $i -lt 40; $i++) { if ($i -in $FarBad) { $null } else { $Far } })
+            }
+        }
     }
 
     It 'saca la mediana, la variación y las pérdidas' {
@@ -756,6 +764,10 @@ Describe 'Prueba de conexión' {
         $s.Median | Should -Be 12
         $s.Jitter | Should -Be 1
         $s.Max | Should -Be 14
+        # To the tenth, which is where a cable and a repeater tell each other apart, and with a comma in any Windows.
+        (Get-JuicerPingStats @(0.4, 0.6, 0.5, 0.7)).Median | Should -Be 0.6
+        Format-JuicerPingStats (Get-JuicerPingStats @(2.3, 2.3, 2.3)) | Should -Be '2,3 ms, varía 0 ms, sin pérdidas'
+        Format-JuicerPingStats (Get-JuicerPingStats @(14.3, 14.3, $null)) | Should -Be '14 ms, varía 0 ms, 1 de 3 perdidos'
         $none = Get-JuicerPingStats @($null, $null, $null)
         $none.Sent | Should -Be 3
         $none.Received | Should -Be 0
@@ -775,6 +787,75 @@ Describe 'Prueba de conexión' {
         @($fine | Where-Object { $_.Severity -eq 'Ok' }).Count | Should -Be 1
         @($fine | Where-Object { $_.Severity -eq 'Medio' }).Count | Should -Be 0
         @($fine | Where-Object { $_.Detail -like '*No es el servidor de tu juego*' }).Count | Should -Be 1
+    }
+
+    It 'lo que falla a la vez en los dos es de casa; lo que falla sólo en internet, de fuera; y sólo en el router, no es nada' {
+        $p = New-PairedPings -NearBad 5, 6, 20 -FarBad 5, 6, 20
+        $pairs = Get-JuicerPingPairs $p.Near $p.Far
+        "$($pairs.Both) $($pairs.NearOnly) $($pairs.FarOnly)" | Should -Be '3 0 0'
+        (Get-JuicerCalmVerdict (Get-JuicerPingStats $p.Near) (Get-JuicerPingStats $p.Far) $pairs).Id | Should -Be 'Casa'
+
+        $p = New-PairedPings -NearBad 5 -FarBad 9, 10, 11
+        (Get-JuicerCalmVerdict (Get-JuicerPingStats $p.Near) (Get-JuicerPingStats $p.Far) (Get-JuicerPingPairs $p.Near $p.Far)).Id | Should -Be 'Fuera'
+
+        # A router that leaves these answers for last. By the totals alone it was taken for a fault at home.
+        $p = New-PairedPings -NearBad 5, 6, 20, 21, 30
+        $near = Get-JuicerPingStats $p.Near
+        $far = Get-JuicerPingStats $p.Far
+        $v = Get-JuicerCalmVerdict $near $far (Get-JuicerPingPairs $p.Near $p.Far)
+        $v.Id | Should -Be 'Bien'
+        $v.Late | Should -BeTrue
+        (Get-JuicerCalmVerdict $near $far $null).Id | Should -Be 'Casa'
+        $f = @(Get-JuicerConnectionFindings $near $far $Route $true (Get-JuicerPingPairs $p.Near $p.Far))
+        @($f | Where-Object { $_.Title -like 'Tu router contesta tarde*lo que pasa por él va bien' })[0].Severity | Should -Be 'Info'
+        @($f | Where-Object { $_.Severity -eq 'Medio' }).Count | Should -Be 0
+        Get-JuicerPingPairs @($null, $null) @(1, 2) | Should -BeNullOrEmpty
+    }
+
+    It 'un router lento pero firme es un aviso, y no una conexión estable' {
+        $p = New-PairedPings -Near 18 -Far 32
+        $f = @(Get-JuicerConnectionFindings (Get-JuicerPingStats $p.Near) (Get-JuicerPingStats $p.Far) $Route $true (Get-JuicerPingPairs $p.Near $p.Far))
+        @($f | Where-Object { $_.Severity -eq 'Bajo' })[0].Title | Should -Be 'Tu router tarda 18 ms en contestar'
+        @($f | Where-Object { $_.Severity -eq 'Ok' }).Count | Should -Be 0
+    }
+
+    It 'por cable no manda a cambiar el cable si puede haber un repetidor, y con uno dicho dice lo suyo' {
+        $bad = @((New-TestPing 18 9.0 3), (New-TestPing 40 12.0 4))
+        $say = { param($Setup, $Wireless) @(Get-JuicerConnectionFindings $bad[0] $bad[1] $Route $Wireless -Setup $Setup | Where-Object { $_.Title -like '*dentro de casa*' })[0].Detail }
+        (& $say '' $false).IndexOf('repetidor') | Should -BeGreaterThan 0
+        (& $say '' $false).IndexOf('repetidor') | Should -BeLessThan (& $say '' $false).IndexOf('prueba otro cable')
+        & $say 'Router' $false | Should -BeLike 'Estás por cable: prueba otro cable y otro puerto del router.*'
+        & $say 'Repetidor' $false | Should -BeLike 'Tu cable sólo llega al repetidor*no en el cable*Mi red*'
+        & $say 'Repetidor' $false | Should -Not -BeLike '*otro cable*'
+        & $say 'Plc' $false | Should -BeLike '*a la pared, sin regleta*'
+        & $say 'Movil' $false | Should -BeLike '*móvil*ventana*'
+        # And never another band than 5 GHz, nor that one to who is on it already.
+        $on5 = @(Get-JuicerConnectionFindings $bad[0] $bad[1] $Route $true -Band '5 GHz' | Where-Object { $_.Title -like '*dentro de casa*' })[0].Detail
+        $on5 | Should -Not -BeLike '*GHz*'
+        & $say '' $true | Should -BeLike '*5 GHz en vez de la de 2,4*'
+    }
+
+    It 'si este PC estaba usando la línea, no se culpa a nadie más' {
+        $m = New-ConnectionMachine
+        $p = New-PairedPings -FarBad 9, 10, 11, 12
+        $m.Backend.State.Ping['192.168.1.1'] = $p.Near
+        $m.Backend.State.Ping['1.1.1.1'] = $p.Far
+        $guid = '{11111111-AAAA-BBBB-CCCC-000000000009}'
+        $m.Backend.State.Route = @{ Guid = $guid; Name = 'Wi-Fi'; Virtual = $false; Gateway = '192.168.1.1'; Servers = @() }
+        # 80 MB in the eight seconds of the test.
+        $m.Backend.State.NetBytes[$guid] = @(@{ In = 0; Out = 0; InErrors = 0 }, @{ In = 80000000; Out = 1000; InErrors = 0 })
+        $m.Backend.State.Downloading = $true
+        $r = Invoke-JuicerConnectionTest
+        $busy = @($r.Findings | Where-Object { $_.Severity -eq 'Medio' })
+        $busy.Count | Should -Be 1
+        $busy[0].Title | Should -BeLike 'Este PC estaba usando internet durante la prueba (* Mb/s de bajada, 0 Mb/s de subida)'
+        $busy[0].Detail | Should -BeLike '*Windows está descargando actualizaciones*'
+
+        # Not using it, that is said too.
+        $m.Backend.State.Turns.Clear()
+        $m.Backend.State.NetBytes[$guid] = @(@{ In = 0; Out = 0; InErrors = 0 }, @{ In = 3000; Out = 1000; InErrors = 0 })
+        $r = Invoke-JuicerConnectionTest
+        @($r.Findings | Where-Object { $_.Title -eq 'La conexión a internet es irregular' })[0].Detail | Should -BeLike '*Este PC no estaba descargando nada; mira los demás aparatos*'
     }
 
     It 'un router que no contesta no es un router que pierde' {

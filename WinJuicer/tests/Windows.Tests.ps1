@@ -635,6 +635,17 @@ Import-Module '$psm' -Force
             @(Resolve-DnsName -Name 'api.sec-tunnel.com' -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -eq '0.0.0.0' }).Count | Should -BeGreaterThan 0
             @(Add-JuicerShieldBlock 'ejemplo.com') | Should -Be @('ejemplo.com', 'www.ejemplo.com')
             [IO.File]::ReadAllText($hosts) | Should -Match '(?m)^0\.0\.0\.0 www\.ejemplo\.com\r?$'
+            # The lists of whole sites, as the registry hands them to each browser. Firefox wants «1» first.
+            $chrome.ProxySettings | Should -Be '{"ProxyMode":"direct"}'
+            (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox').IPProtectionAvailable | Should -Be 0
+            $urls = Get-Item 'HKLM:\SOFTWARE\Policies\Google\Chrome\URLBlocklist'
+            @($urls.GetValueNames() | ForEach-Object { $urls.GetValue($_) } | Sort-Object) | Should -Be @('ejemplo.com', 'mojeek.com', 'qwant.com')
+            $foxPath = 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\WebsiteFilter\Block'
+            Remove-ItemProperty -LiteralPath $foxPath -Name '1'
+            @(Repair-JuicerShield) | Should -Contain 'Firefox: sitios bloqueados enteros'
+            $fox = Get-Item $foxPath
+            $fox.GetValueNames()[0] | Should -Be '1'
+            @($fox.GetValueNames() | ForEach-Object { $fox.GetValue($_) } | Sort-Object) | Should -Be @('*://*.ejemplo.com/*', '*://*.mojeek.com/*', '*://*.qwant.com/*')
             $t = Get-ScheduledTask -TaskName 'Win Juicer - Protección contra contenido adulto' -ErrorAction Stop
             $t.Principal.UserId | Should -Be 'SYSTEM'
             @($t.Triggers).Count | Should -BeGreaterOrEqual 4

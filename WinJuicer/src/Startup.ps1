@@ -271,8 +271,8 @@ $script:ServiceKnown = @(
     @{ P = '^DSAService$|^DSAUpdateService$|Intel\(R\) Driver & Support'; V = 'Opcional'; W = 'El asistente de drivers de Intel; en manual sigue funcionando cuando lo abres.' }
     @{ P = '^HpTouchpointAnalyticsService$|HP Insights Analytics|^HPDiagsCap$|^HPAppHelperCap$|^HPSysInfoCap$'; V = 'Prescindible'; W = 'Telemetría y diagnóstico de HP siempre residentes.' }
     @{ P = '^SupportAssistAgent$|^DellClientManagementService$|Dell SupportAssist'; V = 'Opcional'; W = 'SupportAssist de Dell: drivers y garantía. Si actualizas drivers tú, sobra que esté siempre en marcha.' }
-    @{ P = 'Killer Analytics|^KAPSService$|^xTendSoftAPService$|^xTendUtilityService$'; V = 'Prescindible'; W = 'Analítica y «priorización» de las tarjetas Killer; la red funciona igual o mejor sin ellas.' }
-    @{ P = '^Killer Network Service$|^KNDBWM$|^KillerNetworkService$'; V = 'Opcional'; W = 'La priorización de tráfico de Killer, que a veces añade latencia en vez de quitarla. Prueba sin ella.' }
+    @{ P = 'Killer Analytics|^KAPSService$|^xTendSoftAPService$|^xTendUtilityService$'; V = 'Prescindible'; W = 'Analítica y «priorización» de las tarjetas Killer; no hacen falta para que la red funcione.' }
+    @{ P = '^Killer Network Service$|^KNDBWM$|^KillerNetworkService$'; V = 'Opcional'; W = 'Reparte la conexión entre tus programas. La red funciona sin él.' }
     @{ P = '^NahimicService$|Nahimic'; V = 'Opcional'; W = 'Efectos de sonido de Nahimic (MSI, Alienware). Conocido por cuelgues y tirones en algunos juegos; si no usas sus efectos, sobra.' }
     @{ P = 'Razer|^RzActionSvc$'; V = 'Opcional'; W = 'Si los perfiles y el RGB están guardados en el periférico, no hace falta que arranque siempre.' }
     @{ P = '^Corsair|^CorsairLLAService$|iCUE'; V = 'Opcional'; W = 'Sin él, iCUE no controla el RGB ni los ventiladores hasta que lo abres.' }

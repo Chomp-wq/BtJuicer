@@ -66,6 +66,18 @@ jobs:
         shell: pwsh
         run: ./WinJuicer/tests/Invoke-Tests.ps1
 
+      # «Mi red» con internet de verdad: que todo compile, que cada servidor sirva y qué da cada lectura.
+      # Lo que internet no conteste es un aviso; sólo falla si algo no compila o lanza.
+      - name: Mi red, de verdad, en Windows PowerShell 5.1
+        if: matrix.powershell == '5.1'
+        shell: powershell
+        run: ./WinJuicer/tests/Red/Test-Red.ps1
+
+      - name: Mi red, de verdad, en PowerShell 7
+        if: matrix.powershell == '7'
+        shell: pwsh
+        run: ./WinJuicer/tests/Red/Test-Red.ps1
+
   # La protección contra contenido adulto, en un Brave de verdad: una web para
   # adultos carga antes de activarla y no después, y buscar desde Brave sigue
   # funcionando. Activa la protección para siempre, así que sólo aquí, en una

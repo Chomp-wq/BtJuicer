@@ -232,7 +232,7 @@ Describe 'Protección contra contenido adulto' {
         (Get-JuicerShieldInfo).Level | Should -Be 1
         (Get-JuicerDnsServers $M.Backend.State.Adapters[0].Guid).V4 | Should -Be $Adult
         @($fixed | Where-Object { $_ -like 'Cortafuegos:*' }).Count | Should -Be 6
-        $fixed | Should -Contain 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
+        $fixed | Should -Contain 'Archivo hosts: Brave Search con su búsqueda segura obligatoria, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
     }
 
     It 'deshacer un DNS de antes no quita el filtrado' {
@@ -243,6 +243,7 @@ Describe 'Protección contra contenido adulto' {
     }
 
     It 'si CleanBrowsing no responde, Cloudflare para familias; nunca un DNS sin filtro' {
+        Mock -ModuleName WinJuicer Wait-JuicerShieldPause { $null }
         foreach ($ip in $Strict) { [void]$M.Backend.State.DnsDown.Add($ip) }
         [void](Enable-JuicerShield)
         $eth = $M.Backend.State.Adapters[0].Guid
@@ -285,7 +286,7 @@ Describe 'Protección contra contenido adulto' {
         # Taking the mark off brings it back to a comment; and the block, if deleted, comes back.
         $M.Backend.State.Hosts = $h.Replace('# Win Juicer (proteccion) la desactivo: 104.18.0.1', '104.18.0.1') -replace '(?m)^(0\.0\.0\.0|::) api\.sec-tunnel\.com\r?\n', ''
         $fixed = @(Repair-JuicerShield)
-        $fixed | Should -Contain 'Archivo hosts: Brave Search bloqueado hasta poder forzar su búsqueda segura, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
+        $fixed | Should -Contain 'Archivo hosts: Brave Search con su búsqueda segura obligatoria, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
         $M.Backend.State.Hosts | Should -Be $h
         @(Repair-JuicerShield) | Should -BeNullOrEmpty
     }
@@ -2183,12 +2184,16 @@ Describe 'Protección y Brave' {
         }
     }
 
-    It 'Brave Search: bloqueado sin conexión, con búsqueda segura en cuanto se puede, y nadie lo desvía' {
-        # No answer yet: blocked, so that nothing unfiltered gets through.
+    It 'Brave Search: sin respuesta, con la dirección que trae la versión; con ella, con la de verdad; y nadie lo desvía' {
+        # No answer yet: the addresses this version knows, which are the forced SafeSearch too, and which
+        # nobody takes for an answer.
         [void](Enable-JuicerShield -Level 1)
-        $M.Backend.State.Hosts | Should -Match '(?m)^0\.0\.0\.0 search\.brave\.com\r?$'
-        ($(Get-JuicerShieldCheck) | Where-Object { $_.Title -like 'Brave Search*' }).Ok | Should -BeNullOrEmpty
-        # It answers: its addresses instead of the block.
+        foreach ($ip in '15.197.160.66', '3.33.205.124') { $M.Backend.State.Hosts | Should -Match ('(?m)^' + [regex]::Escape($ip) + ' search\.brave\.com\r?$') }
+        $M.Backend.State.Hosts | Should -Not -Match '0\.0\.0\.0 search\.brave\.com'
+        Read-JuicerReg 'HKLM\SOFTWARE\WinJuicer\Proteccion' 'BraveSegura' | Should -BeNullOrEmpty
+        ($(Get-JuicerShieldCheck) | Where-Object { $_.Title -like 'Brave Search*' }).Ok | Should -BeTrue
+        @(Repair-JuicerShield) | Should -BeNullOrEmpty
+        # It answers: its addresses instead.
         $M.Backend.State.Resolve['forcesafe.search.brave.com|'] = @('203.0.113.10')
         @(Repair-JuicerShield) | Should -Contain 'Archivo hosts: Brave Search con su búsqueda segura obligatoria, la VPN de Opera, los DNS cifrados sin filtro y las webs que bloqueas'
         $M.Backend.State.Hosts | Should -Match '(?m)^203\.0\.113\.10 search\.brave\.com\r?$'
@@ -2242,11 +2247,12 @@ Describe 'Protección y Brave' {
         $M.Backend.State.Resolve['pornhub.com|185.228.168.168'] = @('0.0.0.0')
         $M.Backend.State.Resolve['pornhub.com|'] = @('0.0.0.0')
         $M.Backend.State.Resolve['forcesafe.search.brave.com|'] = @('203.0.113.10')
+        foreach ($n in 'www.google.com|', 'forcesafesearch.google.com|') { $M.Backend.State.Resolve[$n] = @('216.239.38.120') }
         [void](Repair-JuicerShield)
         [void]$M.Backend.State.Browsers.Add(@{ Name = 'brave'; Started = (Get-Date).AddMinutes(5) })
         $c = @(Get-JuicerShieldCheck)
         @($c | Where-Object { $_.Ok -ne $true }) | Should -BeNullOrEmpty
-        $c.Count | Should -Be 4
+        $c.Count | Should -Be 5
     }
 
     It 'la comprobación: Brave abierto desde antes, que es lo que pasa al activarla con él abierto' {
@@ -2324,7 +2330,7 @@ Describe 'Protección y Brave' {
     }
 
     It 'al bloquear una web dice qué nombres cierra; con X, Reddit y Tumblr no hace falta' {
-        Get-JuicerShieldBlockNotice @('https://ejemplo.com/foto') | Should -Be 'Se bloquean ejemplo.com y www.ejemplo.com. Si la web usa otras direcciones, como m.ejemplo.com, añádelas también.'
+        Get-JuicerShieldBlockNotice @('https://ejemplo.com/foto') | Should -Be 'Se bloquean ejemplo.com y www.ejemplo.com. En Chrome, Edge, Brave y Firefox se bloquea el sitio entero: también todas las direcciones que terminan en .ejemplo.com, como m.ejemplo.com. En otros programas, sólo esos nombres. Es para siempre.'
         Get-JuicerShieldBlockNotice @('m.ejemplo.com') | Should -BeLike 'Se bloquean m.ejemplo.com y www.m.ejemplo.com.*como ejemplo.com, añádelas*'
         Get-JuicerShieldBlockNotice @('X', 'uno.com', 'dos.com') | Should -BeLike 'Se bloquean uno.com, www.uno.com, dos.com y www.dos.com.*'
         Get-JuicerShieldBlockNotice @('reddit', 'no es una web') | Should -Be ''

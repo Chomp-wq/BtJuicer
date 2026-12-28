@@ -531,6 +531,7 @@ function New-JuicerCatalog {
         # it is in place as soon as IPv6 comes back.
         After = { if (Test-JuicerShield) { [void](Repair-JuicerShield) } }
     }
+    New-JuicerNicSpeedTweak
     @{
         Id = 'reparar.update'; Category = 'Reparación'; Level = 1; Impact = 'Bajo'; Reboot = 'No'
         Title = 'Reactivar Windows Update'
@@ -1037,7 +1038,7 @@ function New-JuicerCatalog {
         Title = 'Desactivar la ubicación'
         What = 'Deniega el acceso a la ubicación a todo el equipo y apaga la actualización automática de mapas.'
         Gain = 'Ninguna app puede pedirle a Windows dónde estás, y nada consulta la ubicación de fondo. Por tu conexión aún se puede saber la zona aproximada.'
-        Cost = 'Dejan de funcionar «Buscar mi dispositivo», el tiempo local y la zona horaria automática por ubicación. En un portátil quizá lo quieras.'
+        Cost = 'Dejan de funcionar «Buscar mi dispositivo», el tiempo local y la zona horaria automática por ubicación. En un portátil quizá lo quieras. En Windows 11, algunos programas dejan de ver la lista de redes wifi.'
         Actions = @(
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'; Name = 'Value'; Kind = 'String'; Value = 'Deny' }
             @{ Type = 'Registry'; Path = 'HKLM\SYSTEM\Maps'; Name = 'AutoUpdateEnabled'; Value = 0 }
@@ -1245,6 +1246,11 @@ function New-JuicerCatalog {
             }
         }
     }
+    # The ones of «Mi red», in NetTool.ps1: each one only where it applies, and none in a profile.
+    New-JuicerEeeTweak
+    New-JuicerWifiPowerTweak
+    New-JuicerCableFirstTweak
+    New-JuicerWifiScanTweak
 
     # --- Actualizaciones ---------------------------------------------------
     #
@@ -1573,7 +1579,11 @@ function Get-JuicerMyths {
         @{ Title = 'Desactivar servicios en masa'; Why = 'Los servicios en manual no consumen nada hasta que algo los necesita. Desactivarlos en bloque rompe la impresora, el Bluetooth, el punto de acceso móvil o la Tienda sin ganar nada medible. Win Juicer sólo toca unos pocos, cada uno con su porqué, y la cola de impresión sólo si no tienes impresora.' }
         @{ Title = 'Apagar la hibernación «para ganar espacio»'; Why = 'Se lleva por delante el inicio rápido, y en un portátil, volver a donde estabas sin gastar batería. Si en un sobremesa estaba apagada, «Inicio rápido» la enciende con el archivo reducido, que ocupa la mitad.' }
         @{ Title = 'Cambiar de DNS «para bajar el ping»'; Why = 'El DNS sólo interviene al buscar la dirección del servidor, una vez al conectar. No toca ni un paquete de la partida. Win Juicer permite elegir DNS, pero para filtrar malware, anuncios o webs para adultos, o porque el de tu operador falle; no por el ping, ni por privacidad: las consultas viajan sin cifrar y tu operador puede seguir viéndolas.' }
-        @{ Title = 'Desactivar el ahorro de energía de la tarjeta de red o la moderación de interrupciones'; Why = 'Gana microsegundos que no ve nadie y sube el uso de CPU. La latencia que notas está en internet, no en tu adaptador.' }
+        @{ Title = 'La moderación de interrupciones y el ahorro de energía del cable (EEE) «para bajar el ping»'; Why = 'Hablan de fracciones de milisegundo: despertar un cable de 1 Gb/s cuesta 0,017 ms. La excepción son algunas tarjetas Intel (I225 e I226) que se cortan: ahí lo primero es actualizar el driver, y Win Juicer avisa si ve los cortes.' }
+        @{ Title = 'Paquetes gigantes (jumbo) o cambiar el MTU'; Why = 'Los paquetes de un juego son pequeños y no cambian con esto. Un valor que tu router no admita puede dar fallos difíciles de encontrar.' }
+        @{ Title = 'Ajustes de TCP: autotuning, algoritmo de congestión, ECN o RSC'; Why = 'Son para descargas. Los shooters y casi todos los juegos competitivos usan UDP, y limitar el autotuning frena las descargas: si otro programa lo hizo, Reparación lo devuelve.' }
+        @{ Title = 'Dar prioridad al juego con QoS o DSCP'; Why = 'En un PC de casa Windows no siempre pone la marca, y no hemos encontrado una medición que demuestre que ayude. Lo que sí se nota es que nadie esté descargando o subiendo archivos a la vez.' }
+        @{ Title = 'Parar el servicio de wifi (WLAN AutoConfig) para que no busque redes'; Why = 'Quita las búsquedas, pero el wifi deja de conectarse solo y desaparece de Windows. Win Juicer pide algo parecido al driver sin apagar nada, si al vigilar tu red ve parones en casa.' }
         @{ Title = 'Desinstalar Microsoft Edge a la fuerza'; Why = 'Windows Update lo vuelve a instalar, y hay partes de Windows y programas que lo abren igualmente. Lo que cuesta de Edge son sus procesos de fondo, y eso se apaga en Segundo plano. En el Espacio Económico Europeo se puede desinstalar desde Configuración.' }
         @{ Title = 'Prioridad o afinidad de audiodg.exe («para bajar la latencia del audio»)'; Why = 'audiodg.exe es el motor de audio de Windows y ya corre con prioridad alta y sus hilos de mezcla se registran en el planificador multimedia. Subirla más, o fijarlo a un núcleo, no acorta el período de mezcla, que es lo que fija la latencia; fijar la afinidad sólo lo hace competir con el juego por ese núcleo. Lo que sí acorta el período es el ajuste «Audio de baja latencia», sólo si el driver lo admite.' }
         @{ Title = 'Desactivar el HPET (BIOS o Administrador de dispositivos) «para bajar la latencia»'; Why = 'Windows 11 elige solo el mejor reloj, y lo que cuesta es forzar el HPET (que Reparación quita), no tenerlo disponible. Desactivarlo no cambia ni el audio ni la latencia de forma medible: es otro valor mágico de foro.' }

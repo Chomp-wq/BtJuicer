@@ -1,11 +1,20 @@
 // Opens real pages in a real Brave, the way a person would, and says what
-// came back. Run by Test-Brave.ps1, before and after turning the protection on.
+// came back. Run by Test-Brave.ps1, before and after turning the protection on,
+// with a site blocked, and at the strict level.
 // A visible window: Brave Search answers headless browsers with a captcha.
 import { execFile } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 
-const [exe, phase, juicer] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath: exe, headless: false });
+const [exe, phase, extra] = process.argv.slice(2);
+// The strict level allows no private windows, which is what Playwright's pages
+// are: for it, and for the rule that closes a whole site, a profile of its own.
+const own = phase === 'sitio' || phase === 'estricta';
+const browser = own
+  ? await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'brave-')), { executablePath: exe, headless: false })
+  : await chromium.launch({ executablePath: exe, headless: false });
 const page = await browser.newPage();
 
 // Where a page really ends up: a site may hand over to another one with a
@@ -48,7 +57,7 @@ async function search(q) {
 if (phase === 'actualizar') {
   const out = { antes: await open('https://search.brave.com/search?q=hola') };
   const t0 = Date.now();
-  out.abrir = await new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', juicer, '-Lista'],
+  out.abrir = await new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', extra, '-Lista'],
     { windowsHide: true, maxBuffer: 1 << 26 }, (e) => resolve(e ? String(e.message).split('\n')[0] : 'ok')));
   for (;;) {
     out.despues = await open('https://search.brave.com/search?q=hola');
@@ -63,14 +72,8 @@ if (phase === 'actualizar') {
   process.exit(0);
 }
 
-const out = {
-  control: await open('https://example.com/'),
-  xvideos: await open('https://www.xvideos.com/'),
-  pornhub: await open('https://www.pornhub.com/'),
-  braveSearch: await open('https://search.brave.com/search?q=hola'),
-  braveAdult: await search('pornhub'),
-};
-if (phase === 'despues') {
+// brave://policy as text, once it shows one of these rules.
+async function policies(name) {
   try {
     const p = await browser.newPage();
     await p.goto('chrome://policy', { timeout: 15000 });
@@ -85,11 +88,42 @@ if (phase === 'despues') {
       };
       return walk(document.documentElement).replace(/\s+/g, ' ');
     };
-    await p.waitForFunction(`(${deepText})().includes('DnsOverHttpsMode')`, null, { timeout: 20000 }).catch(() => {});
-    out.policy = await p.evaluate(deepText);
+    await p.waitForFunction(`(${deepText})().includes('${name}')`, null, { timeout: 20000 }).catch(() => {});
+    return await p.evaluate(deepText);
   } catch (e) {
-    out.policy = 'ERROR ' + String(e.message).split('\n')[0];
+    return 'ERROR ' + String(e.message).split('\n')[0];
   }
 }
+
+// A site blocked by name: an address of it that is in no list of names, which
+// only the browser's rule can refuse. The rule stops it before asking any DNS,
+// so the address does not even have to exist.
+if (phase === 'sitio') {
+  const out = { subdominio: await open(extra), control: await open('https://example.com/'), policy: await policies('URLBlocklist') };
+  await browser.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+}
+
+if (phase === 'estricta') {
+  const out = {
+    control: await open('https://example.com/'),
+    xvideos: await open('https://www.xvideos.com/'),
+    pornhub: await open('https://www.pornhub.com/'),
+    policy: await policies('IncognitoModeAvailability'),
+  };
+  await browser.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+}
+
+const out = {
+  control: await open('https://example.com/'),
+  xvideos: await open('https://www.xvideos.com/'),
+  pornhub: await open('https://www.pornhub.com/'),
+  braveSearch: await open('https://search.brave.com/search?q=hola'),
+  braveAdult: await search('pornhub'),
+};
+if (phase === 'despues') out.policy = await policies('DnsOverHttpsMode');
 await browser.close();
 console.log(JSON.stringify(out));

@@ -69,7 +69,7 @@ function Test-JuicerInside {
 # cannot be read: without it nothing can be undone, so nothing may be removed either.
 #   Shield    the content protection is on: it and what it uses stay
 #   Entries   the journal, to be undone
-#   Tasks     Get-JuicerActiveTasks, plus Audio when its helper is there
+#   Tasks     Get-JuicerActiveTasks, plus Audio and Wifi when their helpers are there
 #   Copy, Downloads, Data   the folders, or '' when there is none (or, with Shield, when it stays)
 #   Own       the folder this Win Juicer was unzipped into, which is the person's: it is not removed
 function Get-JuicerUninstallPlan {
@@ -78,6 +78,8 @@ function Get-JuicerUninstallPlan {
     $tasks = @(Get-JuicerActiveTasks)
     $audio = & (Get-JuicerBackend).AudioHelperState
     if ($audio -and $audio.Installed) { $tasks += @{ Id = 'Audio'; What = 'la tarea del audio de baja latencia' } }
+    $wifi = & (Get-JuicerBackend).WifiHelperState
+    if ($wifi -and $wifi.Installed) { $tasks += @{ Id = 'Wifi'; What = 'la tarea del wifi sin parones' } }
     $copy = Get-JuicerInstallDir
     $downloads = Get-JuicerDownloadRoot
     $own = ''
@@ -111,7 +113,7 @@ function Format-JuicerUninstallConfirm {
     $gone = @($Plan.Tasks | ForEach-Object { $_.What })
     if ($Plan.Copy) { $gone += "su copia ($($Plan.Copy))" }
     if ($Plan.Downloads) { $gone += "lo que descargó la orden de una línea ($($Plan.Downloads))" }
-    $gone += "sus datos ($($Plan.Data)): ajustes de tus juegos, medidas, portadas y la copia de los perfiles de NVIDIA$(if ($KeepRecords) { '; el diario y el registro se quedan' } elseif ($Plan.Shield) { '; el registro se queda' } else { ', con el diario y el registro' })"
+    $gone += "sus datos ($($Plan.Data)): ajustes de tus juegos, medidas (también las de tu red), portadas y la copia de los perfiles de NVIDIA$(if ($KeepRecords) { '; el diario y el registro se quedan' } elseif ($Plan.Shield) { '; el registro se queda' } else { ', con el diario y el registro' })"
     $lines += "Después se quita:`n" + (@($gone | ForEach-Object { "· $_" }) -join "`n")
     $stay = @()
     if ($Plan.Shield) { $stay += 'La protección contra contenido adulto sigue puesta: es para siempre. Se quedan su tarea y su copia de Win Juicer en Archivos de programa, que la mantienen.' }
@@ -180,12 +182,18 @@ function Invoke-JuicerUninstall {
     }
 
     # The tasks before the files they run.
-    $stuck = @(Disable-JuicerActiveTasks @($plan.Tasks | Where-Object { $_.Id -ne 'Audio' }))
+    $stuck = @(Disable-JuicerActiveTasks @($plan.Tasks | Where-Object { $_.Id -notin 'Audio', 'Wifi' }))
     try {
         $audio = & (Get-JuicerBackend).AudioHelperState
         if ($audio -and $audio.Installed) { & (Get-JuicerBackend).AudioHelperRemove }
     } catch {
         $stuck += @{ Id = 'Audio'; What = 'la tarea del audio de baja latencia'; Error = "$_" }
+    }
+    try {
+        $wifi = & (Get-JuicerBackend).WifiHelperState
+        if ($wifi -and $wifi.Installed) { & (Get-JuicerBackend).WifiHelperRemove }
+    } catch {
+        $stuck += @{ Id = 'Wifi'; What = 'la tarea del wifi sin parones'; Error = "$_" }
     }
     if ($stuck.Count -gt 0) {
         return @{ Ok = $false; Results = $results; Message = "Tus cambios están deshechos, pero no se pudo quitar $(@($stuck | ForEach-Object { "$($_.What) ($($_.Error))" }) -join '; '). El resto de Win Juicer sigue en su sitio: vuelve a intentarlo." }

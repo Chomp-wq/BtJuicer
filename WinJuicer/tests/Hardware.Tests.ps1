@@ -338,8 +338,58 @@ Describe 'Programas y red' {
 
     It 'wifi sin cable, y un cable que enlaza a 100 Mb/s' {
         @(Get-JuicerNetworkFindings @(@{ Name = 'Wi-Fi'; Wireless = $true; LinkSpeed = 866000000 }))[0].Title | Should -Be 'Conectado sólo por wifi'
-        @(Get-JuicerNetworkFindings @(@{ Name = 'Ethernet'; Wireless = $false; LinkSpeed = 100000000 }))[0].Severity | Should -Be 'Medio'
+        # Many repeaters and PLC give no more: it is no fault by itself, and the cable is not the first to blame.
+        $slow = @(Get-JuicerNetworkFindings @(@{ Name = 'Ethernet'; Wireless = $false; LinkSpeed = 100000000 }))[0]
+        $slow.Severity | Should -Be 'Bajo'
+        $slow.Detail | Should -BeLike '*repetidor*PLC*otro cable*'
+        $slow.Detail | Should -Not -BeLike '*dañado*'
         @(Get-JuicerNetworkFindings @(@{ Name = 'Ethernet'; Wireless = $false; LinkSpeed = 1000000000 }))[0].Severity | Should -Be 'Ok'
+    }
+
+    It 'un cable a 100 Mb/s no es una avería si el puerto del PC, o el aparato al que llega, no da más' {
+        $port = @(Get-JuicerNetworkFindings @(New-FakeLink -Over @{ LinkSpeed = 100000000; MaxLinkMbps = 100 }))
+        $port.Count | Should -Be 1
+        $port[0].Severity | Should -Be 'Info'
+        $port[0].Title | Should -Be 'Ethernet va a 100 Mb/s, lo máximo de su puerto'
+        foreach ($to in 'Repetidor', 'Mesh', 'Plc') {
+            $f = @(Get-JuicerNetworkFindings @(New-FakeLink -Over @{ LinkSpeed = 100000000 }) -Setup $to)
+            $f.Count | Should -Be 1
+            $f[0].Severity | Should -Be 'Info' -Because $to
+            $f[0].Detail | Should -BeLike '*no es una avería*11 MB/s*'
+        }
+        @(Get-JuicerNetworkFindings @(New-FakeLink -Over @{ LinkSpeed = 100000000 }) -Setup 'Router')[0].Severity | Should -Be 'Bajo'
+    }
+
+    It 'el cable a un repetidor no se da por bueno, y una velocidad fijada a mano se dice una sola vez' {
+        $f = @(Get-JuicerNetworkFindings @(New-FakeLink) -Setup 'Repetidor')
+        $f[0].Severity | Should -Be 'Info'
+        $f[0].Title | Should -Be 'Por cable hasta el repetidor; de ahí al router, normalmente por wifi'
+        $f[0].Go | Should -Be 'TabRed'
+        # That one is told by the tweak that puts it right.
+        @(Get-JuicerNetworkFindings @(New-FakeLink -Over @{ LinkSpeed = 100000000; SpeedForced = 4 })).Count | Should -Be 0
+        @(Get-JuicerNetworkFindings @(New-FakeLink -Over @{ FullDuplex = $false }))[0].Title | Should -Be 'Ethernet está enlazada a medias (semidúplex)'
+    }
+
+    It 'con el cable puesto y saliendo por el wifi, no felicita por el cable' {
+        $wifi = New-FakeLink -Wireless
+        $way = @{ Guid = $wifi.Guid; Name = 'Wi-Fi'; Virtual = $false; Gateway = '192.168.1.1' }
+        $f = @(Get-JuicerNetworkFindings @($wifi, (New-FakeLink)) -Route $way)
+        $f[0].Title | Should -Be 'Tienes el cable conectado, pero Windows está usando el wifi'
+        @($f | Where-Object { $_.Severity -eq 'Ok' }).Count | Should -Be 0
+        # Leaving by the cable, everything is in its place.
+        $f = @(Get-JuicerNetworkFindings @($wifi, (New-FakeLink)) -Route @{ Guid = (New-FakeLink).Guid; Name = 'Ethernet'; Virtual = $false; Gateway = '192.168.1.1' })
+        @($f | ForEach-Object { $_.Severity }) | Should -Be @('Ok')
+    }
+
+    It 'un móvil por USB no es un cable de red, y lo de uso medido se dice sólo si se pregunta' {
+        $phone = New-FakeLink -Over @{ Name = 'Ethernet 3'; Mobile = $true; Usb = $true; LinkSpeed = 426000000 }
+        @(Get-JuicerNetworkFindings @($phone)).Count | Should -Be 0
+        @(Get-JuicerNetworkFindings @($phone) -Metered $true)[0].Title | Should -Be 'Tu conexión está marcada como de uso medido'
+        @(Get-JuicerNetworkFindings @($phone) -Metered $null).Count | Should -Be 0
+    }
+
+    It 'reconoce SmartByte, que reparte la red en muchos Dell' {
+        @(Get-JuicerSoftwareFindings -Installed @('SmartByte Drivers and Services'))[0].Severity | Should -Be 'Bajo'
     }
 
     It 'distingue impresoras de verdad de las virtuales' {

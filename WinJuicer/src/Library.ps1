@@ -821,7 +821,8 @@ function Get-JuicerGameStatus {
     $ids = @{}
     foreach ($e in $journal) { $ids[([string]$e.Id).ToLowerInvariant()] = 1 }
     $fps = @{}
-    foreach ($l in @(Get-JuicerFpsLimits)) { $fps[$l.Exe] = $l.Fps }
+    $limits = @(Get-JuicerFpsLimits)
+    foreach ($l in $limits) { $fps[$l.Exe] = $l.Fps }
     $pacer = Read-JuicerPacer
     # The monitor is read only if some game has a calibration to compare with.
     $calMonitor = $null
@@ -850,8 +851,16 @@ function Get-JuicerGameStatus {
         # Whether it is in force on this monitor: its age says nothing otherwise.
         $g.CalState = ''
         $g.CalChanges = @()
+        # Whether it was ever verified, in words; '' when there is nothing to say.
+        $g.CalVerify = ''
         if ($g.CalFps) {
             $g.CalState = Get-JuicerCalibrationState ([string]$g.ExeName) $cal $calMonitor $pacer
+            if ($g.CalState -eq 'Activa') {
+                try {
+                    $due = if ($cal.Action -and -not $cal.Verified) { Get-JuicerPendingVerify ([string]$g.ExeName) $calMonitor -Limits $limits } else { $null }
+                    $g.CalVerify = Format-JuicerCalibrationCheck $cal $due
+                } catch { Write-JuicerLog "Sin saber si $($g.ExeName) está verificado: $_" }
+            }
             # What the PC runs now that it did not when it was calibrated (driver, game build, card, Windows).
             if ($g.CalState -eq 'Activa' -and $cal.Fingerprint -is [hashtable]) {
                 try { $g.CalChanges = @(Get-JuicerCalibrationChanges $cal.Fingerprint (Get-JuicerCalibrationFingerprint ([string]$g.ExeName) ([string]$g.Exe))) } catch { Write-JuicerLog "Sin huella de $($g.ExeName): $_" }
