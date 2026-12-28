@@ -606,4 +606,75 @@ Describe 'Motor: correcciones de la revisión' {
         (Undo-JuicerTweak $t.Id).Outcome | Should -Be 'Deshecho'
         @(Read-JuicerJournal | Where-Object { $_.Id -eq $t.Id }).Count | Should -Be 0
     }
+
+    It 'un valor que ahora se escribe de otra manera se ofrece como nuevo, no como deshecho por Windows' {
+        $m = New-FakeMachine
+        Remove-Item -LiteralPath (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
+        Write-JuicerReg 'HKCU\Software\A' 'x' 'DWord' 5
+        # Not in the catalog: the same tweak as an earlier version had it, and as this one has it.
+        $was = @{ Id = 'prueba.receta'; Title = 'Prueba'; Category = 'Juegos'; Level = 1; Impact = 'Bajo'; Reboot = 'No'; What = 'x'; Gain = 'x'; Cost = 'x'
+            Actions = @(@{ Type = 'Registry'; Path = 'HKCU\Software\A'; Name = 'x'; Value = 1 })
+        }
+        $now = $was.Clone()
+        $now.Actions = @(@{ Type = 'Registry'; Path = 'HKCU\Software\A'; Name = 'x'; Value = 2; Rev = 2 })
+        Mock -ModuleName WinJuicer Resolve-JuicerJournalTweak { $now }.GetNewClosure()
+        (Invoke-JuicerTweak $was).Outcome | Should -Be 'Aplicado'
+        @(Get-JuicerDrift)[0].Kind | Should -Be 'Ampliado'
+        # Unless the action says that the setting is out of place whichever way it was applied.
+        $now.Actions[0].Undone = $true
+        @(Get-JuicerDrift)[0].Kind | Should -Not -Be 'Ampliado'
+        $now.Actions[0].Undone = $false
+        (Invoke-JuicerTweak $now).Outcome | Should -Be 'Aplicado'
+        @(Get-JuicerDrift).Count | Should -Be 0
+        # Applied the new way, a change by somebody else is one more time something undone.
+        Write-JuicerReg 'HKCU\Software\A' 'x' 'DWord' 9
+        @(Get-JuicerDrift)[0].Kind | Should -Not -Be 'Ampliado'
+        (Undo-JuicerTweak 'prueba.receta').Outcome | Should -Be 'Deshecho'
+        (Read-JuicerReg 'HKCU\Software\A' 'x').Value | Should -Be 5
+    }
+
+    It 'separa lo que queda por aplicar de lo que no aplica o no se ha podido leer, con su motivo' {
+        $m = New-FakeMachine
+        Remove-Item -LiteralPath (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
+        $reg = { param($Id, $Name) @{ Id = $Id; Title = $Id; Actions = @(@{ Type = 'Registry'; Path = 'HKCU\Software\A'; Name = $Name; Value = 1 }) } }
+        Write-JuicerReg 'HKCU\Software\A' 'hecho' 'DWord' 1
+        $done = & $reg 'prueba.hecho' 'hecho'
+        $todo = & $reg 'prueba.falta' 'falta'
+        $no = & $reg 'prueba.no' 'no'
+        $no.Skip = { 'Sólo en Windows 11.' }
+        $bad = @{ Id = 'prueba.mal'; Title = 'prueba.mal'; Actions = { throw 'acceso denegado' } }
+        $r = Split-JuicerPending -Tweaks @($bad, $done, $todo, $no)
+        @($r.Todo | ForEach-Object { $_.Id }) | Should -Be @('prueba.falta')
+        @($r.LeftOut | ForEach-Object { $_.State }) | Should -Be @('Error', 'NoAplica')
+        $lines = @(Format-JuicerLeftOut $r.LeftOut)
+        $lines.Count | Should -Be 2
+        $lines[0] | Should -Be '· prueba.no: no aplica en este equipo. Sólo en Windows 11.'
+        $lines[1] | Should -BeLike '· prueba.mal: no se ha podido leer cómo está.*acceso denegado*'
+        # Only what is applied: nothing to do and nothing to tell.
+        $r = Split-JuicerPending -Tweaks @($done)
+        @($r.Todo).Count + @($r.LeftOut).Count | Should -Be 0
+        @(Format-JuicerLeftOut $r.LeftOut).Count | Should -Be 0
+    }
+
+    It 'lo aplicado que ahora no se puede leer se nombra: no es «sigue en su sitio»' {
+        $m = New-FakeMachine
+        Remove-Item -LiteralPath (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        @(Get-JuicerDriftUnread).Count | Should -Be 0
+        $u = @(Get-JuicerDriftUnread -States @{ 'juegos.modo' = @{ State = 'Error'; Reason = 'acceso denegado' } })
+        $u.Count | Should -Be 1
+        $u[0].Title | Should -Be (Find-JuicerTweak 'juegos.modo').Title
+        $u[0].Reason | Should -Be 'acceso denegado'
+    }
+
+    It 'la pregunta de «Optimizar» nombra todos los ajustes, sean los que sean' {
+        $many = @(1..12 | ForEach-Object { @{ Id = "x.$_"; Title = "Ajuste número $_"; Reboot = 'No' } })
+        $text = Format-JuicerApplyConfirm $many
+        foreach ($n in 1..12) { $text | Should -BeLike "*· Ajuste número $n`n*" }
+        $text | Should -Not -BeLike '*y * más*'
+    }
+
+    It '«Deshacer todo» avisa de que las apps vuelven vacías y sólo en esta cuenta' {
+        Format-JuicerUndoAllConfirm @(@{ Id = 'app:Microsoft.BingNews'; Title = 'Quitar Noticias'; Reboot = 'No' }) | Should -BeLike '*vacías y sólo en tu cuenta de Windows*'
+    }
 }

@@ -236,7 +236,8 @@ Describe 'Plan de energía y estabilidad' {
         ($f | Where-Object { $_.Title -like '*pantallazos*' }).Detail | Should -BeLike 'WHEA_UNCORRECTABLE_ERROR ×2*CLOCK_WATCHDOG_TIMEOUT ×1*'
         @($f | Where-Object { $_.Title -like '3 apagados inesperados*' }).Count | Should -Be 1
         @($f | Where-Object { $_.Title -like 'La gráfica se reinició 2 veces en 30 días' })[0].Severity | Should -Be 'Medio'
-        @($f | Where-Object { $_.Title -like '*frenó el procesador 4 veces*' }).Count | Should -Be 1
+        # Without a figure: Windows writes one entry per core each time.
+        @($f | Where-Object { $_.Title -eq 'El firmware ha frenado el procesador en los últimos 7 días' }).Count | Should -Be 1
         $ok = @(Get-JuicerStabilityFindings -MemoryOc $true)
         $ok[0].Severity | Should -Be 'Ok'
         $ok[0].Detail | Should -BeLike '*XMP/EXPO*'
@@ -638,7 +639,8 @@ Describe 'Combinaciones de hardware' {
         Get-JuicerPcie3Reason (New-Cpu 'AMD Ryzen 5 8600G w/ Radeon 760M Graphics') '' | Should -BeNullOrEmpty
         Get-JuicerPcie3Reason (New-Cpu 'Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz') '' | Should -Not -BeNullOrEmpty
         Get-JuicerPcie3Reason (New-Cpu '11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz') 'ASUSTeK COMPUTER INC. PRIME Z490-P' | Should -BeNullOrEmpty
-        Get-JuicerPcie3Reason (New-Cpu '11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz') 'Gigabyte Technology Co., Ltd. H510M H' | Should -Not -BeNullOrEmpty
+        Get-JuicerPcie3Reason (New-Cpu '11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz') 'Gigabyte Technology Co., Ltd. H510M H' | Should -BeNullOrEmpty
+        Get-JuicerPcie3Reason (New-Cpu 'Intel(R) Core(TM) i3-10100F CPU @ 3.60GHz') 'Gigabyte Technology Co., Ltd. H510M H' | Should -BeLike 'tu *'
         # Laptops wire their own lanes.
         @(Get-JuicerPcieFindings @((New-Gpu 'NVIDIA GeForce RTX 4060')) $apu '' $true).Count | Should -Be 0
     }
@@ -800,12 +802,168 @@ Describe 'Ajuste fino' {
         (Get-JuicerTuneWatchScript "C:\Users\O'Brien\x.json") | Should -BeLike "*'C:\Users\O''Brien\x.json'*"
     }
 
+    It 'manda a medir donde se miden los FPS, y no da por hecho que Intel lo aplique solo' {
+        foreach ($cpu in 'AMD Ryzen 7 5700X3D 8-Core Processor', 'AMD Ryzen 7 9700X 8-Core Processor') {
+            $g = Get-JuicerCpuTuneGuide (Get-JuicerCpuTraits -Name $cpu -Vendor 'AuthenticAMD')
+            $g.Test | Should -BeLike '*mídelas con Juegos > Medir*' -Because $cpu
+            $g.Test | Should -Not -BeLike '*Antes y después*' -Because $cpu
+        }
+        (Get-JuicerGpuTuneGuide 'Intel(R) Arc(TM) B580 Graphics').Persist | Should -BeLike '*enciende la opción*tras reiniciar, comprueba*'
+    }
+
+    It 'si no se pudo leer el registro, no dice que no hay errores WHEA' {
+        $r = @{ Date = '2026-12-01T10:00:00'; Cpu = 'Curve Optimizer -20'; Gpu = ''; GpuTool = ''; Bios = ''; RamSpeed = 0 }
+        $blind = @(Get-JuicerTuneCheckFindings $r '' 0 -1 0 $null)
+        @($blind | Where-Object { $_.Severity -eq 'Ok' }).Count | Should -Be 0
+        @($blind | Where-Object { $_.Title -like 'No se ha podido leer todo el registro de errores*' })[0].Severity | Should -Be 'Info'
+        $seen = @(Get-JuicerTuneCheckFindings $r '' 0 0 0 $null)
+        @($seen | Where-Object { $_.Title -like 'Sin errores WHEA*' }).Count | Should -Be 1
+        @($seen | Where-Object { $_.Title -like 'No se ha podido*' }).Count | Should -Be 0
+        Mock -ModuleName WinJuicer Get-JuicerEvents { $null }
+        Get-JuicerEventCount @{ LogName = 'System' } | Should -Be -1
+        Mock -ModuleName WinJuicer Get-JuicerEvents { return , @() }
+        Get-JuicerEventCount @{ LogName = 'System' } | Should -Be 0
+    }
+
     It 'desde la línea de órdenes' {
         @(Start-Juicer -ApuntarAjuste -Si 6>$null)[-1] | Should -Be 2
         @(Start-Juicer -ApuntarAjuste -AjusteCpu 'CO -25' -Si 6>$null)[-1] | Should -Be 0
         (Read-JuicerTuneRecord).Cpu | Should -Be 'CO -25'
         @(Start-Juicer -OlvidarAjuste -Si 6>$null)[-1] | Should -Be 0
         Read-JuicerTuneRecord | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'La vigilancia al iniciar sesión, en marcha' {
+    BeforeAll {
+        # The script as Windows runs it, up to the notification: everything it asks the PC is answered here,
+        # and what it would say comes back.
+        $script:Nothing = @'
+function Get-CimInstance { }
+function Get-WinEvent { }
+function Get-Item { }
+function Get-ItemProperty { }
+function Get-ChildItem { }
+function Get-ScheduledTask { }
+function Get-Process { }
+function Start-Sleep { }
+'@
+        function Invoke-TestWatch {
+            param([hashtable]$Record, [string]$Pc = '')
+            $folder = Join-Path $TestDrive 'vigilante'
+            [void][IO.Directory]::CreateDirectory($folder)
+            $json = Join-Path $folder 'ajuste-fino.json'
+            [IO.File]::WriteAllText($json, (ConvertTo-Json $Record))
+            $text = Get-JuicerTuneWatchScript $json
+            $body = $text.Substring(0, $text.IndexOf('if ($msgs.Count -eq 0)'))
+            $file = Join-Path $folder 'vigilar.ps1'
+            [IO.File]::WriteAllText($file, "$Nothing`n$Pc`n$body`n`$msgs", (New-Object Text.UTF8Encoding $true))
+            & $file
+        }
+        $script:Curve = @{ Date = '2026-12-01T10:00:00'; Cpu = ''; Gpu = 'curva 900 mV'; GpuTool = 'Adrenalin'; Bios = ''; RamSpeed = 0 }
+        $script:Burner = @{ Date = '2026-12-01T10:00:00'; Cpu = ''; Gpu = 'curva 900 mV'; GpuTool = 'Afterburner'; Bios = ''; RamSpeed = 0 }
+        $script:Running = "function Get-Process { @{ Name = 'MSIAfterburner' } }"
+    }
+
+    BeforeEach { Remove-Item -LiteralPath (Join-Path $TestDrive 'vigilante') -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'lleva dentro todo lo que usa de Win Juicer' {
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput((Get-JuicerTuneWatchScript 'C:\x\ajuste.json'), [ref]$null, [ref]$errors)
+        $errors | Should -BeNullOrEmpty
+        $own = @($ast.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+        $used = @($ast.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -like '*-Juicer*' } | Select-Object -Unique)
+        $used | Should -Contain 'Get-JuicerGpuIncidents'
+        $used | Should -Contain 'Test-JuicerAfterburnerStart'
+        @($used | Where-Object { $own -notcontains $_ }) | Should -BeNullOrEmpty
+    }
+
+    It 'cuenta los cuelgues de la gráfica en los mismos sitios que el diagnóstico' {
+        @(Invoke-TestWatch $Curve) | Should -BeNullOrEmpty
+        Remove-Item -LiteralPath (Join-Path $TestDrive 'vigilante') -Recurse -Force
+        # Only NVIDIA's driver and the error report speak of it: no «Display» 4101 at all.
+        $said = @(Invoke-TestWatch $Curve @'
+function Get-WinEvent {
+    param($FilterHashtable)
+    if ($FilterHashtable.ProviderName -eq 'nvlddmkm') { [pscustomobject]@{ TimeCreated = [datetime]'2026-12-20T21:00:00'; Properties = @() } }
+    if ($FilterHashtable.ProviderName -eq 'Windows Error Reporting') {
+        [pscustomobject]@{ TimeCreated = [datetime]'2026-12-22T21:00:00'; Properties = @('', '0', 'LiveKernelEvent', 'x', '0', '141', '11111111-2222-3333-4444-555555555555' | ForEach-Object { [pscustomobject]@{ Value = $_ } }) }
+    }
+}
+'@)
+        $said.Count | Should -Be 1
+        $said[0] | Should -BeLike 'El driver de la gráfica se reinició 2 veces*'
+    }
+
+    It 'un cuelgue ya avisado no se repite porque Windows vuelva a enviar su informe' {
+        $pc = @'
+function Get-WinEvent {
+    param($FilterHashtable)
+    if ($FilterHashtable.ProviderName -ne 'Windows Error Reporting') { return }
+    foreach ($day in '2026-12-20', '2026-12-22') {
+        [pscustomobject]@{ TimeCreated = [datetime]"${day}T21:00:00"; Properties = @('', '0', 'LiveKernelEvent', 'x', '0', '141', '11111111-2222-3333-4444-555555555555' | ForEach-Object { [pscustomobject]@{ Value = $_ } }) }
+    }
+}
+'@
+        $folder = Join-Path $TestDrive 'vigilante'
+        [void][IO.Directory]::CreateDirectory($folder)
+        [IO.File]::WriteAllText((Join-Path $folder 'vigilar-estado.json'), '{ "Last": "2026-12-21T08:00:00" }')
+        @(Invoke-TestWatch $Curve $pc) | Should -BeNullOrEmpty
+        [IO.File]::WriteAllText((Join-Path $folder 'vigilar-estado.json'), '{ "Last": "2026-12-19T08:00:00" }')
+        $said = @(Invoke-TestWatch $Curve $pc)
+        $said.Count | Should -Be 1
+        $said[0] | Should -BeLike 'El driver de la gráfica se reinició una vez*'
+    }
+
+    It 'avisa si Afterburner no ha arrancado: una vez, y otra si vuelve a fallar' {
+        $said = @(Invoke-TestWatch $Burner)
+        $said.Count | Should -Be 1
+        $said[0] | Should -BeLike 'MSI Afterburner no ha arrancado con Windows*'
+        @(Invoke-TestWatch $Burner) | Should -BeNullOrEmpty
+        @(Invoke-TestWatch $Burner $Running) | Should -BeNullOrEmpty
+        @(Invoke-TestWatch $Burner).Count | Should -Be 1
+        # With another tool there is nothing to look for.
+        @(Invoke-TestWatch $Curve) | Should -BeNullOrEmpty
+    }
+
+    It 'le basta con verlo entre lo que arranca con Windows, si está encendido' {
+        $run = @'
+function Get-Item {
+    param($LiteralPath)
+    if ($LiteralPath -notlike 'HKLM:*WOW6432Node*') { return }
+    $key = New-Object psobject
+    $key | Add-Member -MemberType ScriptMethod -Name GetValueNames -Value { 'MSIAfterburner' }
+    $key | Add-Member -MemberType ScriptMethod -Name GetValue -Value { 'C:\x\MSIAfterburner.exe /s' }
+    $key
+}
+'@
+        @(Invoke-TestWatch $Burner $run) | Should -BeNullOrEmpty
+        @(Invoke-TestWatch $Burner "$run`nfunction Get-ItemProperty { [pscustomobject]@{ MSIAfterburner = [byte[]](2, 0, 0) } }") | Should -BeNullOrEmpty
+        # Turned off in Settings or in the Task Manager.
+        @(Invoke-TestWatch $Burner "$run`nfunction Get-ItemProperty { [pscustomobject]@{ MSIAfterburner = [byte[]](3, 0, 0) } }").Count | Should -Be 1
+    }
+
+    It 'o con su tarea programada, que es como arranca de fábrica' {
+        $task = "function Get-ScheduledTask { [pscustomobject]@{ State = 'STATE'; TaskName = 'MSIAfterburner'; Actions = @([pscustomobject]@{ Execute = 'C:\x\MSIAfterburner.exe' }) } }"
+        @(Invoke-TestWatch $Burner $task.Replace('STATE', 'Ready')) | Should -BeNullOrEmpty
+        @(Invoke-TestWatch $Burner $task.Replace('STATE', 'Disabled')).Count | Should -Be 1
+    }
+
+    It 'quien la encendió con una versión anterior recibe la nueva; quien no la tiene, nada' {
+        $script:WatchFolder = Join-Path $TestDrive 'perfil'
+        Mock -ModuleName WinJuicer Get-JuicerTuneWatchDir { $script:WatchFolder }
+        $file = Join-Path $WatchFolder 'vigilar-ajuste-fino.ps1'
+        Update-JuicerTuneWatch
+        Test-Path -LiteralPath $file | Should -BeFalse
+        [void][IO.Directory]::CreateDirectory($WatchFolder)
+        [IO.File]::WriteAllText($file, '# la de antes')
+        Update-JuicerTuneWatch
+        [IO.File]::ReadAllText($file) | Should -BeExactly (Get-JuicerTuneWatchScript (Get-JuicerTunePath))
+        # Already the same: it is not written again.
+        $when = [datetime]'2026-01-01T00:00:00'
+        [IO.File]::SetLastWriteTime($file, $when)
+        Update-JuicerTuneWatch
+        [IO.File]::GetLastWriteTime($file) | Should -Be $when
     }
 }
 
@@ -848,5 +1006,26 @@ Describe 'Hardware: correcciones de la revisión' {
         @(Get-JuicerRamFindings $mods $false | Where-Object { $_.Title -like '*mismo canal*' }).Count | Should -Be 0
         $mods[1].DeviceLocator = 'Controller0-ChannelA-DIMM2'
         @(Get-JuicerRamFindings $mods $false | Where-Object { $_.Title -like '*mismo canal*' }).Count | Should -Be 1
+    }
+
+    It 'dice lo que se sabe, sin cifras de más ni consejos que se contradicen' {
+        $boost = @(Get-JuicerPowerCapFindings $null @{ AC = 0; DC = 2 } '381b4222-f694-41f0-9685-ff5bb260df2e')[0]
+        $boost.Detail | Should -Not -Match '\d\s*%'
+        $boost.Detail | Should -BeLike '*donde manda la gráfica, casi nada*'
+        (New-JuicerTurboTweak).Gain | Should -Not -Match '\d\s*%'
+        $am4 = Get-JuicerCpuTraits -Name 'AMD Ryzen 5 5600X 6-Core Processor' -Vendor 'AuthenticAMD'
+        @(Get-JuicerFirmwareFindings -Cpu $am4 -BiosDate ([datetime]'2022-03-01') -TpmVendor 'AMD' -Now ([datetime]'2026-10-01') | Where-Object { $_.Title -like 'TPM*anterior a mayo de 2022' }).Count | Should -Be 1
+        # The guide says why the voltage goes in the BIOS and not in a program of Windows.
+        @(Get-JuicerCpuTuningFindings (Get-JuicerCpuTraits -Name 'AMD Ryzen 7 5700X3D 8-Core Processor' -Vendor 'AuthenticAMD'))[0].Detail | Should -Not -BeLike '*PBO2 Tuner*'
+    }
+
+    It 'ThrottleStop no se instala: se ve si está en marcha' {
+        Mock -ModuleName WinJuicer Get-JuicerInstalledPrograms { @('7-Zip') }
+        Mock -ModuleName WinJuicer Get-CimInstance { @() }
+        $script:Open = @()
+        Mock -ModuleName WinJuicer Get-Process { $script:Open }
+        @(Get-JuicerSoftwareAudit | Where-Object { $_.Title -like 'ThrottleStop*' }).Count | Should -Be 0
+        $script:Open = @([pscustomobject]@{ Name = 'ThrottleStop' })
+        @(Get-JuicerSoftwareAudit | Where-Object { $_.Title -like 'ThrottleStop*' }).Count | Should -Be 1
     }
 }

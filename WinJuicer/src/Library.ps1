@@ -783,9 +783,9 @@ function Move-JuicerGameSettings {
                 }
                 $waiting = Move-JuicerPacerGame $old $new -Keep:$shared
                 if ($has["fps:$old"] -or $waiting) {
-                    $ac = if ((Get-JuicerFpsBackend) -eq 'rtss') { Test-JuicerRtssBlocked @{ Dir = [string]$m.Dir; ExeName = $new } } else { '' }
+                    $ac = if ((Get-JuicerFpsBackend) -eq 'rtss') { Test-JuicerRtssBlocked @{ Dir = [string]$m.Dir; Exe = [string]$m.To; ExeName = $new } } else { '' }
                     if ($ac) {
-                        New-JuicerResult @{ Id = "juego:$new"; Title = [string]$m.Name; Reboot = 'No' } 'NoAplica' "Sin tocar: tiene antitrampas ($ac): RivaTuner se inyecta y podría dar problemas; usa el limitador del propio juego."
+                        New-JuicerResult @{ Id = "juego:$new"; Title = [string]$m.Name; Reboot = 'No' } 'NoAplica' (Format-JuicerAntiCheatBlock $ac $new)
                     } elseif (-not $has["fps:$new"] -and -not (Get-JuicerGameSafe $new)) {
                         $r = Add-JuicerFpsLimit $new 0 $Monitor
                         if ($r.Outcome -eq 'Error') { throw $r.Message }
@@ -911,7 +911,7 @@ function Invoke-JuicerGameSetup {
             if ($What -in 'Recomendado', 'Fps' -and (Get-JuicerFpsBackend) -eq 'rtss') {
                 $ac = Test-JuicerRtssBlocked $g
                 if ($ac) {
-                    New-JuicerResult @{ Id = "juego:$($g.ExeName)"; Title = $g.Name; Reboot = 'No' } 'NoAplica' "Sin tocar: tiene antitrampas ($ac): RivaTuner se inyecta y podría dar problemas; usa el limitador del propio juego."
+                    New-JuicerResult @{ Id = "juego:$($g.ExeName)"; Title = $g.Name; Reboot = 'No' } 'NoAplica' (Format-JuicerAntiCheatBlock $ac $g.ExeName)
                     continue
                 }
             }

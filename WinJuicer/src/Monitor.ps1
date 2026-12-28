@@ -77,10 +77,11 @@ function ConvertFrom-JuicerEdidInfo {
                     # AMD's block: version, then minimum and maximum refresh.
                     $info.FreeSync = $true
                     if ($len -ge 7) { $info.FreeSyncMin = [int]$Edid[$x + 2]; $info.FreeSyncMax = [int]$Edid[$x + 3] }
-                } elseif ($oui -eq 0xC45DD8 -and $len -ge 11) {
-                    # HDMI Forum block: VRRmin in 6 bits, VRRmax in 10.
-                    $info.HdmiVrrMin = $Edid[$x + 6] -band 0x3F
-                    $info.HdmiVrrMax = (([int]$Edid[$x + 6] -band 0xC0) -shl 2) -bor $Edid[$x + 7]
+                } elseif ($oui -eq 0xC45DD8 -and $len -ge 10) {
+                    # HDMI Forum block: bytes 9 and 10 counting its header, as Linux and edid-decode read them.
+                    # VRRmin in 6 bits, 0 without VRR; VRRmax in 10, 0 for «up to the rate of the mode».
+                    $info.HdmiVrrMin = $Edid[$x + 5] -band 0x3F
+                    $info.HdmiVrrMax = (([int]$Edid[$x + 5] -band 0xC0) -shl 2) -bor $Edid[$x + 6]
                 }
             } elseif ($tag -eq 7 -and $len -ge 2 -and $Edid[$p] -eq 6) {
                 # HDR static metadata: bit 2 of the EOTFs is PQ, HDR10's.
@@ -93,22 +94,30 @@ function ConvertFrom-JuicerEdidInfo {
     $info
 }
 
-# Variable refresh and its range, from whichever block announced it.
+# Variable refresh and its range, from whichever block announced it. Hz is the rate the monitor runs
+# at, for the HDMI ones that only say «up to the rate of the mode». Min and Max are 0 when the range is
+# not known.
 function Get-JuicerVrrRange {
-    param([hashtable]$Info)
+    param([hashtable]$Info, [int]$Hz)
     if (-not $Info) { return $null }
     if ($Info.FreeSync -and $Info.FreeSyncMax -gt $Info.FreeSyncMin -and $Info.FreeSyncMin -gt 0) { return @{ Min = $Info.FreeSyncMin; Max = $Info.FreeSyncMax; Kind = 'FreeSync'; Trusted = $true } }
-    if ($Info.HdmiVrrMax -gt $Info.HdmiVrrMin -and $Info.HdmiVrrMin -gt 0) { return @{ Min = $Info.HdmiVrrMin; Max = $Info.HdmiVrrMax; Kind = 'HDMI 2.1 VRR' } }
+    # HDMI allows a minimum up to 48 and a maximum of 100 or more. With other figures the block is read
+    # or written wrong: there is VRR, and its range is not said.
+    $hdmiTop = if ($Info.HdmiVrrMax -gt 0) { [int]$Info.HdmiVrrMax } else { $Hz }
+    if ($Info.HdmiVrrMin -gt 0 -and $Info.HdmiVrrMin -le 48 -and $hdmiTop -gt $Info.HdmiVrrMin -and ($Info.HdmiVrrMax -eq 0 -or $Info.HdmiVrrMax -ge 100)) {
+        return @{ Min = $Info.HdmiVrrMin; Max = $hdmiTop; Kind = 'HDMI 2.1 VRR' }
+    }
     if ($Info.FreeSync -and $Info.RangeMax -gt $Info.RangeMin) { return @{ Min = $Info.RangeMin; Max = $Info.RangeMax; Kind = 'FreeSync' } }
     if ($Info.FreeSync) { return @{ Min = 0; Max = 0; Kind = 'FreeSync' } }
+    if ($Info.HdmiVrrMin -gt 0) { return @{ Min = 0; Max = 0; Kind = 'HDMI 2.1 VRR' } }
     $null
 }
 
 # The VRR top to cap the frame pacer with, or 0. Only the range from AMD's
-# FreeSync block is trusted for that: the HDMI Forum block's offsets are not
-# verified and the generic range limits often stop below modes a monitor does
-# run with VRR, and a wrong top would lower every game's rate. A top far below
-# the refresh (under 60 %) is taken as a misread, not as the range.
+# FreeSync block is trusted for that: the HDMI Forum block and the generic range
+# limits often stop below modes a monitor does run with VRR, and a wrong top
+# would lower every game's rate. A top far below the refresh (under 60 %) is
+# taken as a misread, not as the range.
 function Get-JuicerVrrTop {
     param([hashtable]$Monitor)
     if (-not $Monitor -or -not $Monitor.Vrr -or -not $Monitor.Vrr.Trusted) { return 0 }
@@ -267,7 +276,7 @@ function Get-JuicerMonitors {
         $path = ConvertTo-JuicerEdidKey $d.MonitorId
         $edid = if ($path) { Read-JuicerReg $path 'EDID' }
         $info = if ($edid) { ConvertFrom-JuicerEdidInfo ([byte[]]$edid.Value) }
-        $m = @{ Display = $d; Info = $info; Vrr = (Get-JuicerVrrRange $info); Internal = (Test-JuicerInternalDisplay ([string]$d.MonitorId) $connections) }
+        $m = @{ Display = $d; Info = $info; Vrr = (Get-JuicerVrrRange $info ([int]$d.Hz)); Internal = (Test-JuicerInternalDisplay ([string]$d.MonitorId) $connections) }
         $m.Mode = Get-JuicerMonitorMode $m
         $m.Use = Resolve-JuicerMonitorUse $m
         $m
@@ -310,9 +319,10 @@ function Format-JuicerMonitor {
 
 # What to do with this monitor, used the way its owner uses it, and this
 # graphics card. GpuVendor is NVIDIA, AMD or Intel; Games are measured games
-# (Application, Low1, AvgFps, Fps90), to say whether strobing holds.
+# (Application, Low1, AvgFps, Fps90), to say whether strobing holds. Build is Windows': Auto HDR and
+# the calibration app came with 11.
 function Get-JuicerMonitorFindings {
-    param([object[]]$Monitors, [string]$GpuVendor, [object[]]$Games = @())
+    param([object[]]$Monitors, [string]$GpuVendor, [object[]]$Games = @(), [int]$Build = 22000)
     $out = @()
     foreach ($m in $Monitors) {
         if (-not $m.Info) { continue }
@@ -345,8 +355,8 @@ function Get-JuicerMonitorFindings {
                 $out += New-JuicerFinding 'Monitor' 'Info' $title ("Lo usas con $strobe y frecuencia variable a la vez. $vrrHow Límite: $($cap.Fps) FPS. El estroboscopio sigue a cada fotograma, así que el parpadeo se nota más cuanto más bajan los FPS: mantente cerca de los Hz, y si en un juego caes a menudo muy por debajo, mejor VRR sin estrobo.")
             }
             'Estrobo' {
-                $out += New-JuicerFinding 'Monitor' 'Info' $title ("Lo usas con ${strobe}: el movimiento más nítido posible, a frecuencia fija. Para que cada destello muestre un fotograma nuevo, el límite va exacto a los Hz ($($cap.Fps) FPS) con la sincronización vertical forzada; Win Juicer lo pone así por juego. Si el juego no llega a los Hz, el estrobo enseña cada fotograma repetido como un salto.")
-                $out += New-JuicerFinding 'Monitor' 'Info' "Cómo sacarle partido $(if ($script:StrobeShortNames.Contains($i.Brand)) { "a $(Get-JuicerStrobeShortName $i.Brand)" } else { al estroboscopio })" ('El estroboscopio suele funcionar sólo a ciertas frecuencias, y a menudo no a la máxima: si la opción sale gris, baja un escalón los Hz. El overdrive, en el nivel que el monitor asocia al estrobo (normalmente el intermedio): uno alto deja imágenes dobles. Baja el brillo de la habitación, no el del monitor: el estrobo ya le quita bastante.')
+                $out += New-JuicerFinding 'Monitor' 'Info' $title ("Lo usas con ${strobe}: el movimiento más nítido posible, a frecuencia fija. Para que cada destello muestre un fotograma nuevo, el límite va exacto a los Hz ($($cap.Fps) FPS) con la sincronización vertical$(if ($GpuVendor -eq 'NVIDIA') { ' forzada; Win Juicer lo pone así por juego' } else { '; Win Juicer pone el límite, y la sincronización la activas tú en el panel de tu gráfica o en el juego' }). Si el juego no llega a los Hz, el estrobo enseña cada fotograma repetido como un salto.")
+                $out += New-JuicerFinding 'Monitor' 'Info' "Cómo sacarle partido $(if ($script:StrobeShortNames.Contains($i.Brand)) { "a $(Get-JuicerStrobeShortName $i.Brand)" } else { 'al estroboscopio' })" ('El estroboscopio suele funcionar sólo a ciertas frecuencias, y a menudo no a la máxima: si la opción sale gris, baja un escalón los Hz. El overdrive, en el nivel que el monitor asocia al estrobo (normalmente el intermedio): uno alto deja imágenes dobles. Baja el brillo de la habitación, no el del monitor: el estrobo ya le quita bastante.')
                 foreach ($g in $Games) {
                     $c = Get-JuicerFpsCap $hz 'Estrobo' $g 0 $rates
                     if ($c.Warn) { $out += New-JuicerFinding 'Monitor' 'Medio' "$($g.Application) no sostiene $hz FPS con el estroboscopio" $c.Warn }
@@ -381,7 +391,7 @@ function Get-JuicerMonitorFindings {
         }
         if ($i.Hdr10) {
             if ($oled -or $i.MaxNits -ge 600) {
-                $out += New-JuicerFinding 'Monitor' 'Info' 'HDR que merece la pena' 'Activa HDR en Configuración > Pantalla y calíbralo con la app «Calibración de HDR de Windows» (Microsoft Store). Auto HDR añade HDR a juegos que no lo tienen.'
+                $out += New-JuicerFinding 'Monitor' 'Info' 'HDR que merece la pena' $(if ($Build -ge 22000) { 'Actívalo en Configuración > Sistema > Pantalla y calíbralo con la app «Calibración de HDR de Windows» (Microsoft Store). Auto HDR se lo añade a los juegos de DirectX 11 y 12 que no lo tienen.' } else { 'Actívalo en Configuración > Sistema > Pantalla.' })
             } elseif ($i.MaxNits -gt 0) {
                 $out += New-JuicerFinding 'Monitor' 'Info' "HDR de entrada (~$($i.MaxNits) nits)" 'Con tan poco brillo y sin atenuación local, en juegos suele verse más apagado que en SDR. Déjalo desactivado salvo que te guste cómo queda.'
             }

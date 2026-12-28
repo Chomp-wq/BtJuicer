@@ -450,7 +450,7 @@ Describe 'Límites que el driver ha borrado' {
         (Format-JuicerDriftSummary @($d[0])).Title | Should -Be 'El driver borró el límite de 1 juego'
         # Mixed with something Windows undid: one line for the driver.
         $mixed = Format-JuicerDriftSummary @(@{ Title = 'Modo juego'; State = 'Pendiente' }, $d[0], $d[1])
-        $mixed.Title | Should -Be 'Windows ha deshecho 1 cambio tuyo'
+        $mixed.Title | Should -Be '1 cambio tuyo ya no está puesto'
         $mixed.Lines[-1] | Should -BeLike '· el driver borró el límite de 2 juegos: *'
         [void]$M.Backend.State.Running.Add('cs2.exe')
         @(Get-JuicerDrift | Where-Object { $_.Kind -eq 'Fps' }).Count | Should -Be 1
@@ -595,6 +595,20 @@ Describe 'Qué limita bajo un tope, y a quién se echa la culpa' {
         Get-JuicerFrameLimit @{ GpuBound = 65; AvgFps = 300 } | Should -Be ''
         Get-JuicerFrameLimit @{ AvgFps = 300 } | Should -Be ''
         Get-JuicerFrameLimit $null | Should -Be ''
+    }
+
+    It 'si el juego llega a su límite, unos fotogramas pesados no bastan para culpar al procesador' {
+        # 7 ms a frame with the processor busy 6.5 of them: over the 85 %, and still at the 142 FPS of its cap.
+        $r = Measure-JuicerFrames @(New-BoundRows -Cpu 6.5 -Gpu 3.0)
+        $r.Cap = 142
+        Get-JuicerFrameLimit $r | Should -Be ''
+        @(Get-JuicerFrameFindings $r $null 165 | Where-Object { $_.Title -like 'El procesador es el límite*' }).Count | Should -Be 0
+        # Short of its cap, it is the processor.
+        $r.Cap = 170
+        Get-JuicerFrameLimit $r | Should -Be 'CPU'
+        # And without one.
+        $r.Cap = 0
+        Get-JuicerFrameLimit $r | Should -Be 'CPU'
     }
 
     It 'los consejos no mandan Boost ni bajar la CPU a quien está bajo un tope' {
@@ -796,9 +810,9 @@ Describe 'La consola propone y pregunta' {
         Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $script:Mon }
         Mock -ModuleName WinJuicer Write-JuicerFindings { }
         Mock -ModuleName WinJuicer Update-JuicerCopy { }
-        # A closed input answers nothing: that is a no.
+        # A closed input answers nothing: that is a no, and a script has to know (2, not 0).
         Mock -ModuleName WinJuicer Read-Host { $null }
-        @(Start-Juicer -CalibrarJuego 'cs2.exe' 6>$null)[-1] | Should -Be 0
+        @(Start-Juicer -CalibrarJuego 'cs2.exe' 6>$null)[-1] | Should -Be 2
         $M.Backend.State.FpsLimits['cs2.exe'] | Should -Be 171
         @(Start-Juicer -CalibrarJuego 'cs2.exe' -Si 6>$null)[-1] | Should -Be 0
         $M.Backend.State.FpsLimits['cs2.exe'] | Should -Be 127
@@ -1005,22 +1019,28 @@ Describe 'Dónde actúa el VRR y la V-Sync del propio juego' {
         (Measure-JuicerFrames @(New-ModeRows 'Hardware: Independent Flip')).DirectPct | Should -Be 100
     }
 
-    It 'con VRR y casi todo compuesto, dice que el VRR no actúa y cómo arreglarlo' {
+    It 'con VRR y casi todo compuesto, dice que puede que el VRR no actúe y cómo arreglarlo' {
         $r = Measure-JuicerFrames @(New-ModeRows 'Composed: Flip')
         foreach ($use in 'VRR', 'EstroboSync') {
             $f = @(Get-JuicerFrameFindings $r $null 144 @() $null $use)
-            $v = @($f | Where-Object { $_.Title -like 'El VRR no está actuando en este juego*' })
+            $v = @($f | Where-Object { $_.Title -like 'Puede que el VRR no esté actuando en este juego*' })
             $v.Count | Should -Be 1
             $v[0].Severity | Should -Be 'Medio'
-            $v[0].Detail | Should -BeLike '*pantalla completa exclusiva*G-SYNC para ventana (NvVrrMode*'
+            $v[0].Detail | Should -BeLike '*pantalla completa exclusiva*«Activar para el modo ventana y pantalla completa»*'
+            $v[0].Detail | Should -Not -BeLike '*NvVrrMode*'
+            # The title says «puede que»: the end of the detail cannot be sure of it.
+            $v[0].Detail | Should -BeLike '*puede ser por esto.'
         }
+        # With G-SYNC set to act in windows too, going through the desktop does not stop it.
+        @(Get-JuicerFrameFindings $r $null 144 @() $null 'VRR' -NvVrrMode 2 | Where-Object { $_.Title -like '*VRR no est* actuando*' }).Count | Should -Be 0
+        @(Get-JuicerFrameFindings $r $null 144 @() $null 'VRR' -NvVrrMode 1 | Where-Object { $_.Title -like '*VRR no est* actuando*' }).Count | Should -Be 1
         # Without VRR, or with the frames going straight to the screen, it says nothing.
-        @(Get-JuicerFrameFindings $r $null 144 @() $null 'Fijo' | Where-Object { $_.Title -like 'El VRR no está actuando*' }).Count | Should -Be 0
-        @(Get-JuicerFrameFindings $r $null 144 | Where-Object { $_.Title -like 'El VRR no está actuando*' }).Count | Should -Be 0
+        @(Get-JuicerFrameFindings $r $null 144 @() $null 'Fijo' | Where-Object { $_.Title -like '*VRR no est* actuando*' }).Count | Should -Be 0
+        @(Get-JuicerFrameFindings $r $null 144 | Where-Object { $_.Title -like '*VRR no est* actuando*' }).Count | Should -Be 0
         $direct = Measure-JuicerFrames @(New-ModeRows 'Hardware: Independent Flip')
-        @(Get-JuicerFrameFindings $direct $null 144 @() $null 'VRR' | Where-Object { $_.Title -like 'El VRR no está actuando*' }).Count | Should -Be 0
+        @(Get-JuicerFrameFindings $direct $null 144 @() $null 'VRR' | Where-Object { $_.Title -like '*VRR no est* actuando*' }).Count | Should -Be 0
         # Exclusive fullscreen (Legacy Flip) is direct too.
-        @(Get-JuicerFrameFindings (Measure-JuicerFrames @(New-ModeRows 'Hardware: Legacy Flip')) $null 144 @() $null 'VRR' | Where-Object { $_.Title -like 'El VRR no está actuando*' }).Count | Should -Be 0
+        @(Get-JuicerFrameFindings (Measure-JuicerFrames @(New-ModeRows 'Hardware: Legacy Flip')) $null 144 @() $null 'VRR' | Where-Object { $_.Title -like '*VRR no est* actuando*' }).Count | Should -Be 0
     }
 
     It 'con VRR, V-Sync del juego en la mitad de los fotogramas y por debajo de los Hz, manda desactivarla' {
@@ -1029,12 +1049,41 @@ Describe 'Dónde actúa el VRR y la V-Sync del propio juego' {
         $v = @($f | Where-Object { $_.Title -like 'La V-Sync del propio juego está activa con VRR*' })
         $v.Count | Should -Be 1
         $v[0].Detail | Should -BeLike 'Desactiva la V-Sync del propio juego*'
+        # Only where Win Juicer forces the driver's, it is said to be there already.
+        $v[0].Detail | Should -BeLike '*activa la del panel de tu gráfica*'
+        $forced = @(Get-JuicerFrameFindings $r $null 165 @() $null 'VRR' -VSyncForced | Where-Object { $_.Title -like 'La V-Sync del propio juego*' })
+        $forced[0].Detail | Should -BeLike '*La del driver, que Win Juicer fuerza en el perfil del juego*'
         # At the refresh rate it is the sync that limits it (said already), without VRR it is not this advice, and a few frames do not count.
         $atHz = Measure-JuicerFrames @(New-ModeRows 'Hardware: Independent Flip' -Sync '1' -Tearing '0' -Frame 6.06)
         @(Get-JuicerFrameFindings $atHz $null 165 @() $null 'VRR' | Where-Object { $_.Title -like 'La V-Sync del propio juego*' }).Count | Should -Be 0
         @(Get-JuicerFrameFindings $r $null 165 @() $null 'Fijo' | Where-Object { $_.Title -like 'La V-Sync del propio juego*' }).Count | Should -Be 0
         $rare = Measure-JuicerFrames @(New-ModeRows 'Hardware: Independent Flip' -Sync '1' -Tearing '0' -Frame 8.0 -Count 100 -Mode2 'Hardware: Independent Flip' -Count2 300 | ForEach-Object { $_ })
         $rare.VSync | Should -Be 100
+    }
+
+    It 'el límite que propone para una pantalla es el mismo que pone el frame pacer' {
+        $fast = Measure-JuicerFrames @(New-ModeRows 'Hardware: Independent Flip' -Frame 5.0)
+        $over = @(Get-JuicerFrameFindings $fast $null 144 | Where-Object { $_.Title -like 'Pasa de los 144 Hz*' })
+        $over.Count | Should -Be 1
+        $over[0].Detail | Should -BeLike '*un límite a 138 FPS*'
+        $held = Measure-JuicerFrames @(New-ModeRows 'Hardware: Independent Flip' -Sync '1' -Tearing '0' -Frame 6.06)
+        $sync = @(Get-JuicerFrameFindings $held $null 165 | Where-Object { $_.Title -like 'Limitado por la sincronización vertical a 165 Hz' })
+        $sync.Count | Should -Be 1
+        $sync[0].Detail | Should -BeLike "*un límite a $((Get-JuicerFpsCap 165 'VRR').Fps) FPS*"
+    }
+
+    It 'en Windows 10 no manda activar «Optimizaciones para juegos en ventana», que no existe' {
+        $copy = Measure-JuicerFrames @(New-ModeRows 'Composed: Copy with GPU GDI')
+        $eleven = @(Get-JuicerFrameFindings $copy $null 144 -Build 26100 | Where-Object { $_.Title -like 'El juego se muestra copiando*' })
+        $eleven[0].Detail | Should -BeLike '*Optimizaciones para juegos en ventana*DirectX 10 y 11*'
+        $ten = @(Get-JuicerFrameFindings $copy $null 144 -Build 19045 | Where-Object { $_.Title -like 'El juego se muestra copiando*' })
+        $ten.Count | Should -Be 1
+        $ten[0].Detail | Should -Not -BeLike '*Optimizaciones para juegos en ventana*'
+        $ten[0].Detail | Should -BeLike '*pantalla completa*'
+        # The same in the advice of each game.
+        $tip = { param($b) @(Get-JuicerGameTips -ExeName 'otro.exe' -GpuVendor 'AMD' -Build $b | Where-Object { $_.Title -like 'Pantalla completa*' })[0] }
+        (& $tip 26100).Detail | Should -BeLike '*Optimizaciones para juegos en ventana*DirectX 10 y 11*'
+        (& $tip 19045).Detail | Should -Not -BeLike '*Optimizaciones para juegos en ventana*'
     }
 }
 
@@ -1395,3 +1444,137 @@ Describe 'Frame pacer: correcciones de la revisión' {
     }
 }
 
+# --- What it says is what happened ------------------------------------------------------------------
+
+Describe 'Quién pone la sincronización vertical' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        $M.Backend.State.FpsBackend = 'nvidia'
+        Remove-Item -LiteralPath (Get-JuicerMonitorModesPath), (Get-JuicerPacerPath), (Get-JuicerFrameHistoryPath), (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
+        $script:Mon = New-TestMonitor
+        Mock -ModuleName WinJuicer Get-JuicerMainGpuVendor { 'NVIDIA' }
+    }
+
+    It 'sólo dice que la fuerza Win Juicer donde hay driver de NVIDIA y sin modo prudente' {
+        Get-JuicerVsyncSource 'cs2.exe' | Should -Be 'Driver'
+        (Get-JuicerRecommendedFps 'cs2.exe' $Mon).Why | Should -BeLike '*sincronización vertical forzada en el driver*'
+        # RivaTuner sets the pace, and the NVIDIA profile still gets its vertical sync.
+        $M.Backend.State.FpsEngines = @('nvidia', 'rtss')
+        [void](Set-JuicerPacerEngine 'rtss' $Mon)
+        Get-JuicerVsyncSource 'cs2.exe' | Should -Be 'Driver'
+        [void](Set-JuicerPacerMinimal 'cs2.exe' $true $Mon)
+        Get-JuicerVsyncSource 'cs2.exe' | Should -Be 'Prudente'
+        Get-JuicerVsyncSource 'otro.exe' | Should -Be 'Driver'
+        $why = (Get-JuicerRecommendedFps 'cs2.exe' $Mon).Why
+        $why | Should -BeLike '*En modo prudente, la sincronización vertical se queda como la tenga el juego*'
+        $why | Should -Not -BeLike '*forzada*'
+    }
+
+    It 'sin NVIDIA manda ponerla en el panel de la gráfica, con VRR y con estroboscopio' {
+        $M.Backend.State.FpsBackend = 'rtss'
+        Get-JuicerVsyncSource | Should -Be 'Panel'
+        $vrr = (Get-JuicerRecommendedFps 'cs2.exe' $Mon).Why
+        $vrr | Should -BeLike '*Activa la sincronización vertical en el panel de tu gráfica*'
+        $vrr | Should -Not -BeLike '*forzada*'
+        $strobe = Get-JuicerFpsCap 180 'Estrobo'
+        $strobe.Fps | Should -Be 180
+        $strobe.Why | Should -BeLike '*pones tú en el panel de tu gráfica*un fotograma por destello*'
+        $strobe.Why | Should -Not -BeLike '*forzada*'
+        # Nothing forced, nothing that can make a frame wait for it.
+        (Set-JuicerPacerFps 'cs2.exe' 179 $Mon).Message | Should -Not -BeLike '*V-Sync forzada*'
+    }
+
+    It 'los consejos de cada juego dicen lo mismo' {
+        $sync = { param($by) @(Get-JuicerGameTips -ExeName 'cs2.exe' -GpuVendor 'NVIDIA' -Use 'VRR' -Hz 180 -VSyncBy $by | Where-Object { $_.Title -like 'Sincronización vertical del juego*' })[0].Detail }
+        (& $sync 'Driver') | Should -BeLike '*Win Juicer la fuerza en el perfil de NVIDIA*'
+        (& $sync 'Prudente') | Should -BeLike '*en modo prudente Win Juicer no la toca*'
+        (& $sync 'Panel') | Should -BeLike '*actívala en el panel de tu gráfica*'
+    }
+}
+
+Describe 'El ritmo calibrado, dicho según lo que pasó con él' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        $M.Backend.State.FpsBackend = 'nvidia'
+        Remove-Item -LiteralPath (Get-JuicerMonitorModesPath), (Get-JuicerPacerPath), (Get-JuicerFrameHistoryPath), (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
+        $script:Mon = New-TestMonitor
+        $script:CalSig = Get-JuicerLimitSignature $Mon
+        Mock -ModuleName WinJuicer Get-JuicerMainGpuVendor { 'NVIDIA' }
+        [void](Add-JuicerFpsLimit 'cs2.exe' 0 $Mon)
+    }
+
+    It 'con el juego abierto, al cerrarlo; y si no se pudo, lo dice con su motivo' {
+        $prop = @{ Exe = 'cs2.exe'; Old = 171; New = 127; Action = 'Bajar'; Why = 'baja'; Signature = $CalSig; Fingerprint = @{} }
+        [void]$M.Backend.State.Running.Add('cs2.exe')
+        $wait = @(Save-JuicerPacerCalibration $prop $Mon)[0]
+        $wait.Outcome | Should -Be 'Pendiente'
+        $wait.Title | Should -Be 'Calibrado: de 171 a 127 FPS, al cerrar el juego'
+        $wait.Detail | Should -BeLike 'baja cs2.exe está abierto*'
+        $M.Backend.State.Running.Clear()
+        Mock -ModuleName WinJuicer Add-JuicerFpsLimit { New-JuicerResult @{ Id = 'fps:cs2.exe'; Title = 'x'; Reboot = 'No' } 'Error' 'El driver no contesta.' }
+        $bad = @(Save-JuicerPacerCalibration $prop $Mon)[0]
+        $bad.Outcome | Should -Be 'Error'
+        $bad.Severity | Should -Be 'Medio'
+        $bad.Title | Should -Be 'No se pudo poner el ritmo de 127 FPS'
+        $bad.Detail | Should -BeLike 'El driver no contesta.*'
+    }
+
+    It 'al deshacer una subida, dice si espera a que cierres el juego o si no se pudo' {
+        $prop = @{ Exe = 'cs2.exe'; Old = 130; New = 171; Action = 'Subir'; Why = 'sube'; Signature = $CalSig; Fingerprint = @{} }
+        $state = Read-JuicerPacer
+        Set-JuicerCalibrationEntry $state 'cs2.exe' $CalSig @{ Fps = 130; Why = 'antes'; Signature = $CalSig; Date = '2026-01-01T10:00:00' }
+        Save-JuicerPacer $state
+        [void](Save-JuicerPacerCalibration $prop $Mon)
+        $M.Backend.State.FpsLimits['cs2.exe'] | Should -Be 171
+        $off = Measure-JuicerFrames @(New-PacedRows ([double[]](@(10.0) * 400)) 8.0)
+        $off.Date = (Get-Date).ToString('s')
+        Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { New-JuicerFinding 'Juego: cs2.exe' 'Info' 'medida' }
+        Mock -ModuleName WinJuicer Get-JuicerPreviousFrameResult { $off }.GetNewClosure()
+        [void]$M.Backend.State.Running.Add('cs2.exe')
+        $v = Invoke-JuicerPacerVerify $prop -Monitor $Mon
+        $v.Decision.Action | Should -Be 'Revertir'
+        $v.Findings[-1].Title | Should -Be 'Subida no confirmada: se vuelve a 130 FPS al cerrar el juego'
+        Mock -ModuleName WinJuicer Add-JuicerFpsLimit { throw 'el driver no contesta' }
+        $off.Date = (Get-Date).ToString('s')
+        $w = Invoke-JuicerPacerVerify $prop -Monitor $Mon
+        $w.Findings[-1].Severity | Should -Be 'Alto'
+        $w.Findings[-1].Title | Should -Be 'Subida no confirmada, y no se pudo volver a 130 FPS'
+        $w.Findings[-1].Detail | Should -BeLike '*el driver no contesta*'
+    }
+
+    It 'elegir la prioridad que ya tenía no borra la calibración; cambiarla sí, y lo dice' {
+        $state = Read-JuicerPacer
+        Set-JuicerCalibrationEntry $state 'cs2.exe' $CalSig @{ Fps = 150; Why = 'x'; Signature = $CalSig; Date = '2026-01-01T10:00:00' }
+        Save-JuicerPacer $state
+        $same = Set-JuicerPacerPriority 'cs2.exe' 'Fluidez' $Mon
+        (Get-JuicerCalibrationEntry (Read-JuicerPacer) 'cs2.exe' $CalSig).Fps | Should -Be 150
+        $same.Message | Should -Not -BeLike '*vuelve a calibrar*'
+        $other = Set-JuicerPacerPriority 'cs2.exe' 'Latencia' $Mon
+        Get-JuicerCalibrationEntry (Read-JuicerPacer) 'cs2.exe' $CalSig | Should -BeNullOrEmpty
+        $other.Message | Should -BeLike '*Se ha borrado su calibración*vuelve a calibrar*'
+    }
+}
+
+Describe 'Qué juegos tienen Reflex o Anti-Lag 2' {
+    It 'PUBG no sale como que lo tiene, y a un juego conocido sin él se le dice que lo busque' {
+        $pubg = @(Get-JuicerGameTips -ExeName 'tslgame.exe' -GpuVendor 'NVIDIA')
+        @($pubg | Where-Object { $_.Title -eq 'NVIDIA Reflex: actívalo' }).Count | Should -Be 0
+        @($pubg | Where-Object { $_.Title -eq 'Si tiene NVIDIA Reflex, actívalo' }).Count | Should -Be 1
+        # Known not to have it: its own note says so.
+        @(Get-JuicerGameTips -ExeName 'league of legends.exe' -GpuVendor 'NVIDIA' | Where-Object { $_.Title -like '*NVIDIA Reflex*' }).Count | Should -Be 0
+    }
+
+    It 'VALORANT y Dota 2 traen Anti-Lag 2' {
+        foreach ($exe in 'cs2.exe', 'dota2.exe', 'valorant-win64-shipping.exe', 'ghostoftsushima.exe') {
+            @(Get-JuicerGameTips -ExeName $exe -GpuVendor 'AMD' | Where-Object { $_.Title -like 'AMD Anti-Lag 2*' }).Count | Should -Be 1 -Because $exe
+        }
+    }
+
+    It 'la cola de fotogramas a 1 no se vende como si valiera en DirectX 12 y Vulkan' {
+        $t = New-JuicerFpsLimitTweak 'cs2.exe' 171
+        $t.What | Should -BeLike '*la cola de fotogramas más corta (en DirectX 9 y 11)*'
+        $t.What | Should -Not -BeLike '*sin cola de fotogramas*'
+        $t.What | Should -BeLike '*con RivaTuner, mientras esté abierto*'
+        @(Get-JuicerGameTips -ExeName 'otro.exe' -GpuVendor 'NVIDIA' | Where-Object { $_.Title -eq 'Si tiene NVIDIA Reflex, actívalo' })[0].Detail | Should -BeLike '*ayuda en DirectX 9 y 11*'
+    }
+}

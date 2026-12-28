@@ -750,7 +750,7 @@ Describe 'Antes y después' {
         $f = @(Compare-JuicerMetrics $before $after)
         $f[0].Title | Should -BeLike 'Comparado con la medida del*'
         # One boot on each side: the figures, and no verdict (Diagnostico.Tests.ps1 has the rest).
-        @($f | Where-Object { $_.Title -like 'Arranque completo: 42,0 s → 30,0 s (−12,0 s)' -or $_.Title -like 'Arranque completo: 42.0 s → 30.0 s (−12.0 s)' })[0].Severity | Should -Be 'Info'
+        @($f | Where-Object { $_.Title -like 'Arranque: 42,0 s → 30,0 s (−12,0 s)' -or $_.Title -like 'Arranque: 42.0 s → 30.0 s (−12.0 s)' })[0].Severity | Should -Be 'Info'
         @($f | Where-Object { $_.Title -like 'Programas, tareas*' })[0].Severity | Should -Be 'Ok'
         @($f | Where-Object { $_.Title -like 'Espacio libre*' })[0].Severity | Should -Be 'Ok'
         # Just switched on in one and hours later in the other: these three cannot be judged.
@@ -921,7 +921,8 @@ Describe 'Monitor' {
                 $e[$i] = (3 -shl 5) -bor $blk.Count; for ($k = 0; $k -lt $blk.Count; $k++) { $e[$i + 1 + $k] = $blk[$k] }; $i += 1 + $blk.Count
             }
             if ($HdmiVrr.Count -eq 2) {
-                $blk = @(0xD8, 0x5D, 0xC4, 0x01, 0x78, 0x80, 0x00, 0x30, 0x00, ((($HdmiVrr[1] -shr 8) -shl 6) -bor $HdmiVrr[0]), ($HdmiVrr[1] -band 0xFF))
+                # OUI, version, TMDS rate, SCDC, FRL and latency, 4:2:0; then VRRmin with the top bits of VRRmax, and VRRmax.
+                $blk = @(0xD8, 0x5D, 0xC4, 0x01, 0x78, 0x80, 0x60, 0x00, ((($HdmiVrr[1] -shr 8) -shl 6) -bor $HdmiVrr[0]), ($HdmiVrr[1] -band 0xFF))
                 $e[$i] = (3 -shl 5) -bor $blk.Count; for ($k = 0; $k -lt $blk.Count; $k++) { $e[$i + 1 + $k] = $blk[$k] }; $i += 1 + $blk.Count
             }
             if ($HdrLum -gt 0) {
@@ -961,6 +962,48 @@ Describe 'Monitor' {
 
         Get-JuicerVrrRange (ConvertFrom-JuicerEdidInfo (New-TestEdid -NoCta)) | Should -BeNullOrEmpty
         ConvertFrom-JuicerEdidInfo ([byte[]]::new(128)) | Should -BeNullOrEmpty
+    }
+
+    It 'el rango del VRR de HDMI: con máximo, hasta los Hz del modo, o sin cifras si son imposibles' {
+        $range = {
+            param([int[]]$Said, [int]$Hz)
+            $r = Get-JuicerVrrRange (ConvertFrom-JuicerEdidInfo (New-TestEdid -Vendor 'GSM' -Name 'OLED48C1' -AmdVsdb @() -HdmiVrr $Said)) $Hz
+            if ($r) { "$($r.Kind) $($r.Min)-$($r.Max)" } else { 'sin VRR' }
+        }
+        & $range @(48, 120) 120 | Should -Be 'HDMI 2.1 VRR 48-120'
+        # VRRmax 0 is valid: up to the rate of the mode.
+        & $range @(40, 0) 144 | Should -Be 'HDMI 2.1 VRR 40-144'
+        & $range @(40, 0) 0 | Should -Be 'HDMI 2.1 VRR 0-0'
+        # Nothing over 48 at the bottom nor under 100 at the top exists: the figures are not shown.
+        & $range @(60, 120) 120 | Should -Be 'HDMI 2.1 VRR 0-0'
+        & $range @(40, 90) 120 | Should -Be 'HDMI 2.1 VRR 0-0'
+        & $range @(0, 0) 120 | Should -Be 'sin VRR'
+        # It informs; the rate is still not lowered with it.
+        $m = New-TestMonitor (New-TestEdid -Vendor 'GSM' -Name 'OLED48C1' -AmdVsdb @() -HdmiVrr @(48, 120)) 144
+        Get-JuicerVrrTop $m | Should -Be 0
+        (Format-JuicerMonitor $m) | Should -BeLike '*HDMI 2.1 VRR 48–120 Hz con LFC*'
+        $m.Vrr = @{ Min = 0; Max = 0; Kind = 'HDMI 2.1 VRR' }
+        (Format-JuicerMonitor $m) | Should -BeLike '*HDMI 2.1 VRR'
+        @(Get-JuicerMonitorFindings @($m) 'NVIDIA' | Where-Object { $_.Title -like 'Por debajo de*' }).Count | Should -Be 0
+    }
+
+    It 'con el estroboscopio de una marca sin nombre propio también hay consejos' {
+        $m = New-TestMonitor (New-TestEdid -Vendor 'KTC' -Name 'H27T22') 165
+        $m.Mode = 'Estrobo'
+        $f = @(Get-JuicerMonitorFindings @($m) 'NVIDIA')
+        @($f | Where-Object { $_.Title -eq 'Cómo sacarle partido al estroboscopio' }).Count | Should -Be 1
+        # Only NVIDIA's driver lets Win Juicer force vertical sync.
+        $f[0].Detail | Should -BeLike '*vertical forzada*'
+        $amd = @(Get-JuicerMonitorFindings @($m) 'AMD')[0].Detail
+        $amd | Should -Not -BeLike '*forzada*'
+        $amd | Should -BeLike '*panel de tu gráfica o en el juego*'
+    }
+
+    It 'el HDR se explica según la versión de Windows' {
+        $m = New-TestMonitor (New-TestEdid -Vendor 'GSM' -Name 'OLED48C1' -AmdVsdb @() -HdmiVrr @(48, 120) -HdrLum 120) 120
+        $hdr = { param($Build) @(Get-JuicerMonitorFindings @($m) 'NVIDIA' @() $Build | Where-Object { $_.Title -eq 'HDR que merece la pena' })[0].Detail }
+        & $hdr 19045 | Should -Be 'Actívalo en Configuración > Sistema > Pantalla.'
+        & $hdr 22631 | Should -BeLike '*Calibración de HDR de Windows*Auto HDR*DirectX 11 y 12*'
     }
 
     It 'da los pasos según la gráfica y lo que tiene el monitor' {
@@ -2213,6 +2256,7 @@ Describe 'Protección y Brave' {
         $bad.Count | Should -Be 1
         $bad[0].Title | Should -Be 'Brave está abierto desde antes de la protección'
         $bad[0].Detail | Should -BeLike '*junto al reloj*'
+        $bad[0].Detail | Should -Not -BeLike '*los cierra del todo*'
     }
 
     It 'la comprobación: una VPN se lleva el tráfico, y Windows abre la web sin filtrar' {
@@ -2238,10 +2282,58 @@ Describe 'Protección y Brave' {
         $c = @(Get-JuicerShieldCheck)
         ($c | Where-Object { $_.Title -like 'Sin conexión*' }).Ok | Should -BeNullOrEmpty
         @($c | Where-Object { $_.Ok -eq $false }) | Should -BeNullOrEmpty
+        # And the whole says so, instead of «funciona».
+        $v = Get-JuicerShieldVerdict $c
+        $v.Ok | Should -BeNullOrEmpty
+        $v.Ok | Should -Not -Be $false
+        $v.Title | Should -BeLike 'No se ha podido comprobar*'
+        $v.End | Should -BeLike 'La protección sigue puesta*'
+    }
+
+    It 'la comprobación: funciona sólo si contestan Windows y el filtro, y los dos bloquean' {
+        [void](Enable-JuicerShield)
+        $M.Backend.State.Route = @{ Name = 'Ethernet'; Description = 'Realtek'; Virtual = $false; Servers = @('185.228.168.168') }
+        $filterKey = 'pornhub.com|185.228.168.168'
+        $windowsKey = 'pornhub.com|'
+        # Only one of the two answers: no leak, and nothing proven.
+        foreach ($silent in @(@($filterKey, 'Windows no ha tenido respuesta*'), @($windowsKey, 'El servidor del filtro no ha contestado*'))) {
+            $M.Backend.State.Resolve.Clear()
+            $M.Backend.State.Resolve[$silent[0]] = 'NXDOMAIN'
+            $c = @(Get-JuicerShieldCheck)
+            $probe = @($c | Where-Object { $_.Key -eq 'Prueba' })
+            $probe.Count | Should -Be 1
+            $probe[0].Title | Should -Be 'No se pudo hacer la prueba con una web para adultos'
+            $probe[0].Detail | Should -BeLike $silent[1]
+            (Get-JuicerShieldVerdict $c).Title | Should -BeLike 'No se ha podido comprobar*'
+        }
+        # The filter itself lets it through: not proven either.
+        $M.Backend.State.Resolve[$filterKey] = @('66.254.114.41')
+        $M.Backend.State.Resolve[$windowsKey] = @('66.254.114.41')
+        (Get-JuicerShieldVerdict @(Get-JuicerShieldCheck)).Title | Should -BeLike 'No se ha podido comprobar*'
+        # Windows opens it although the filter does not answer: that is a hole, and it is said.
+        $M.Backend.State.Resolve.Remove($filterKey)
+        $v = Get-JuicerShieldVerdict @(Get-JuicerShieldCheck)
+        $v.Ok | Should -Be $false
+        $v.Title | Should -Be 'La protección tiene 1 problema'
+        # Both answer and both block.
+        $M.Backend.State.Resolve[$filterKey] = 'NXDOMAIN'
+        $M.Backend.State.Resolve[$windowsKey] = @('0.0.0.0')
+        $v = Get-JuicerShieldVerdict @(Get-JuicerShieldCheck)
+        $v.Ok | Should -BeTrue
+        $v.Title | Should -Be 'La protección funciona'
+    }
+
+    It 'al bloquear una web dice qué nombres cierra; con X, Reddit y Tumblr no hace falta' {
+        Get-JuicerShieldBlockNotice @('https://ejemplo.com/foto') | Should -Be 'Se bloquean ejemplo.com y www.ejemplo.com. Si la web usa otras direcciones, como m.ejemplo.com, añádelas también.'
+        Get-JuicerShieldBlockNotice @('m.ejemplo.com') | Should -BeLike 'Se bloquean m.ejemplo.com y www.m.ejemplo.com.*como ejemplo.com, añádelas*'
+        Get-JuicerShieldBlockNotice @('X', 'uno.com', 'dos.com') | Should -BeLike 'Se bloquean uno.com, www.uno.com, dos.com y www.dos.com.*'
+        Get-JuicerShieldBlockNotice @('reddit', 'no es una web') | Should -Be ''
     }
 
     It 'por línea de órdenes: 0 si funciona, 1 si no' {
         [void](Enable-JuicerShield)
+        $M.Backend.State.Resolve['pornhub.com|185.228.168.168'] = 'NXDOMAIN'
+        $M.Backend.State.Resolve['pornhub.com|'] = 'NXDOMAIN'
         [void]$M.Backend.State.Browsers.Add(@{ Name = 'chrome'; Started = (Get-Date).AddDays(-1) })
         @(Start-Juicer -ProteccionAdultos Comprobar 6>$null)[-1] | Should -Be 1
         $M.Backend.State.Browsers.Clear()

@@ -84,18 +84,46 @@ Describe 'El servicio de telemetría en Windows 10 (ESU)' {
 Describe 'Textos que no prometen de más' {
     BeforeEach { $null = New-CatalogMachine }
 
-    It 'los reinicios: los reduce, no los impide, y no cambia cómo se instalan las actualizaciones' {
+    It 'los reinicios: dice las horas en las que no los hay y en las que sí puede haberlos' {
         $t = Find-JuicerTweak 'update.reinicio'
-        $t.Title | Should -Not -BeLike 'Sin reinicios*'
-        $t.Gain | Should -Not -BeLike '*Ninguna partida*'
-        $t.Gain | Should -BeLike '*No los impide del todo*'
-        foreach ($laptop in $true, $false) {
-            (Get-JuicerAdvice (New-CatalogHw -Laptop $laptop))['update.reinicio'].Reason | Should -BeLike '*del todo*' -Because "portátil: $laptop"
-        }
-        (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
-        Read-JuicerReg "$Wu\AU" 'AUOptions' | Should -BeNullOrEmpty
-        (Undo-JuicerTweak 'update.reinicio').Outcome | Should -Be 'Deshecho'
-        Read-JuicerReg "$Wu\AU" 'NoAutoRebootWithLoggedOnUsers' | Should -BeNullOrEmpty
+        $t.Title | Should -BeLike '*entre las 8:00 y las 2:00'
+        $t.Cost | Should -BeLike 'De 2:00 a 8:00 sí puede reiniciar*'
+    }
+
+    It 'lo que decían de más ya no está: <Id>, «<Gone>»' -ForEach @(
+        @{ Id = 'fondo.edge'; Gone = '300 MB' }
+        @{ Id = 'fondo.recall'; Gone = 'mientras juegas' }
+        @{ Id = 'fondo.servicios'; Gone = 'arrancan siempre' }
+        @{ Id = 'red.nagle'; Gone = 'World of Warcraft' }
+        @{ Id = 'red.nagle'; Gone = 'algoritmo de Nagle' }
+        @{ Id = 'privacidad.actividad'; Gone = 'a tu cuenta' }
+        @{ Id = 'privacidad.ubicacion'; Gone = 'puede saber dónde estás' }
+        @{ Id = 'privacidad.copilot'; Gone = 'en memoria' }
+        @{ Id = 'reparar.update'; Gone = 'impide que se instale nada' }
+        @{ Id = 'seguridad.hipervisor'; Gone = 'VBS entero' }
+        @{ Id = 'juegos.modo'; Gone = 'Comprueba' }
+        @{ Id = 'comp.sandbox'; Gone = 'sin riesgo' }
+        @{ Id = 'pref.galeria'; Gone = 'no lee tus fotos' }
+        @{ Id = 'energia.plan'; Gone = 'Elimina' }
+    ) {
+        $t = Find-JuicerTweak $Id
+        ('{0} {1} {2} {3}' -f $t.Title, $t.What, $t.Gain, $t.Cost) | Should -Not -BeLike "*$Gone*"
+    }
+
+    It 'lo que faltaba decir ya se dice: <Id>' -ForEach @(
+        @{ Id = 'fondo.recall'; Field = 'Cost'; Said = '*borra las instantáneas*' }
+        @{ Id = 'fondo.recall'; Field = 'Gain'; Said = '*Copilot+*' }
+        @{ Id = 'ui.busqueda'; Field = 'Cost'; Said = '*Explorador*' }
+        @{ Id = 'comp.wsl'; Field = 'Cost'; Said = '*«No arrancar el hipervisor de Windows»*deshazlo antes*' }
+        @{ Id = 'comp.sandbox'; Field = 'Cost'; Said = '*tu red y tu portapapeles*deshazlo antes*' }
+        @{ Id = 'comp.hyperv'; Field = 'Cost'; Said = '*deshazlo antes*' }
+        @{ Id = 'pref.rutaslargas'; Field = 'Gain'; Said = '*El Explorador de Windows sigue con su límite*' }
+        @{ Id = 'reparar.update'; Field = 'What'; Said = '*tareas programadas*' }
+        @{ Id = 'juegos.grabacion'; Field = 'Gain'; Said = 'Windows la trae apagada*' }
+    ) {
+        (Find-JuicerTweak $Id)[$Field] | Should -BeLike $Said
+        # The name the components quote is the one the other tweak has.
+        (Find-JuicerTweak 'seguridad.hipervisor').Title | Should -Be 'No arrancar el hipervisor de Windows'
     }
 
     It 'la reserva multimedia no va en ningún perfil y avisa de los chasquidos' {
@@ -133,6 +161,168 @@ Describe 'Textos que no prometen de más' {
         $myth = @(Get-JuicerMyths | Where-Object { $_.Title -like '*DNS*' })[0]
         $myth.Why | Should -Not -BeLike '*pero por privacidad*'
         $myth.Why | Should -BeLike '*sin cifrar*'
+    }
+}
+
+Describe 'Windows no reinicia solo entre las 8:00 y las 2:00' {
+    BeforeEach {
+        $script:M = New-CatalogMachine
+        # The journal of whoever applied it when it wrote NoAutoRebootWithLoggedOnUsers.
+        function Set-OldRestartRecipe {
+            $created = Get-JuicerMissingKeys "$script:Wu\AU"
+            Write-JuicerReg "$script:Wu\AU" 'NoAutoRebootWithLoggedOnUsers' 'DWord' 1
+            $id = "reg|$($script:Wu.ToLowerInvariant())\au|noautorebootwithloggedonusers"
+            Save-JuicerJournal @(@{
+                    Id = 'update.reinicio'; Title = 'Menos reinicios automáticos con la sesión abierta'; Category = 'Actualizaciones'; Reboot = 'No'; AppliedAt = '2026-01-01T00:00:00'; Recipe = @($id)
+                    Actions = @(@{ Type = 'Registry'; Id = $id; Path = "$script:Wu\AU"; Name = 'NoAutoRebootWithLoggedOnUsers'; Old = $null; CreatedKeys = $created })
+                })
+        }
+    }
+
+    It 'pone las horas activas, sin nada más, y deshacer no deja rastro' {
+        $before = Get-MachineSnapshot $M
+        $t = Find-JuicerTweak 'update.reinicio'
+        (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
+        (Read-JuicerReg $Wu 'SetActiveHours').Value | Should -Be 1
+        (Read-JuicerReg $Wu 'ActiveHoursStart').Value | Should -Be 8
+        (Read-JuicerReg $Wu 'ActiveHoursEnd').Value | Should -Be 2
+        Test-JuicerRegKey "$Wu\AU" | Should -BeFalse
+        (Get-JuicerTweakState $t).State | Should -Be 'Aplicado'
+        @(Get-JuicerDrift).Count | Should -Be 0
+        (Undo-JuicerTweak 'update.reinicio').Outcome | Should -Be 'Deshecho'
+        Get-MachineSnapshot $M | Should -Be $before
+    }
+
+    It 'quita la directiva que las dejaría sin efecto, y deshacer la devuelve' {
+        Write-JuicerReg "$Wu\AU" 'NoAutoRebootWithLoggedOnUsers' 'DWord' 1
+        $before = Get-MachineSnapshot $M
+        (Invoke-JuicerTweak (Find-JuicerTweak 'update.reinicio')).Outcome | Should -Be 'Aplicado'
+        Read-JuicerReg "$Wu\AU" 'NoAutoRebootWithLoggedOnUsers' | Should -BeNullOrEmpty
+        (Undo-JuicerTweak 'update.reinicio').Outcome | Should -Be 'Deshecho'
+        Get-MachineSnapshot $M | Should -Be $before
+    }
+
+    It 'a quien lo aplicó con la receta anterior se le ofrece lo nuevo, y deshacer vuelve a lo del principio' {
+        $before = Get-MachineSnapshot $M
+        Set-OldRestartRecipe
+        $d = @(Get-JuicerDrift)
+        $d.Count | Should -Be 1
+        $d[0].Kind | Should -Be 'Ampliado'
+        # Not «ya no está puesto»: nobody undid anything.
+        (Format-JuicerDriftSummary $d).Title | Should -Be '1 ajuste que ya tenías ahora puede cambiar algo más'
+        (Invoke-JuicerTweak (Find-JuicerTweak 'update.reinicio')).Outcome | Should -Be 'Aplicado'
+        Read-JuicerReg "$Wu\AU" 'NoAutoRebootWithLoggedOnUsers' | Should -BeNullOrEmpty
+        (Read-JuicerReg $Wu 'ActiveHoursEnd').Value | Should -Be 2
+        @(Get-JuicerDrift).Count | Should -Be 0
+        # The old policy comes back: now it is something that was put out of place.
+        Write-JuicerReg "$Wu\AU" 'NoAutoRebootWithLoggedOnUsers' 'DWord' 1
+        $back = @(Get-JuicerDrift)
+        $back.Count | Should -Be 1
+        $back[0].Kind | Should -Not -Be 'Ampliado'
+        (Undo-JuicerTweak 'update.reinicio').Outcome | Should -Be 'Deshecho'
+        Get-MachineSnapshot $M | Should -Be $before
+        (Read-JuicerJournal).Count | Should -Be 0
+    }
+
+    It 'la receta anterior se deshace también sin haber puesto la nueva' {
+        $before = Get-MachineSnapshot $M
+        Set-OldRestartRecipe
+        (Undo-JuicerTweak 'update.reinicio').Outcome | Should -Be 'Deshecho'
+        Get-MachineSnapshot $M | Should -Be $before
+    }
+
+    It 'en Windows Home no aplica y dice dónde ponerlo a mano, y lo que ya se aplicó se deshace' {
+        $before = Get-MachineSnapshot $M
+        Set-OldRestartRecipe
+        Write-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID' 'String' 'Core'
+        $s = Get-JuicerTweakState (Find-JuicerTweak 'update.reinicio')
+        $s.State | Should -Be 'NoAplica'
+        $s.Reason | Should -BeLike '*Home*Configuración > Windows Update*'
+        @(Get-JuicerDrift).Count | Should -Be 0
+        (Undo-JuicerTweak 'update.reinicio').Outcome | Should -Be 'Deshecho'
+        Remove-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID'
+        Get-MachineSnapshot $M | Should -Be $before
+        $homePc = New-CatalogHw
+        $homePc.Home = $true
+        (Get-JuicerAdvice $homePc)['update.reinicio'].Verdict | Should -Be 'NoRecomendado'
+        (Get-JuicerAdvice (New-CatalogHw))['update.reinicio'].Verdict | Should -Be 'Recomendado'
+        (Get-JuicerAdvice (New-CatalogHw -Laptop $true))['update.reinicio'].Verdict | Should -Be 'Opcional'
+    }
+}
+
+Describe 'El atajo de las teclas especiales' {
+    BeforeEach {
+        $script:M = New-CatalogMachine
+        $script:Sticky = 'HKCU\Control Panel\Accessibility\StickyKeys'
+        # The journal of whoever applied it when it wrote 506, 122 and 58 over anything. Old is what
+        # each one had: a string, or nothing.
+        function Set-OldKeysRecipe {
+            param([hashtable]$Old = @{})
+            $wrote = [ordered]@{ 'StickyKeys' = '506'; 'Keyboard Response' = '122'; 'ToggleKeys' = '58' }
+            $taken = @(foreach ($n in $wrote.Keys) {
+                    $path = "HKCU\Control Panel\Accessibility\$n"
+                    Write-JuicerReg $path 'Flags' 'String' $wrote[$n]
+                    @{ Type = 'Registry'; Id = "reg|$($path.ToLowerInvariant())|flags"; Path = $path; Name = 'Flags'; Old = $(if ($Old[$n]) { @{ Kind = 'String'; Value = $Old[$n] } } else { $null }); CreatedKeys = @() }
+                })
+            Save-JuicerJournal @(@{ Id = 'juegos.teclas'; Title = 'Teclas'; Category = 'Juegos'; Reboot = 'Sesion'; AppliedAt = '2026-01-01T00:00:00'; Recipe = @($taken | ForEach-Object { $_.Id }); Actions = $taken })
+        }
+        function Get-Flag {
+            param([string]$Name = 'StickyKeys')
+            [string](Read-JuicerReg "HKCU\Control Panel\Accessibility\$Name" 'Flags').Value
+        }
+    }
+
+    It 'quita sólo el atajo: quien usa las teclas especiales las conserva, y deshacer devuelve su número' {
+        Write-JuicerReg $Sticky 'Flags' 'String' '511'
+        $t = Find-JuicerTweak 'juegos.teclas'
+        (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
+        Get-Flag | Should -Be '507'
+        # Never written: from the number Windows ships.
+        Get-Flag 'Keyboard Response' | Should -Be '122'
+        Get-Flag 'ToggleKeys' | Should -Be '58'
+        (Get-JuicerTweakState $t).State | Should -Be 'Aplicado'
+        (Undo-JuicerTweak 'juegos.teclas').Outcome | Should -Be 'Deshecho'
+        Get-Flag | Should -Be '511'
+        Read-JuicerReg 'HKCU\Control Panel\Accessibility\ToggleKeys' 'Flags' | Should -BeNullOrEmpty
+    }
+
+    It 'con el atajo ya apagado, del modo que sea, no hay nada que hacer' {
+        Write-JuicerReg $Sticky 'Flags' 'String' '3'
+        Write-JuicerReg 'HKCU\Control Panel\Accessibility\Keyboard Response' 'Flags' 'String' '122'
+        Write-JuicerReg 'HKCU\Control Panel\Accessibility\ToggleKeys' 'Flags' 'String' '59'
+        (Invoke-JuicerTweak (Find-JuicerTweak 'juegos.teclas')).Outcome | Should -Be 'YaEstaba'
+        Get-Flag | Should -Be '3'
+    }
+
+    It 'a quien la receta anterior le apagó la función se le ofrece devolverla sin deshacer el ajuste' {
+        Set-OldKeysRecipe @{ 'StickyKeys' = '511' }
+        $t = Find-JuicerTweak 'juegos.teclas'
+        (Get-JuicerTweakState $t).State | Should -Be 'Parcial'
+        $d = @(Get-JuicerDrift)
+        $d.Count | Should -Be 1
+        $d[0].Kind | Should -Be 'Ampliado'
+        (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
+        Get-Flag | Should -Be '507'
+        Get-Flag 'ToggleKeys' | Should -Be '58'
+        @(Get-JuicerDrift).Count | Should -Be 0
+        # Switching it off afterwards is their choice, not something left to correct.
+        Write-JuicerReg $Sticky 'Flags' 'String' '506'
+        (Get-JuicerTweakState $t).State | Should -Be 'Aplicado'
+        (Undo-JuicerTweak 'juegos.teclas').Outcome | Should -Be 'Deshecho'
+        Get-Flag | Should -Be '511'
+        Read-JuicerReg 'HKCU\Control Panel\Accessibility\ToggleKeys' 'Flags' | Should -BeNullOrEmpty
+    }
+
+    It 'a los demás la receta anterior les vale, y si el atajo vuelve se dice que se ha deshecho' {
+        Set-OldKeysRecipe @{ 'StickyKeys' = '510' }
+        (Get-JuicerTweakState (Find-JuicerTweak 'juegos.teclas')).State | Should -Be 'Aplicado'
+        @(Get-JuicerDrift).Count | Should -Be 0
+        Write-JuicerReg $Sticky 'Flags' 'String' '510'
+        $d = @(Get-JuicerDrift)
+        $d.Count | Should -Be 1
+        $d[0].Kind | Should -Not -Be 'Ampliado'
+        (Undo-JuicerTweak 'juegos.teclas').Outcome | Should -Be 'Deshecho'
+        Get-Flag | Should -Be '510'
     }
 }
 
@@ -252,6 +442,41 @@ Describe 'Los demás restos de otras guías' {
         Write-JuicerReg $Ip6 'DisabledComponents' 'DWord' 32
         (Invoke-JuicerTweak (Find-JuicerTweak 'reparar.ipv6')).Outcome | Should -Be 'YaEstaba'
         (Read-JuicerReg $Ip6 'DisabledComponents').Value | Should -Be 32
+    }
+
+    It 'IPv6 quitado en todos los adaptadores conectados: se vuelve a marcar, y deshacer lo quita' {
+        $m = New-WiredMachine
+        foreach ($a in $m.Backend.State.Adapters) { $a.Ipv6 = $false }
+        $t = Find-JuicerTweak 'reparar.ipv6'
+        (Get-JuicerTweakState $t).State | Should -Be 'Parcial'
+        (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
+        @($m.Backend.State.Adapters | Where-Object { $_.Ipv6 }).Count | Should -Be 2
+        (Get-JuicerTweakState $t).State | Should -Be 'Aplicado'
+        # The USB one is gone by then: the other still goes back, and the undo is not left half done.
+        [void]$m.Backend.State.RemovedAdapters.Add($WifiGuid)
+        (Undo-JuicerTweak 'reparar.ipv6').Outcome | Should -Be 'Deshecho'
+        $m.Backend.State.Adapters[0].Ipv6 | Should -BeFalse
+        (Read-JuicerJournal).Count | Should -Be 0
+    }
+
+    It 'si algún adaptador conectado lo conserva, alguien eligió: no se toca ninguno' {
+        $m = New-WiredMachine
+        $m.Backend.State.Adapters[0].Ipv6 = $false
+        (Invoke-JuicerTweak (Find-JuicerTweak 'reparar.ipv6')).Outcome | Should -Be 'YaEstaba'
+        $m.Backend.State.Adapters[0].Ipv6 | Should -BeFalse
+        # The one that has it is not connected: it does not count.
+        $m.Backend.State.Adapters[1].Up = $false
+        (Invoke-JuicerTweak (Find-JuicerTweak 'reparar.ipv6')).Outcome | Should -Be 'Aplicado'
+        $m.Backend.State.Adapters[0].Ipv6 | Should -BeTrue
+    }
+
+    It 'sin ninguno conectado, o sin poder leerlos, no se ofrece nada' {
+        $m = New-WiredMachine
+        foreach ($a in $m.Backend.State.Adapters) { $a.Ipv6 = $false; $a.Up = $false }
+        (Get-JuicerTweakState (Find-JuicerTweak 'reparar.ipv6')).State | Should -Be 'Aplicado'
+        foreach ($a in $m.Backend.State.Adapters) { $a.Up = $true }
+        $m.Backend.NetAdaptersAll = { throw 'sin permiso' }
+        (Get-JuicerTweakState (Find-JuicerTweak 'reparar.ipv6')).State | Should -Be 'Aplicado'
     }
 
     It 'al devolver IPv6, la protección se revisa si está puesta, y si no, no' {

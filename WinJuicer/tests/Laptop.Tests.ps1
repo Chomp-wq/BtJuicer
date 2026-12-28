@@ -204,7 +204,8 @@ Describe 'Salud de la batería' {
 
     It 'sugiere el límite de carga al 80 % sólo si vive enchufado (o si no se sabe), y sólo como texto' {
         $plugged = @(Get-JuicerBatteryFindings (ConvertFrom-JuicerBatteryReport $BatteryXml))[0]
-        $plugged.Detail | Should -BeLike '*enchufado*80 %*'
+        # The report covers the last few days, not the battery's life.
+        $plugged.Detail | Should -BeLike '*En los últimos días ha pasado el * del tiempo enchufado*80 %*'
         $unknown = @(Get-JuicerBatteryFindings @{ Percent = 70; Cycles = 1; Design = 1; Full = 1; AcShare = $null })[0]
         $unknown.Detail | Should -BeLike '*Si lo usas casi siempre enchufado*80 %*'
         $mobile = @(Get-JuicerBatteryFindings @{ Percent = 70; Cycles = 1; Design = 1; Full = 1; AcShare = 0.2 })[0]
@@ -336,7 +337,8 @@ Describe 'Quién despierta al portátil y quién lo mantiene despierto' {
         $f = @(Get-JuicerWakeFindings (Get-JuicerWakeInfo))
         @($f | Where-Object { $_.Title -eq 'Lo último que despertó al portátil: Intel(R) Ethernet Connection (4) I219-LM' }).Count | Should -Be 1
         @($f | Where-Object { $_.Title -like 'Un temporizador puede despertar al portátil: Microsoft\Windows\UpdateOrchestrator\Reboot' }).Count | Should -Be 1
-        @($f | Where-Object { $_.Title -eq 'Impide la suspensión: firefox.exe' }).Count | Should -Be 1
+        # Closing the lid suspends it all the same: only the one for inactivity waits.
+        @($f | Where-Object { $_.Title -eq 'Impide la suspensión: firefox.exe' -and $_.Detail -like '*no lo suspende solo por inactividad; al cerrar la tapa, sí.*' }).Count | Should -Be 1
         @($f | Where-Object { $_.Area -ne 'Portátil' }).Count | Should -Be 0
     }
 
@@ -371,6 +373,8 @@ Describe 'Estados de suspensión' {
         $modern.Severity | Should -Be 'Info'
         $modern.Fix | Should -Be 'energia.hibernar'
         $modern.Detail | Should -BeLike '*Hibernación: disponible*Inicio rápido: activado*'
+        # By the name it has in Ajustes, or nobody finds it.
+        $modern.Detail | Should -BeLike "*«$((Find-JuicerTweak 'energia.hibernar').Title)»*"
         $classic = @(Get-JuicerSleepFindings (ConvertFrom-JuicerSleepStates $SleepEn) @{ Hibernate = $false; FastStartup = $false })[0]
         $classic.Title | Should -BeLike '*S3*'
         $classic.Detail | Should -BeLike '*Hibernación: desactivada*'
@@ -770,6 +774,19 @@ Describe 'La sección Portátil del diagnóstico' {
         Mock -ModuleName WinJuicer Get-JuicerHardwareProfile { @{ RamBytes = [int64]16GB } }
         { Get-JuicerLaptopAudit } | Should -Not -Throw
         @(Get-JuicerLaptopAudit).Count | Should -Be 0
+    }
+
+    It 'si una parte falla lo dice, y las demás siguen' {
+        $m = New-FakeMachine
+        Set-FakePowercfg $m @{ '/batteryreport' = $BatteryXml }
+        Mock -ModuleName WinJuicer Test-JuicerLaptop { $true }
+        Mock -ModuleName WinJuicer Get-JuicerEvents { $null }
+        Mock -ModuleName WinJuicer Get-JuicerWakeInfo { throw 'despertares de prueba' }
+        Mock -ModuleName WinJuicer Get-JuicerHardwareProfile { @{ RamBytes = 17179869184 } }
+        $f = @(Get-JuicerLaptopAudit)
+        @($f | Where-Object { $_.Title -eq 'No se ha podido revisar lo que despierta al portátil' -and $_.Severity -eq 'Info' }).Count | Should -Be 1
+        @($f | Where-Object { $_.Title -like 'Tu batería conserva*' }).Count | Should -Be 1
+        [IO.File]::ReadAllText((Join-Path (Get-JuicerHome) 'registro.log')) | Should -BeLike '*despertares de prueba*'
     }
 
     It 'es una de las partes del diagnóstico' {

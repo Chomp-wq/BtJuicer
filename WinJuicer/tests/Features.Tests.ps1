@@ -90,10 +90,12 @@ Describe 'Qué ha cambiado: lo que Windows ha deshecho' {
     It 'las cuentas y la lista dicen lo que toca' {
         (Format-JuicerDriftSummary @()).Title | Should -Be ''
         $one = Format-JuicerDriftSummary @(@{ Title = 'Modo juego'; State = 'Parcial' })
-        $one.Title | Should -Be 'Windows ha deshecho 1 cambio tuyo'
+        $one.Title | Should -Be '1 cambio tuyo ya no está puesto'
         $one.Lines | Should -Be @('· Modo juego (en parte)')
         $many = Format-JuicerDriftSummary @(1..10 | ForEach-Object { @{ Title = "Ajuste $_"; State = 'Pendiente' } })
-        $many.Title | Should -Be 'Windows ha deshecho 10 cambios tuyos'
+        $many.Title | Should -Be '10 cambios tuyos ya no están puestos'
+        # Who changed it is not known: it may have been the person, in Configuración.
+        $many.Note | Should -BeLike '*otro programa o tú en Configuración*'
         @($many.Lines).Count | Should -Be 9
         $many.Lines[-1] | Should -Be '· y 2 más'
     }
@@ -106,7 +108,7 @@ Describe 'Qué ha cambiado: lo que Windows ha deshecho' {
         Write-JuicerReg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 'DWord' 0
         Write-JuicerReg 'HKCU\Software\Microsoft\GameBar' 'AllowAutoGameMode' 'DWord' 0
         $text = (@(Start-Juicer -Revisar 6>&1) | Out-String)
-        $text | Should -BeLike '*Windows ha deshecho 1 cambio tuyo*Modo juego*'
+        $text | Should -BeLike '*1 cambio tuyo ya no está puesto*Modo juego*'
         @(Start-Juicer -Revisar 6>$null)[-1] | Should -Be 0
         (Read-JuicerReg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled').Value | Should -Be 0
         @(Start-Juicer -Revisar -Si -Simular 6>$null)[-1] | Should -Be 0
@@ -138,7 +140,7 @@ Describe 'Qué ha cambiado: lo que Windows ha deshecho' {
         $log = Join-Path (Get-JuicerHome) 'registro.log'
         $before = if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllText($log).Length } else { 0 }
         [void](Invoke-JuicerUpkeep -Quiet)
-        [IO.File]::ReadAllText($log).Substring($before) | Should -BeLike '*Mantener: Windows ha deshecho 1 cambio tuyo: juegos.modo*'
+        [IO.File]::ReadAllText($log).Substring($before) | Should -BeLike '*Mantener: 1 cambio tuyo ya no está puesto: juegos.modo*'
         (Read-JuicerReg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled').Value | Should -Be 0
     }
 }
@@ -238,7 +240,7 @@ Describe 'Tiempos de arranque en Programas de inicio' {
         $app.Seconds | Should -Be 12.5
         $app.Keys | Should -Contain 'steam.exe'
         (ConvertFrom-JuicerBootEvent 102 @{ Name = 'C:\Windows\System32\drivers\nvlddmkm.sys'; DegradationTime = '3000' }).Keys | Should -Contain 'nvlddmkm.sys'
-        $svc = ConvertFrom-JuicerBootEvent 103 @{ Name = 'AdobeARMservice'; FriendlyName = 'Adobe Acrobat Update Service'; TotalTime = '4200' }
+        $svc = ConvertFrom-JuicerBootEvent 103 @{ Name = 'AdobeARMservice'; FriendlyName = 'Adobe Acrobat Update Service'; DegradationTime = '4200' }
         $svc.Kind | Should -Be 'service'
         $svc.Seconds | Should -Be 4.2
         ConvertFrom-JuicerBootEvent 101 @{ Name = 'x.exe'; DegradationTime = '0'; TotalTime = '0' } | Should -BeNullOrEmpty
@@ -252,7 +254,7 @@ Describe 'Tiempos de arranque en Programas de inicio' {
         $events = @(
             (New-FakeBootEvent 101 $now.AddDays(-1) @{ Name = 'Steam.exe'; DegradationTime = '9000' })
             (New-FakeBootEvent 101 $now.AddDays(-9) @{ Name = 'Steam.exe'; DegradationTime = '30000' })
-            (New-FakeBootEvent 103 $now.AddDays(-2) @{ Name = 'AdobeARMservice'; TotalTime = '4200' })
+            (New-FakeBootEvent 103 $now.AddDays(-2) @{ Name = 'AdobeARMservice'; DegradationTime = '4200' })
         )
         $d = ConvertFrom-JuicerBootEvents $events
         $d['steam.exe'] | Should -Be 9
@@ -606,6 +608,80 @@ Describe 'Optimizaciones de ventana y HAGS' {
             ([datetime]$e.AppliedAt).Year | Should -Be 2020
             ([datetime]$e.LastAppliedAt) | Should -BeGreaterThan ([datetime]'2025-01-01')
         } finally { Clear-FeatureJournal }
+    }
+}
+
+Describe 'El consejo depende de lo que hay en el equipo, no de lo que suele haber' {
+    BeforeAll {
+        $script:DvrKey = 'HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR'
+        function New-AdviceHw {
+            param([string]$Gpu = 'NVIDIA GeForce RTX 3060', [hashtable]$Extra = @{})
+            $hw = @{
+                Cpu = (Get-JuicerCpuTraits -Name 'AMD Ryzen 5 5600X 6-Core Processor' -Vendor 'AuthenticAMD' -Cores 6 -Threads 12); Gpus = @(Get-JuicerGpuTraits $Gpu); RamBytes = [int64]34359738368; Modules = @()
+                Laptop = $false; OnBattery = $false; ModernStandby = $false; SystemDisk = @{ Media = 'SSD'; Bus = 'NVMe'; Name = 'Disco' }
+                Printers = @(); Adapters = @(); OneDrive = @{ Installed = $false; SignedIn = $false; Kfm = $false; Folders = @() }
+                Edge = $true; Home = $false; Insider = $false; Build = 26100; Wsl = $false; Docker = $false; GamePass = $false; GameBar = $true
+            }
+            foreach ($k in $Extra.Keys) { $hw[$k] = $Extra[$k] }
+            $hw
+        }
+    }
+    BeforeEach { $script:M = New-FakeMachine }
+
+    It 'la grabación de Game Bar sólo se recomienda apagarla si está grabando de fondo' {
+        (Get-JuicerAdvice (New-AdviceHw))['juegos.grabacion'].Verdict | Should -Be 'Opcional'
+        @(Get-JuicerRecommendedTweaks (New-AdviceHw) | Where-Object { $_.Id -eq 'juegos.grabacion' }).Count | Should -Be 0
+        Write-JuicerReg $DvrKey 'HistoricalCaptureEnabled' 'DWord' 1
+        (Get-JuicerAdvice (New-AdviceHw))['juegos.grabacion'].Verdict | Should -Be 'Recomendado'
+        @(Get-JuicerRecommendedTweaks (New-AdviceHw) | Where-Object { $_.Id -eq 'juegos.grabacion' }).Count | Should -Be 1
+        Write-JuicerReg $DvrKey 'HistoricalCaptureEnabled' 'DWord' 0
+        (Get-JuicerAdvice (New-AdviceHw))['juegos.grabacion'].Verdict | Should -Be 'Opcional'
+    }
+
+    It 'HAGS: sólo se recomienda con una gráfica que se sabe que lo admite' {
+        (Get-JuicerAdvice (New-AdviceHw))['juegos.hags'].Verdict | Should -Be 'Recomendado'
+        $maybe = (Get-JuicerAdvice (New-AdviceHw -Gpu 'AMD Radeon RX 6800 XT'))['juegos.hags']
+        $maybe.Verdict | Should -Be 'Opcional'
+        $maybe.Reason | Should -BeLike 'No se sabe si tu gráfica lo admite*'
+        (Get-JuicerAdvice (New-AdviceHw -Gpu 'NVIDIA GeForce GTX 960'))['juegos.hags'].Verdict | Should -Be 'NoRecomendado'
+    }
+
+    It 'la limitación de energía sólo se recomienda con núcleos de eficiencia' {
+        (Get-JuicerAdvice (New-AdviceHw))['energia.limitacion'].Verdict | Should -Be 'Opcional'
+        $intel = Get-JuicerCpuTraits -Name '14th Gen Intel(R) Core(TM) i7-14700K' -Vendor 'GenuineIntel' -Cores 20 -Threads 28
+        (Get-JuicerAdvice (New-AdviceHw -Extra @{ Cpu = $intel }))['energia.limitacion'].Verdict | Should -Be 'Recomendado'
+    }
+
+    It 'en Windows Home dice que los drivers pueden llegar igualmente' {
+        (Get-JuicerAdvice (New-AdviceHw))['update.drivers'].Reason | Should -Not -BeLike '*Home*'
+        (Get-JuicerAdvice (New-AdviceHw -Extra @{ Home = $true }))['update.drivers'].Reason | Should -BeLike '*En Windows Home puede no respetarse.'
+    }
+
+    It '«no cuesta nada» sólo lo dice de lo que no cuesta nada' {
+        $advice = Get-JuicerAdvice (New-AdviceHw)
+        foreach ($t in @(Get-JuicerCatalog)) {
+            if ($advice[$t.Id].Reason -like '*no cuesta nada*') { $t.Cost | Should -BeLike 'Ninguno*' -Because $t.Id }
+        }
+    }
+}
+
+Describe 'Importar: las preferencias que se quedan fuera' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Clear-FeatureJournal
+    }
+    AfterEach { Clear-FeatureJournal }
+
+    It 'las que no aplican salen con su motivo; las que ya están como pide o se van a poner, no' {
+        Write-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'CurrentBuildNumber' 'String' '19045'
+        $cfg = @{ Tweaks = @(); Apps = @(); Dns = $null; Unknown = @(); Toggles = @{ 'pref.galeria' = $true; 'pref.oscuro' = $true; 'pref.extensiones' = $true } }
+        [void](Set-JuicerToggle (Find-JuicerTweak 'pref.extensiones') $true)
+        @(Get-JuicerConfigToggles $cfg | ForEach-Object { $_.Tweak.Id }) | Should -Be @('pref.oscuro')
+        $left = @(Get-JuicerConfigTogglesLeftOut $cfg)
+        $left.Count | Should -Be 1
+        $left[0].Id | Should -Be 'pref.galeria'
+        $left[0].State | Should -Be 'NoAplica'
+        @(Format-JuicerLeftOut $left)[0] | Should -BeLike "· $((Find-JuicerTweak 'pref.galeria').Title): no aplica en este equipo. *"
     }
 }
 

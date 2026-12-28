@@ -331,10 +331,13 @@ $script:AntiCheatFiles = [ordered]@{
 # Games whose anti-cheat is not in their folder, by .exe name (regex). Ricochet
 # is built into Call of Duty's own executables (the names change with each
 # release: uncertain, hence the driver file above as well). Vanguard comes with
-# Riot's games (VALORANT, and League of Legends since 2024).
+# Riot's games (VALORANT, and League of Legends since 2024). PUBG and Fortnite keep
+# theirs next to their .exe, deep in the game: known by name too, for when only the name is.
 $script:AntiCheatExes = [ordered]@{
     '^(cod\d*(-cod)?|modernwarfare\d*|blackopscoldwar|blackops\d|warzone)\.exe$' = 'Ricochet (Call of Duty)'
     '^robloxplayerbeta\.exe$' = 'Hyperion (Roblox)'
+    '^tslgame\.exe$' = 'BattlEye'
+    '^fortniteclient-win64-shipping.*\.exe$' = 'Easy Anti-Cheat'
 }
 $script:RiotExes = '^(valorant(-win64-shipping)?|league of legends)\.exe$'
 # FACEIT's client matters for the games it covers (CS2/CS:GO); the service is
@@ -342,23 +345,75 @@ $script:RiotExes = '^(valorant(-win64-shipping)?|league of legends)\.exe$'
 # with those executables.
 $script:FaceitExes = '^(cs2|csgo)\.exe$'
 
-# The anti-cheat of a game, or ''. Dir is the game's folder; ExeName (optional)
-# adds what its name says, and the services Windows has (Vanguard's «vgc»,
-# FACEIT's) are looked at only for the games they belong to.
+# Where to look for a game's anti-cheat: @{ Path; Depth }, Depth being how many levels under it. Its folder,
+# and the .exe's own, one level under each (PUBG keeps BattlEye next to its .exe, four levels down). Exe
+# is its path or just its name: then its path is the one the gallery remembers, and without Dir its folder is
+# worked out from it. A folder that is no game's own (the root of a drive, Program Files) is not gone into.
+function Get-JuicerAntiCheatFolders {
+    param([string]$Dir, [string]$Exe)
+    $roots = [ordered]@{}
+    $add = {
+        param([string]$Path, [int]$Depth)
+        $key = $Path.TrimEnd('\', '/')
+        if (-not $key) { return }
+        if ($Depth -gt 0 -and (Test-JuicerBroadFolder $Path)) { $Depth = 0 }
+        if (-not $roots.Contains($key) -or $roots[$key].Depth -lt $Depth) { $roots[$key] = @{ Path = $Path; Depth = $Depth } }
+    }
+    if ($Dir) { & $add $Dir 1 }
+    if ($Exe) {
+        $paths = @()
+        $name = ConvertTo-JuicerExeName $Exe
+        if ($Exe -match '^\s*"?(?:[a-z]:)?[\\/]') {
+            $paths = @($Exe.Trim().Trim('"'))
+        } else {
+            try {
+                $s = Read-JuicerLibraryState
+                $paths = @($s.Exe.Values | Where-Object { $_ -and (ConvertTo-JuicerExeName ([string]$_)) -eq $name } | ForEach-Object { [string]$_ })
+                # Another game may run with the same name.
+                if ($Dir) { $paths = @($paths | Where-Object { (ConvertTo-JuicerGameFolderKey $_).StartsWith((ConvertTo-JuicerGameFolderKey $Dir) + '\') }) }
+                elseif ($s.Tech[$name] -is [hashtable] -and $s.Tech[$name].Dir) { & $add ([string]$s.Tech[$name].Dir) 1 }
+            } catch {
+                Write-JuicerLog "Sin la lista de juegos para mirar el antitrampas de ${name}: $_"
+            }
+        }
+        foreach ($p in $paths) {
+            $own = Split-Path -Parent $p
+            & $add $own 1
+            if ($Dir) { continue }
+            if ($p -match '(?i)^(.+[\\/]steamapps[\\/]common[\\/][^\\/]+)[\\/]') { & $add $Matches[1] 1; continue }
+            # Unreal's Game\Project\Binaries\Win64: the project's folder, and what is right in the one above it
+            # (no deeper: that may be the folder of all the games). Never Program Files itself: Easy Anti-Cheat
+            # installs its own folder there, and it would be taken for this game's.
+            $game = Get-JuicerGameFolder $p
+            if ($game -and $game -ne $own) {
+                & $add $game 1
+                $up = Split-Path -Parent $game
+                if (-not (Test-JuicerBroadFolder $up)) { & $add $up 0 }
+            }
+        }
+    }
+    @($roots.Values)
+}
+
+# The anti-cheat of a game, or ''. Dir is the game's folder; ExeName (optional), its .exe,
+# by name or with its path: it adds the .exe's own folder and what its name says, and the
+# services Windows has (Vanguard's «vgc», FACEIT's) are looked at only for the games they belong to.
 function Get-JuicerGameAntiCheat {
     param([string]$Dir, [string]$ExeName = '')
     $exe = if ($ExeName) { (ConvertTo-JuicerExeName $ExeName) } else { '' }
-    if ($Dir -and (Test-Path -LiteralPath $Dir -PathType Container)) {
-        $names = @(Get-ChildItem -LiteralPath $Dir -Directory -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    $folders = @(Get-JuicerAntiCheatFolders $Dir $ExeName)
+    foreach ($f in $folders) {
+        if (-not (Test-Path -LiteralPath $f.Path -PathType Container)) { continue }
+        $names = @(Get-ChildItem -LiteralPath $f.Path -Directory -Depth $f.Depth -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
         foreach ($k in $script:AntiCheatMarks.Keys) { if ($names -contains $k) { return $script:AntiCheatMarks[$k] } }
-        $files = @(Get-ChildItem -LiteralPath $Dir -File -Depth 1 -ErrorAction SilentlyContinue | Select-Object -First 5000 | ForEach-Object { $_.Name })
+        $files = @(Get-ChildItem -LiteralPath $f.Path -File -Depth $f.Depth -ErrorAction SilentlyContinue | Select-Object -First 5000 | ForEach-Object { $_.Name })
         foreach ($k in $script:AntiCheatFiles.Keys) { if (@($files | Where-Object { $_ -like $k }).Count -gt 0) { return $script:AntiCheatFiles[$k] } }
     }
     if ($exe) {
         foreach ($k in $script:AntiCheatExes.Keys) { if ($exe -match $k) { return $script:AntiCheatExes[$k] } }
         $b = Get-JuicerBackend
         # Vanguard: its service (vgc) is there once Riot's client installed it, and only Riot's games use it.
-        $riot = $exe -match $script:RiotExes -or ($Dir -and $Dir -match '(?i)[\\/]Riot Games[\\/]')
+        $riot = $exe -match $script:RiotExes -or @($folders | Where-Object { $_.Path -match '(?i)[\\/]Riot Games[\\/]' }).Count -gt 0
         if ($riot -and ((& $b.SvcRead 'vgc') -or (& $b.SvcRead 'vgk'))) { return 'Riot Vanguard' }
         if ($exe -match $script:FaceitExes -and (& $b.SvcRead 'FACEIT')) { return 'FACEIT Anti-Cheat' }
     }
@@ -371,8 +426,36 @@ function Test-JuicerRtssBlocked {
     param([hashtable]$Game)
     if (-not $Game) { return '' }
     $dir = if ($Game.Dir) { [string]$Game.Dir } else { '' }
-    $exe = if ($Game.ExeName) { [string]$Game.ExeName } elseif ($Game.Exe) { [string]$Game.Exe } else { '' }
+    # With its path when it is known: the anti-cheat may be next to the .exe, deep in the game.
+    $exe = if ($Game.Exe -and ([IO.Path]::IsPathRooted([string]$Game.Exe) -or -not $Game.ExeName)) { [string]$Game.Exe } else { [string]$Game.ExeName }
     Get-JuicerGameAntiCheat $dir $exe
+}
+
+# What a result says when a game is left alone for that, with what it already has: nothing is taken
+# away behind the person's back.
+function Format-JuicerAntiCheatBlock {
+    param([string]$AntiCheat, [string]$Exe)
+    $text = "Sin tocar: tiene antitrampas ($AntiCheat): RivaTuner se inyecta y podría dar problemas; usa el limitador del propio juego."
+    $entry = Get-JuicerJournalEntry (Read-JuicerJournal) "fps:$(ConvertTo-JuicerExeName $Exe)"
+    $cap = if ($entry) { @($entry.Actions | Where-Object { $_.Type -eq 'FpsLimit' }) | Select-Object -First 1 } else { $null }
+    if ($cap -and $cap.Backend -eq 'rtss') { $text += ' Ya tenía un ritmo puesto con RivaTuner, y ahí sigue: mejor quítaselo, en su página o en Deshacer.' }
+    if ($cap -and $cap.Backend -eq 'nvidia') { $text += ' Sigue con el ritmo que le puso el driver de NVIDIA.' }
+    $text
+}
+
+# Why a game gets no frame pacer now, as the result to hand back (NoAplica), or $null when it can have one. The
+# limiter itself asks, so no caller can forget: the program every Java game runs with (one set before is
+# still kept up to date), and a game with an anti-cheat when RivaTuner is the engine. AllowAntiCheat is
+# for who asks for it knowing that (-LimitarFps).
+function Get-JuicerPacerRefusal {
+    param([Parameter(Mandatory)][string]$Exe, [switch]$AllowAntiCheat)
+    $name = ConvertTo-JuicerExeName $Exe
+    $info = @{ Id = "fps:$name"; Title = "Frame pacer: $name"; Reboot = 'No' }
+    if ((Test-JuicerSharedExe $name) -and $null -eq (Get-JuicerJournalEntry (Read-JuicerJournal) "fps:$name")) { return (New-JuicerResult $info 'NoAplica' (Get-JuicerSharedExeNote $name)) }
+    if ($AllowAntiCheat -or (Get-JuicerFpsBackend) -ne 'rtss') { return $null }
+    $ac = Get-JuicerGameAntiCheat '' $Exe
+    if (-not $ac) { return $null }
+    New-JuicerResult $info 'NoAplica' (Format-JuicerAntiCheatBlock $ac $name)
 }
 
 # What to tell the user about it (null when there is none, or when the engine is

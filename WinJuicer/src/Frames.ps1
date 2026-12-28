@@ -276,7 +276,8 @@ function Measure-JuicerFrames {
 # processor: the busier of the two has to fill most of the frame time (85 %,
 # the 95th percentile of frames) before either is called the limit.
 # Without that figure (an old measurement, a CSV without both busy columns) it
-# goes by the share of frames with the card busy, as before.
+# goes by the share of frames with the card busy, as before. A few heavy frames are
+# enough to reach that 85 %: with the game holding its cap, they do not make the processor the limit.
 function Get-JuicerFrameLimit {
     param([hashtable]$Result)
     if (-not $Result) { return '' }
@@ -284,7 +285,7 @@ function Get-JuicerFrameLimit {
     if ($ft -gt 0 -and $null -ne $Result.WorkMs95 -and $Result.WorkMs95 -gt 0 -and $Result.Generated -lt 30 -and $Result.WorkMs95 -lt 0.85 * $ft) { return 'Ritmo' }
     if ($null -eq $Result.GpuBound) { return '' }
     if ($Result.GpuBound -ge 80) { return 'GPU' }
-    if ($Result.GpuBound -lt 50) { return 'CPU' }
+    if ($Result.GpuBound -lt 50 -and -not ([double]$Result.Cap -gt 0 -and $Result.AvgFps -ge 0.97 * $Result.Cap)) { return 'CPU' }
     ''
 }
 
@@ -647,8 +648,10 @@ function Get-JuicerComparableFrameResult {
     $null
 }
 
+# VSyncForced: Win Juicer forces the driver's vertical sync in this game now. NvVrrMode, NVIDIA's G-SYNC
+# setting (2, windows too; -1, not known); Build, Windows' (0, not known).
 function Get-JuicerFrameFindings {
-    param([Parameter(Mandatory)][hashtable]$Result, [hashtable]$Previous, [int]$RefreshHz, [object[]]$Hogs = @(), [hashtable]$Gpu, [string]$Use = '')
+    param([Parameter(Mandatory)][hashtable]$Result, [hashtable]$Previous, [int]$RefreshHz, [object[]]$Hogs = @(), [hashtable]$Gpu, [string]$Use = '', [switch]$VSyncForced, [int]$NvVrrMode = -1, [int]$Build = 0)
     $area = "Juego: $($Result.Application)"
     # What was measured under a cap says nothing about the PC's limit, and it was saved with the measurement.
     $limit = Get-JuicerFrameLimit $Result
@@ -701,7 +704,7 @@ function Get-JuicerFrameFindings {
     # What sets the frame rate.
     $capped = $RefreshHz -gt 0 -and $Result.VSync -ge 50 -and [Math]::Abs($Result.AvgFps - $RefreshHz) -le 0.03 * $RefreshHz
     if ($capped) {
-        $out += New-JuicerFinding $area 'Info' "Limitado por la sincronización vertical a $RefreshHz Hz" 'Imagen sin cortes, con algo más de latencia. Con G-Sync o FreeSync, mejor VSync en el panel de la gráfica y un límite de FPS 3 por debajo de los Hz.'
+        $out += New-JuicerFinding $area 'Info' "Limitado por la sincronización vertical a $RefreshHz Hz" "Imagen sin cortes, con algo más de latencia. Con G-Sync o FreeSync, mejor VSync en el panel de la gráfica y un límite a $(Get-JuicerVrrPacerCap $RefreshHz) FPS."
     } elseif ($limit -eq 'Ritmo') {
         $out += New-JuicerFinding $area 'Info' 'Limitado por el ritmo, hay margen: ni el procesador ni la gráfica van al límite' ('Lo que marca los fotogramas es el límite de FPS (el frame pacer o el del propio juego), no tu PC: en el 95 % de los fotogramas el trabajo más pesado llega a {0:N2} ms de los {1:N2} ms que dura cada uno. Con un límite puesto la gráfica descansa parte de cada fotograma, y eso no quiere decir que limite el procesador. Para más FPS, sube el límite o quítalo; calibrar el frame pacer lo ajusta a lo que tu PC da.' -f $Result.WorkMs95, $Result.MedianMs)
     } elseif ($limit -eq 'GPU') {
@@ -713,7 +716,7 @@ function Get-JuicerFrameFindings {
 
     switch -Wildcard ($Result.PresentMode) {
         'Composed: Copy*' {
-            $out += New-JuicerFinding $area 'Medio' "El juego se muestra copiando a través del escritorio ($($Result.PresentMode))" 'Es el modo más lento y con más latencia. Activa «Optimizaciones para juegos en ventana» (Ajustes > Juegos) o pon el juego en pantalla completa.'
+            $out += New-JuicerFinding $area 'Medio' "El juego se muestra copiando a través del escritorio ($($Result.PresentMode))" $(if ($Build -gt 0 -and $Build -lt 22621) { 'Es el modo más lento y con más latencia. Pon el juego en pantalla completa.' } else { 'Es el modo más lento y con más latencia. Activa «Optimizaciones para juegos en ventana» (Ajustes > Juegos; vale con DirectX 10 y 11) o pon el juego en pantalla completa.' })
         }
         'Composed: Flip' {
             $out += New-JuicerFinding $area 'Bajo' 'El escritorio compone cada fotograma del juego' 'Suele ser una ventana normal o algo encima del juego (un overlay, otra ventana). En pantalla completa o ventana sin bordes a pantalla completa, sin superposiciones, pasa a «Independent Flip», con menos latencia.'
@@ -724,15 +727,16 @@ function Get-JuicerFrameFindings {
     }
 
     if ($RefreshHz -gt 0 -and -not $capped -and $Result.AvgFps -gt 1.05 * $RefreshHz -and $Result.Tearing -ge 50) {
-        $out += New-JuicerFinding $area 'Info' ('Pasa de los {0} Hz de tu pantalla ({1:N0} FPS)' -f $RefreshHz, $Result.AvgFps) ('Con G-Sync o FreeSync, un límite a {0} FPS (en el juego, en el panel de NVIDIA o AMD, o con RTSS) da frametimes más planos y menos latencia que dejarlo libre. Sin VRR, más FPS sí reduce la latencia, a costa de cortes en la imagen.' -f ($RefreshHz - 3))
+        $out += New-JuicerFinding $area 'Info' ('Pasa de los {0} Hz de tu pantalla ({1:N0} FPS)' -f $RefreshHz, $Result.AvgFps) ('Con G-Sync o FreeSync, un límite a {0} FPS (en el juego, en el panel de NVIDIA o AMD, o con RTSS) da frametimes más planos y menos latencia que dejarlo libre. Sin VRR, más FPS sí reduce la latencia, a costa de cortes en la imagen.' -f (Get-JuicerVrrPacerCap $RefreshHz))
     }
-    # Variable refresh only acts on frames that reach the screen without the desktop in between; and a
+    # Variable refresh acts on the frames that reach the screen without the desktop in between, or, with
+    # G-SYNC set to windows as well, on those too: how the frames arrive cannot tell for sure. And a
     # sync interval of 1 or more (the game's own V-Sync) holds each frame for the next refresh.
-    if ($Use -in 'VRR', 'EstroboSync' -and $null -ne $Result.DirectPct -and $Result.DirectPct -lt 50) {
-        $out += New-JuicerFinding $area 'Medio' ('El VRR no está actuando en este juego: el {0} % de los fotogramas pasa por el escritorio ({1})' -f (100 - $Result.DirectPct), $Result.PresentMode) 'Con G-SYNC o FreeSync, el VRR sólo actúa cuando el juego presenta directo a la pantalla. Pon pantalla completa exclusiva en el juego o activa G-SYNC para ventana (NvVrrMode: en el panel de NVIDIA, «Configurar G-SYNC» > «Activar para modo ventana y pantalla completa»; con AMD, FreeSync ya vale en ventana sin bordes si Windows la presenta directa). Mientras tanto verás cortes o tirones que el VRR evitaría.'
+    if ($Use -in 'VRR', 'EstroboSync' -and $NvVrrMode -ne 2 -and $null -ne $Result.DirectPct -and $Result.DirectPct -lt 50) {
+        $out += New-JuicerFinding $area 'Medio' ('Puede que el VRR no esté actuando en este juego: el {0} % de los fotogramas pasa por el escritorio ({1})' -f (100 - $Result.DirectPct), $Result.PresentMode) 'Lo seguro es que el juego presente directo a la pantalla: pon pantalla completa exclusiva en sus opciones. Con NVIDIA también vale el panel: «Configurar G-SYNC» > «Activar para el modo ventana y pantalla completa». Si ves cortes o tirones, puede ser por esto.'
     }
     if ($Use -in 'VRR', 'EstroboSync' -and $RefreshHz -gt 0 -and -not $capped -and $Result.VSync -ge 50 -and $Result.AvgFps -lt $RefreshHz) {
-        $out += New-JuicerFinding $area 'Medio' ('La V-Sync del propio juego está activa con VRR (el {0} % de los fotogramas) y vas por debajo de los {1} Hz' -f $Result.VSync, $RefreshHz) 'Desactiva la V-Sync del propio juego: con G-SYNC o FreeSync cada fotograma que no llega a tiempo se queda esperando al siguiente refresco, que es latencia y tirones; la sincronización vertical del driver, que Win Juicer fuerza en el perfil del juego, ya tapa los cortes sin esa espera.'
+        $out += New-JuicerFinding $area 'Medio' ('La V-Sync del propio juego está activa con VRR (el {0} % de los fotogramas) y vas por debajo de los {1} Hz' -f $Result.VSync, $RefreshHz) ('Desactiva la V-Sync del propio juego: con G-SYNC o FreeSync cada fotograma que no llega a tiempo se queda esperando al siguiente refresco, que es latencia y tirones. ' + $(if ($VSyncForced) { 'La del driver, que Win Juicer fuerza en el perfil del juego, ya tapa los cortes sin esa espera.' } else { 'Para tapar los cortes sin esa espera, activa la del panel de tu gráfica y pon un límite de FPS por debajo de los Hz.' }))
     }
     if ($Result.Generated -ge 30) {
         # All of them generated cannot be: the game computes at least one of each few.
@@ -1228,7 +1232,11 @@ function Invoke-JuicerFrameCapture {
             New-JuicerFinding "Juego: $($result.Application)" 'Medio' "Se ha medido $($result.Application). ¿No es tu juego?" 'No tenía su ventana delante ni está entre los juegos que Win Juicer ha encontrado: es sólo el programa que más fotogramas mostró, así que esta medida no se guarda ni cuenta para nada. Si no es tu juego, repite y vuelve a él antes de que acabe la cuenta atrás, o elígelo en «Juegos» y mídelo desde su página.'
         }
         Write-JuicerLog ('FPS {0}: media {1}, 1 % {2}, 0,1 % {3}' -f $result.Application, $result.AvgFps, $result.Low1, $result.Low01)
-        Get-JuicerFrameFindings $result $previous $refresh $hogs $gpu $result.Use
+        $told = @{ NvVrrMode = -1; Build = (Get-JuicerWindowsBuild) }
+        try { $s = & (Get-JuicerBackend).PacerState; if ($s -and $null -ne $s.NvVrrMode) { $told.NvVrrMode = [int]$s.NvVrrMode } } catch { Write-JuicerLog "Sin el estado de G-SYNC: $_" }
+        # Over the refresh rate the pacer turns it off instead, and in prudent mode it leaves it alone.
+        $told.VSyncForced = $now.Count -gt 0 -and [int]$now[0].Fps -le $refresh -and (Get-JuicerVsyncSource $result.Application) -eq 'Driver'
+        Get-JuicerFrameFindings $result $previous $refresh $hogs $gpu $result.Use @told
         $targetMs = if ($now.Count -gt 0) { 1000 / $(if ($now[0].Exact -gt 0 -and $now[0].Backend -eq 'rtss') { [double]$now[0].Exact } else { [double]$now[0].Fps }) } else { 0 }
         $chart = New-JuicerFrameChartFinding $result $series $targetMs
         if ($chart) {

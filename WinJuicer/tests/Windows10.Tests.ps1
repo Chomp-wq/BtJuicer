@@ -50,6 +50,17 @@ Describe 'Windows 10: ajustes que sólo existen en Windows 11' {
         $s.Reason | Should -BeLike '*2004*'
     }
 
+    It 'el panel de Copilot sólo existió en 22H2 y 23H2: en las demás se dice que es una app' {
+        foreach ($b in 19045, 22000, 26100) {
+            Set-FakeBuild $b
+            $s = Get-JuicerTweakState (Find-JuicerTweak 'privacidad.copilot')
+            $s.State | Should -Be 'NoAplica' -Because "$b"
+            $s.Reason | Should -BeLike '*Copilot es una app*Debloat*' -Because "$b"
+        }
+        Set-FakeBuild 22631
+        (Get-JuicerTweakState (Find-JuicerTweak 'privacidad.copilot')).State | Should -Be 'Pendiente'
+    }
+
     It 'lo propio de Windows 11 sigue marcado como no aplica en Windows 10' {
         foreach ($id in 'pref.barra', 'pref.finalizar', 'pref.galeria', 'privacidad.copilot', 'fondo.recall', 'juegos.ventana') {
             (Get-JuicerTweakState (Find-JuicerTweak $id)).State | Should -Be 'NoAplica' -Because $id
@@ -97,6 +108,8 @@ Describe 'Windows 10: textos que dependen de la versión' {
 
     It 'la Línea de tiempo de Windows 10 se pierde, y se dice' {
         (Find-JuicerTweak 'privacidad.actividad').Cost | Should -BeLike '*pierdes la Línea de tiempo*Win+Tab*'
+        # The policy stops the recording; what is already there stays until it is cleared by hand.
+        (Find-JuicerTweak 'privacidad.actividad').Cost | Should -BeLike '*Lo que ya guardó se borra en Configuración*'
         Set-FakeBuild 26100
         (Find-JuicerTweak 'privacidad.actividad').Cost | Should -BeLike 'Ninguno*'
     }
@@ -195,6 +208,13 @@ Describe 'Modo de energía en cualquier equipo con el plan Equilibrado' {
         (Get-JuicerAdvice (New-W10Hw -Build 26100))['energia.modo'].Verdict | Should -Be 'Opcional'
         (Get-JuicerAdvice (New-W10Hw -Laptop $false))['energia.modo'].Verdict | Should -Be 'NoRecomendado'
         (Get-JuicerAdvice (New-W10Hw -Extra @{ ModernStandby = $true }))['energia.modo'].Verdict | Should -Be 'Recomendado'
+    }
+
+    It 'el consejero: con un Ryzen X3D de dos CCD, «Mejor rendimiento» no, y dice por qué' {
+        $x3d = Get-JuicerCpuTraits -Name 'AMD Ryzen 9 7950X3D 16-Core Processor' -Vendor 'AuthenticAMD' -Cores 16 -Threads 32
+        $v = (Get-JuicerAdvice (New-W10Hw -Laptop $false -Extra @{ Cpu = $x3d }))['energia.modo']
+        $v.Verdict | Should -Be 'NoRecomendado'
+        $v.Reason | Should -BeLike '*CCD*Equilibrado*'
     }
 
     It 'el modo en batería no cuenta como deshecho por Windows, el del cargador sí' {

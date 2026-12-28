@@ -9,8 +9,8 @@
 # Juicer does not install one.
 #
 # The graphics card's goes in its own tool (MSI Afterburner, AMD Software,
-# Intel Graphics Software), which applies it at every boot. NVIDIA's public
-# API can read clocks and voltages but not set them, so Win Juicer gives the
+# Intel Graphics Software), which applies it at every boot if it is told to.
+# NVIDIA's public API cannot set the voltage curve, so Win Juicer gives the
 # recipe for each architecture and does not write it blind.
 #
 # What Win Juicer adds: the starting values for your exact chip, a record of
@@ -19,7 +19,7 @@
 
 # --- Processor -----------------------------------------------------------------
 
-$script:CpuTestHowTo = 'Prueba cada paso: OCCT (CPU, conjunto de datos variable) una hora y CoreCycler una noche para ir núcleo a núcleo. Si hay errores, cierres o pantallazos, sube el valor un escalón (menos negativo) en ese núcleo. Después, usa el equipo unos días: el diagnóstico de Win Juicer cuenta los errores WHEA desde que lo apuntaste. Las cifras de ganancia salen de reseñas, no de tu equipo: mídelas con «Antes y después» (o Juegos > Medir) antes de quedarte con el ajuste.'
+$script:CpuTestHowTo = 'Prueba cada paso: OCCT (CPU, conjunto de datos variable) una hora y CoreCycler una noche para ir núcleo a núcleo. Si hay errores, cierres o pantallazos, sube el valor un escalón (menos negativo) en ese núcleo. Después, usa el equipo unos días: el diagnóstico de Win Juicer cuenta los errores WHEA desde que lo apuntaste. Las cifras de ganancia salen de reseñas, no de tu equipo: mídelas con Juegos > Medir antes de quedarte con el ajuste.'
 
 function Get-JuicerCpuTuneGuide {
     param([hashtable]$Cpu)
@@ -164,7 +164,7 @@ $script:GpuTuneGuides = @{
 $script:GpuToolNotes = @{
     Afterburner = 'Para que se aplique en cada inicio: en Afterburner, guarda el ajuste en un perfil, activa «Aplicar overclock al iniciar el sistema» y deja que arranque con Windows (Win Juicer lo marca como opcional en Programas de inicio por eso).'
     Adrenalin = 'AMD Software lo guarda y lo aplica en cada inicio por sí mismo; tras un cuelgue del driver vuelve a valores de fábrica y tienes que cargar el perfil de nuevo.'
-    Intel = 'Intel Graphics Software lo vuelve a aplicar en cada inicio si está abierto en la bandeja.'
+    Intel = 'Para que se aplique en cada inicio: en Intel Graphics Software, enciende la opción de aplicar el ajuste al arrancar el sistema y, tras reiniciar, comprueba que sigue puesto.'
 }
 
 function Get-JuicerGpuTuneGuide {
@@ -251,7 +251,7 @@ function Save-JuicerTuneRecord {
 
 function Remove-JuicerTuneRecord { Remove-Item -LiteralPath (Get-JuicerTunePath) -Force -ErrorAction SilentlyContinue }
 
-# Whea and Tdr count since the record's date (Tdr -1: it could not be read, and nothing is said);
+# Whea and Tdr count since the record's date (-1: it could not be read, which is not «none»);
 # ToolStarts is null when there is no GPU tool to check.
 function Get-JuicerTuneCheckFindings {
     param([hashtable]$Record, [string]$Bios, [int]$RamSpeed, [int]$Whea, [int]$Tdr, $ToolStarts)
@@ -270,7 +270,7 @@ function Get-JuicerTuneCheckFindings {
     if ($Record.Cpu) {
         if ($Whea -gt 0) {
             $out += New-JuicerFinding $area 'Alto' "$Whea errores de hardware (WHEA) desde que apuntaste tu ajuste" 'Con un undervolt, es la señal de que es demasiado: sube el Curve Optimizer 5 puntos (menos negativo) o el offset 10 mV, en todos los núcleos o en el que falle con CoreCycler.'
-        } else {
+        } elseif ($Whea -eq 0) {
             $out += New-JuicerFinding $area 'Ok' 'Sin errores WHEA desde que apuntaste tu ajuste'
         }
     }
@@ -283,6 +283,9 @@ function Get-JuicerTuneCheckFindings {
         if ($Record.GpuTool -eq 'Afterburner' -and $ToolStarts -eq $false) {
             $out += New-JuicerFinding $area 'Medio' 'MSI Afterburner no arranca con Windows' 'Tu ajuste de la gráfica sólo se aplica si Afterburner se abre al iniciar: actívalo en Programas de inicio y, en Afterburner, «Aplicar overclock al iniciar el sistema».'
         }
+    }
+    if (($Record.Cpu -and $Whea -lt 0) -or ($Record.Gpu -and $Tdr -lt 0)) {
+        $out += New-JuicerFinding $area 'Info' 'No se ha podido leer todo el registro de errores desde que apuntaste tu ajuste' 'Sin él no se sabe si es estable: si ves cierres o pantallazos, vuelve un paso atrás.'
     }
     $out
 }
@@ -314,11 +317,55 @@ function Get-JuicerTuneCheck {
 
 $script:TuneWatchTask = 'Win Juicer - vigilar ajuste fino'
 
+# Whether MSI Afterburner is running or set to start with Windows. For the watch only: it uses nothing of
+# the module and needs no elevation. Afterburner starts from a task that an unelevated user may not be
+# allowed to see, so without an entry in sight it is given Wait seconds to show up before saying no.
+function Test-JuicerAfterburnerStart {
+    param([int]$Wait = 90)
+    $base = 'Microsoft\Windows\CurrentVersion'
+    # The switch of Settings and the Task Manager: an odd first byte is «off».
+    $enabled = {
+        param($Root, $List, $Name)
+        $b = (Get-ItemProperty -LiteralPath "${Root}:\Software\$base\Explorer\StartupApproved\$List" -ErrorAction SilentlyContinue).$Name
+        $null -eq $b -or @($b)[0] % 2 -eq 0
+    }
+    foreach ($r in @('HKCU', 'Software', 'Run'), @('HKLM', 'Software', 'Run'), @('HKLM', 'Software\WOW6432Node', 'Run32')) {
+        $key = Get-Item -LiteralPath "$($r[0]):\$($r[1])\$base\Run" -ErrorAction SilentlyContinue
+        if (-not $key) { continue }
+        foreach ($name in $key.GetValueNames()) {
+            if ("$name $($key.GetValue($name))" -match 'Afterburner' -and (& $enabled $r[0] $r[2] $name)) { return $true }
+        }
+    }
+    foreach ($r in @('HKCU', 'Startup'), @('HKLM', 'CommonStartup')) {
+        $dir = [Environment]::GetFolderPath($r[1])
+        if (-not $dir) { continue }
+        foreach ($link in @(Get-ChildItem -LiteralPath $dir -Filter '*Afterburner*' -ErrorAction SilentlyContinue)) {
+            if (& $enabled $r[0] 'StartupFolder' $link.Name) { return $true }
+        }
+    }
+    foreach ($task in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        if ("$($task.State)" -ne 'Disabled' -and "$($task.TaskName) $($task.Actions | ForEach-Object { $_.Execute })" -match 'Afterburner') { return $true }
+    }
+    for ($t = 0; ; $t += 10) {
+        if (Get-Process -Name 'MSIAfterburner' -ErrorAction SilentlyContinue) { return $true }
+        if ($t -ge $Wait) { return $false }
+        Start-Sleep -Seconds 10
+    }
+}
+
+# The text of the watch. It runs without the module: the functions it shares with the diagnosis go in it
+# whole, so that both count the same.
 function Get-JuicerTuneWatchScript {
     param([string]$RecordPath)
+    $shared = @(foreach ($name in 'Get-JuicerEvents', 'ConvertFrom-JuicerLiveKernelEvent', 'Merge-JuicerGpuIncidents', 'Get-JuicerGpuIncidents', 'Test-JuicerAfterburnerStart') {
+            "function $name {$((Get-Item -LiteralPath "function:$name").ScriptBlock)}"
+        }) -join "`n"
+    $codes = @($script:GpuLiveKernelCodes | ForEach-Object { "'$_'" }) -join ', '
 @"
 # Win Juicer: comprueba al iniciar sesión que el ajuste fino sigue puesto y estable.
 `$ErrorActionPreference = 'SilentlyContinue'
+`$script:GpuLiveKernelCodes = @($codes)
+$shared
 `$recordPath = '$($RecordPath -replace "'", "''")'
 `$statePath = Join-Path `$PSScriptRoot 'vigilar-estado.json'
 if (-not (Test-Path -LiteralPath `$recordPath)) { return }
@@ -326,6 +373,8 @@ if (-not (Test-Path -LiteralPath `$recordPath)) { return }
 `$state = if (Test-Path -LiteralPath `$statePath) { Get-Content -Raw -LiteralPath `$statePath | ConvertFrom-Json } else { `$null }
 `$from = [datetime]`$r.Date
 if (`$state -and `$state.Last -and [datetime]`$state.Last -gt `$from) { `$from = [datetime]`$state.Last }
+# Before looking: what happens while this waits for Afterburner is for the next time.
+`$now = Get-Date
 `$msgs = @()
 `$b = Get-CimInstance Win32_BIOS
 `$bios = ('{0} {1}' -f `$b.SMBIOSBIOSVersion, `$(if (`$b.ReleaseDate) { ([datetime]`$b.ReleaseDate).ToString('yyyy-MM-dd') })).Trim()
@@ -334,9 +383,15 @@ if (`$r.Bios -and `$bios -ne `$r.Bios -and -not (`$state -and `$state.BiosWarned
 if (`$r.RamSpeed -gt 0 -and `$ram -gt 0 -and [Math]::Abs(`$ram - `$r.RamSpeed) -gt 50 -and -not (`$state -and `$state.RamWarned -eq `$ram)) { `$msgs += "La RAM va a `$ram MT/s y la dejaste a `$(`$r.RamSpeed)." }
 `$whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = 18, 19, 47; StartTime = `$from } -MaxEvents 100).Count
 if (`$r.Cpu -and `$whea -gt 0) { `$msgs += "`$whea errores WHEA: tu undervolt puede ser demasiado." }
-`$tdr = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = `$from } -MaxEvents 100).Count
-if (`$r.Gpu -and `$tdr -gt 0) { `$msgs += "El driver de la gráfica se reinició `$tdr veces: tu ajuste de la gráfica puede ser demasiado." }
-@{ Last = (Get-Date).ToString('s'); BiosWarned = `$(if (`$bios -ne `$r.Bios) { `$bios } else { '' }); RamWarned = `$(if (`$r.RamSpeed -gt 0 -and [Math]::Abs(`$ram - `$r.RamSpeed) -gt 50) { `$ram } else { 0 }) } | ConvertTo-Json | Set-Content -LiteralPath `$statePath -Encoding UTF8
+`$noAfterburner = `$false
+if (`$r.Gpu) {
+    # From the date of the record, because a report that Windows sends again only shows with the first one in sight.
+    `$tdr = @((Get-JuicerGpuIncidents ([datetime]`$r.Date)).Times | Where-Object { `$_ -and `$_ -gt `$from }).Count
+    if (`$tdr -gt 0) { `$msgs += "El driver de la gráfica se reinició `$(if (`$tdr -eq 1) { 'una vez' } else { "`$tdr veces" }): tu ajuste de la gráfica puede ser demasiado." }
+    `$noAfterburner = `$r.GpuTool -eq 'Afterburner' -and -not (Test-JuicerAfterburnerStart)
+    if (`$noAfterburner -and -not (`$state -and `$state.AfterburnerWarned)) { `$msgs += 'MSI Afterburner no ha arrancado con Windows: sin él, tu ajuste de la gráfica no se aplica.' }
+}
+@{ Last = `$now.ToString('s'); BiosWarned = `$(if (`$bios -ne `$r.Bios) { `$bios } else { '' }); RamWarned = `$(if (`$r.RamSpeed -gt 0 -and [Math]::Abs(`$ram - `$r.RamSpeed) -gt 50) { `$ram } else { 0 }); AfterburnerWarned = `$noAfterburner } | ConvertTo-Json | Set-Content -LiteralPath `$statePath -Encoding UTF8
 if (`$msgs.Count -eq 0) { return }
 `$text = (`$msgs -join ' ') + ' Abre Win Juicer > Equipo para ver qué hacer.'
 try {
@@ -352,6 +407,18 @@ try {
 }
 
 function Get-JuicerTuneWatchDir { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'WinJuicer' }
+function Get-JuicerTuneWatchPath { Join-Path (Get-JuicerTuneWatchDir) 'vigilar-ajuste-fino.ps1' }
+
+# The watch is a file of its own: whoever turned it on with an older version keeps the old one until this
+# writes it again. Nothing where there is no watch, or it is already this one.
+function Update-JuicerTuneWatch {
+    $file = Get-JuicerTuneWatchPath
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    $text = Get-JuicerTuneWatchScript (Get-JuicerTunePath)
+    if ([IO.File]::ReadAllText($file) -ceq $text) { return }
+    [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $true))
+    Write-JuicerLog "Vigilancia del ajuste fino puesta al día: $file"
+}
 
 function Test-JuicerTuneWatch {
     if (-not (Test-JuicerWindows)) { return $false }
@@ -362,7 +429,7 @@ function Register-JuicerTuneWatch {
     if (-not (Test-JuicerWindows)) { return }
     $dir = Get-JuicerTuneWatchDir
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $script = Join-Path $dir 'vigilar-ajuste-fino.ps1'
+    $script = Get-JuicerTuneWatchPath
     [IO.File]::WriteAllText($script, (Get-JuicerTuneWatchScript (Get-JuicerTunePath)), (New-Object Text.UTF8Encoding $true))
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-JuicerHiddenTaskAction -Script $script
@@ -377,5 +444,5 @@ function Register-JuicerTuneWatch {
 
 function Unregister-JuicerTuneWatch {
     if (Test-JuicerTuneWatch) { Unregister-ScheduledTask -TaskName $script:TuneWatchTask -Confirm:$false }
-    Remove-Item -LiteralPath (Join-Path (Get-JuicerTuneWatchDir) 'vigilar-ajuste-fino.ps1'), (Join-Path (Get-JuicerTuneWatchDir) 'vigilar-estado.json') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Get-JuicerTuneWatchPath), (Join-Path (Get-JuicerTuneWatchDir) 'vigilar-estado.json') -Force -ErrorAction SilentlyContinue
 }

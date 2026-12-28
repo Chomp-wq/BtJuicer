@@ -621,10 +621,203 @@ Describe 'Códigos de salida y avisos de la línea de órdenes' {
         Should -Invoke -ModuleName WinJuicer Invoke-JuicerShieldCli -Times 1 -Exactly
     }
 
+    It 'lo que aquí no aplica se nombra con su motivo, y no se dice que está todo aplicado' {
+        Write-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'CurrentBuildNumber' 'String' '19045'
+        $out = @(Start-Juicer -Aplicar 'fondo.recall' -Si 6>&1)
+        $out[-1] | Should -Be 0
+        $text = Get-CliText $out
+        $text | Should -BeLike '*Se queda fuera:*no aplica en este equipo. Recall sólo existe en Windows 11 24H2*No queda nada más que aplicar.*'
+        $text | Should -Not -BeLike '*Ya está todo aplicado*'
+        # Applied for real: then it is.
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        (Get-CliText @(Start-Juicer -Aplicar 'juegos.modo' -Si 6>&1)) | Should -BeLike '*Ya está todo aplicado.*'
+    }
+
+    It 'lo que no se puede leer se nombra y es un 1, también si lo demás se aplica' {
+        Mock -ModuleName WinJuicer Get-JuicerTweakState { @{ State = 'Error'; Reason = 'Acceso denegado.'; Undoable = $false; Pending = @() } } -ParameterFilter { $Tweak.Id -eq 'juegos.modo' }
+        $out = @(Start-Juicer -Aplicar 'juegos.modo' -Si 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*no se ha podido leer cómo está. Acceso denegado.*No queda nada más que aplicar.*'
+        @(Start-Juicer -Aplicar 'juegos.modo', 'pref.oscuro' -Si -SinPuntoDeRestauracion 6>$null)[-1] | Should -Be 1
+        Get-JuicerJournalEntry (Read-JuicerJournal) 'pref.oscuro' | Should -Not -BeNullOrEmpty
+    }
+
+    It '-Revisar no da por bueno lo que no ha podido mirar' {
+        Mock -ModuleName WinJuicer Get-JuicerDrift { @() }
+        Mock -ModuleName WinJuicer Get-JuicerDriftUnread { @{ Id = 'juegos.modo'; Title = 'Modo juego'; State = 'Error'; Reason = 'Acceso denegado.' } }
+        $out = @(Start-Juicer -Revisar 6>&1)
+        $out[-1] | Should -Be 1
+        $text = Get-CliText $out
+        $text | Should -BeLike '*No se ha podido revisar:*Modo juego: no se ha podido leer cómo está. Acceso denegado.*Lo demás que aplicó Win Juicer sigue en su sitio.*'
+        $text | Should -Not -BeLike '*Todo lo que aplicó*'
+    }
+
+    It '-QuitarApps avisa de lo que se borra con la app, también con -Si' {
+        $M.Backend.State.Appx['Microsoft.MicrosoftStickyNotes'] = @{ Installed = $true; Provisioned = $false }
+        $out = @(Start-Juicer -QuitarApps 'Microsoft.MicrosoftStickyNotes' -Simular -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Se borra también lo que guarda dentro.*vacía, y sólo en tu cuenta.*tus notas se pierden para siempre.*'
+        $M.Backend.State.Appx.ContainsKey('Microsoft.MicrosoftStickyNotes') | Should -BeTrue
+    }
+
+    It '-LimitarFps es la excepción: pone el ritmo con RivaTuner aunque el juego tenga antitrampas' {
+        $M.Backend.State.FpsBackend = 'rtss'
+        Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $null }
+        $cheatDir = Join-Path $TestDrive 'conantitrampas'
+        New-Item -ItemType Directory -Path (Join-Path $cheatDir 'EasyAntiCheat') -Force | Out-Null
+        $library = Read-JuicerLibraryState
+        $library.Exe['steam:77'] = Join-Path $cheatDir 'conantitrampas.exe'
+        Save-JuicerLibraryState $library
+        try {
+            # From anywhere else it is refused.
+            (Set-JuicerPacerFps 'conantitrampas.exe' 120).Outcome | Should -Be 'NoAplica'
+            @(Start-Juicer -LimitarFps 'conantitrampas.exe' -Fps 120 -Si 6>$null)[-1] | Should -Be 0
+            $M.Backend.State.FpsLimits['conantitrampas.exe'] | Should -Be 120
+            # And without a rate, the one for the screen: the same permission goes along.
+            Mock -ModuleName WinJuicer Add-JuicerFpsLimit { @{ Id = 'x'; Title = 'x'; Outcome = 'Aplicado'; Message = ''; Reboot = 'No'; Changes = @() } }
+            @(Start-Juicer -LimitarFps 'conantitrampas.exe' -Si 6>$null)[-1] | Should -Be 0
+            Should -Invoke -ModuleName WinJuicer Add-JuicerFpsLimit -Times 1 -Exactly -ParameterFilter { $AllowAntiCheat }
+        } finally {
+            Remove-Item -LiteralPath (Get-JuicerPacerPath), (Get-JuicerLibraryPath) -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'calibrar sale con lo que pasó con el ritmo que propuso' {
+        Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $null }
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerCalibration { New-JuicerFinding 'Juego: a.exe' 'Info' 'medida' }
+        Mock -ModuleName WinJuicer Get-JuicerCalibrationProposal { @{ Exe = 'a.exe'; Old = 171; New = 150 } }
+        Mock -ModuleName WinJuicer Save-JuicerPacerCalibration { $f = New-JuicerFinding 'Juego: a.exe' 'Medio' 'No se ha podido poner'; $f.Outcome = $script:CliPacerOutcome; $f }
+        foreach ($t in @(@('Aplicado', 0), @('Pendiente', 0), @('Error', 1), @('NoSeMantuvo', 1))) {
+            $script:CliPacerOutcome = $t[0]
+            @(Start-Juicer -CalibrarJuego 'a.exe' -Si 6>$null)[-1] | Should -Be $t[1] -Because $t[0]
+        }
+    }
+
     It 'la carpeta de datos apartada se cuenta en la primera orden' {
         [IO.File]::WriteAllText((Join-Path (Get-JuicerHome) 'carpeta-apartada.txt'), 'C:\ProgramData\WinJuicer.apartada')
         (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -BeLike '*La carpeta de datos de Win Juicer la había creado otra cuenta*'
         (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -Not -BeLike '*otra cuenta*'
+    }
+}
+
+Describe 'Sin nadie que conteste, un 2 en cada orden que pregunta' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Clear-CliJournal
+        Mock -ModuleName WinJuicer Get-JuicerActiveTasks { @() }
+        Mock -ModuleName WinJuicer Read-Host { $null }
+        Mock -ModuleName WinJuicer Write-JuicerShieldState { return }
+    }
+    AfterEach {
+        Clear-CliJournal
+        & (Get-Module WinJuicer) { $script:InputClosed = $false; $script:Interactive = $true }
+    }
+
+    It 'la protección: activar, subir y bloquear no hacen nada y lo dicen; con un Intro de verdad es un 0' {
+        $script:CliActive = $false
+        $script:CliTyped = $null
+        Mock -ModuleName WinJuicer Read-Host { $script:CliTyped }
+        Mock -ModuleName WinJuicer Test-JuicerShield { $script:CliActive }
+        Mock -ModuleName WinJuicer Get-JuicerShieldLevel { 1 }
+        Mock -ModuleName WinJuicer Enable-JuicerShield { throw 'nadie ha dicho que sí' }
+        Mock -ModuleName WinJuicer Add-JuicerShieldBlock { throw 'nadie ha dicho que sí' }
+        $orders = @(
+            @{ On = $false; Args = @{ ProteccionAdultos = 'Activar' } }
+            @{ On = $false; Args = @{ ProteccionAdultos = 'Activar'; NivelProteccion = 'Estricto' } }
+            @{ On = $true; Args = @{ ProteccionAdultos = 'Subir' } }
+            @{ On = $true; Args = @{ BloquearWeb = 'ejemplo.com' } }
+            @{ On = $true; Args = @{ ProteccionAdultos = 'Bloquear' } }
+        )
+        foreach ($order in $orders) {
+            $script:CliActive = $order.On
+            $params = $order.Args
+            $why = @($params.Values) -join ' '
+            $script:CliTyped = $null
+            $out = @(Start-Juicer @params 6>&1)
+            $out[-1] | Should -Be 2 -Because $why
+            (Get-CliText $out) | Should -BeLike '*No hay nadie para contestar*' -Because $why
+            $script:CliTyped = ''
+            $out = @(Start-Juicer @params 6>&1)
+            $out[-1] | Should -Be 0 -Because $why
+            (Get-CliText $out) | Should -Not -BeLike '*No hay nadie*' -Because $why
+        }
+    }
+
+    It 'calibrar, los perfiles de NVIDIA y el diario' {
+        Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $null }
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerCalibration { New-JuicerFinding 'Juego: a.exe' 'Info' 'medida' }
+        Mock -ModuleName WinJuicer Get-JuicerCalibrationProposal { @{ Exe = 'a.exe'; Old = 171; New = 150 } }
+        Mock -ModuleName WinJuicer Save-JuicerPacerCalibration { throw 'nadie ha dicho que sí' }
+        Mock -ModuleName WinJuicer Get-JuicerNvBackups { @{ Date = '2026-01-01'; Files = @('perfiles.bin'); Path = 'x' } }
+        Mock -ModuleName WinJuicer Restore-JuicerNvProfiles { throw 'nadie ha dicho que sí' }
+        Mock -ModuleName WinJuicer Test-JuicerJournalFile { $true }
+        Mock -ModuleName WinJuicer Restore-JuicerJournal { throw 'nadie ha dicho que sí' }
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        foreach ($params in @{ CalibrarJuego = 'a.exe' }, @{ RestaurarPerfilesNvidia = $true }, @{ RestaurarDiario = $true }) {
+            $why = @($params.Keys) -join ' '
+            $out = @(Start-Juicer @params 6>&1)
+            $out[-1] | Should -Be 2 -Because $why
+            (Get-CliText $out) | Should -BeLike '*No hay nadie para contestar*' -Because $why
+        }
+        (Read-JuicerJournal).Count | Should -Be 1
+    }
+
+    It 'también si se quedó sin respuesta la segunda pregunta, y lo hecho hasta ahí sigue hecho' {
+        # «Yes» to the first one only.
+        Mock -ModuleName WinJuicer Read-Host { $script:CliAnswered++; if ($script:CliAnswered -eq 1) { 's' } else { $null } }
+        Mock -ModuleName WinJuicer Get-JuicerActiveTasks { @{ Id = 'Upkeep'; What = 'la tarea que optimiza los juegos nuevos al iniciar sesión' } }
+        Mock -ModuleName WinJuicer Disable-JuicerActiveTasks { throw 'nadie ha dicho que sí' }
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        $script:CliAnswered = 0
+        $out = @(Start-Juicer -DeshacerTodo 6>&1)
+        $out[-1] | Should -Be 2
+        (Read-JuicerJournal).Count | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*-MantenerJuegos Desactivar.*'
+        # An Extremo one is asked on its own, and that one nobody answered.
+        $script:CliAnswered = 0
+        $out = @(Start-Juicer -Aplicar 'seguridad.hipervisor' -SinPuntoDeRestauracion 6>&1)
+        $out[-1] | Should -Be 2
+        $script:CliAnswered | Should -Be 2
+        $M.Fake.Bcd.ContainsKey('hypervisorlaunchtype') | Should -BeFalse
+    }
+}
+
+Describe 'La protección, por línea de órdenes: el código dice lo que se ha comprobado' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        $script:CliActive = $false
+        $script:CliChecks = @()
+        Mock -ModuleName WinJuicer Test-JuicerShield { $script:CliActive }
+        Mock -ModuleName WinJuicer Get-JuicerShieldLevel { 2 }
+        Mock -ModuleName WinJuicer Write-JuicerShieldState { return }
+        Mock -ModuleName WinJuicer Enable-JuicerShield { $script:CliActive = $true }
+        Mock -ModuleName WinJuicer Get-JuicerShieldCheck { $script:CliChecks }
+        Mock -ModuleName WinJuicer Add-JuicerShieldBlock { 'ejemplo.com' }
+    }
+
+    It 'Comprobar: 0 sólo si la prueba ha salido bien' {
+        $script:CliActive = $true
+        foreach ($t in @(@($true, 0), @($false, 1), @($null, 1))) {
+            $script:CliChecks = @(@{ Key = 'Prueba'; Ok = $t[0]; Title = 'La prueba'; Detail = '' })
+            @(Start-Juicer -ProteccionAdultos Comprobar 6>$null)[-1] | Should -Be $t[1] -Because "«$($t[0])»"
+        }
+    }
+
+    It 'Activar: 1 si Windows sigue abriendo la web de prueba; un navegador abierto desde antes no cuenta' {
+        $script:CliChecks = @(@{ Key = 'Navegador'; Ok = $false; Title = 'Brave está abierto desde antes'; Detail = '' }, @{ Key = 'Prueba'; Ok = $true; Title = 'La prueba'; Detail = '' })
+        @(Start-Juicer -ProteccionAdultos Activar -Si 6>$null)[-1] | Should -Be 0
+        $script:CliActive = $false
+        $script:CliChecks[1].Ok = $false
+        # And the site asked for in the same order is blocked all the same.
+        @(Start-Juicer -ProteccionAdultos Activar -BloquearWeb 'ejemplo.com' -Si 6>$null)[-1] | Should -Be 1
+        $CliActive | Should -BeTrue
+        Should -Invoke -ModuleName WinJuicer Add-JuicerShieldBlock -Times 1 -Exactly
+    }
+
+    It 'Bloquear dice qué nombres se bloquean' {
+        $script:CliActive = $true
+        (Get-CliText @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>&1)) | Should -BeLike '*Se bloquean ejemplo.com y www.ejemplo.com.*m.ejemplo.com*'
+        (Get-CliText @(Start-Juicer -BloquearWeb 'X' -Si 6>&1)) | Should -Not -BeLike '*añádelas*'
     }
 }
 

@@ -116,6 +116,108 @@ Describe 'Apps que Microsoft ya no ofrece' {
         $start = Find-JuicerDebloatApp 'Microsoft.StartExperiencesApp'
         $start.Class | Should -Be 'Opcional'
         $start.What | Should -BeLike '*Widgets*'
+        # In Windows 11 it is not just a chat: it is not in the one-click batch any more.
+        $getHelp = Find-JuicerDebloatApp 'Microsoft.GetHelp'
+        $getHelp.Class | Should -Be 'Opcional'
+        $getHelp.What | Should -BeLike '*solucionadores de problemas*'
+        (Find-JuicerDebloatApp 'Microsoft.ZuneVideo').What | Should -BeLike '*compraste películas*déjala*'
+        (Find-JuicerDebloatApp 'Microsoft.XboxGamingOverlay').What | Should -BeLike '*ms-gamingoverlay*'
+    }
+}
+
+Describe 'Quitar una app: lo que se pierde se dice antes' {
+    It 'el coste de cada una: se borra lo que guarda dentro, y vuelve vacía y sólo en esta cuenta' {
+        foreach ($a in (Get-JuicerDebloatApps)) {
+            $cost = (New-JuicerAppxTweak $a).Cost
+            $cost | Should -BeLike '*se borra lo que guarda dentro*' -Because $a.Name
+            if (-not $a.Retired) { $cost | Should -BeLike '*la reinstala vacía*sólo en tu cuenta*' -Because $a.Name }
+        }
+    }
+
+    It 'Notas rápidas lo dice con sus palabras, en la lista y en el cambio' {
+        $fake = New-FakeMachine
+        $fake.Backend.State.Appx['Microsoft.MicrosoftStickyNotes'] = @{ Installed = $true; Provisioned = $false }
+        $notes = @(Get-JuicerDebloatState @{ Cpu = @{}; GamePass = $false })
+        $notes.Count | Should -Be 1
+        $notes[0].What | Should -BeLike 'Notas adhesivas*iniciado sesión*tus notas se pierden para siempre.'
+        (New-JuicerAppxTweak (Find-JuicerDebloatApp 'Microsoft.MicrosoftStickyNotes')).What | Should -Be $notes[0].What
+        # The ones with nothing more to say keep their text as it is.
+        (New-JuicerAppxTweak (Find-JuicerDebloatApp 'Microsoft.Todos')).What | Should -Be (Find-JuicerDebloatApp 'Microsoft.Todos').What
+    }
+
+    It 'la frase de la pregunta: por nombre o por su identificador del diario, y nada si no hay apps de la lista' {
+        Get-JuicerAppRemovalWarning @('app:Microsoft.Todos') | Should -Be 'Se borra también lo que guarda dentro. Deshacer la reinstala vacía, y sólo en tu cuenta.'
+        Get-JuicerAppRemovalWarning @('Microsoft.Todos', 'app:Microsoft.BingNews') | Should -Be 'Se borra también lo que cada una guarda dentro. Deshacer las reinstala vacías, y sólo en tu cuenta.'
+        Get-JuicerAppRemovalWarning @('Microsoft.Todos', 'Microsoft.MicrosoftStickyNotes') | Should -BeLike '*lo que cada una guarda dentro*tus notas se pierden para siempre.'
+        Get-JuicerAppRemovalWarning @('apps.onedrive', 'red.dns') | Should -Be ''
+        Get-JuicerAppRemovalWarning @() | Should -Be ''
+    }
+
+    It 'OneDrive: los archivos que están sólo en la nube dejan de verse' {
+        $what = (New-JuicerOneDriveTweak).What
+        $what | Should -BeLike '*sólo en la nube*dejan de verse*descárgalos antes*'
+        $what | Should -Not -BeLike '*se quedan en el disco y en la nube*'
+    }
+}
+
+Describe 'La copia de la red lleva el DNS puesto a mano' {
+    BeforeEach {
+        $net = New-FakeMachine
+        $nic = '{11111111-AAAA-BBBB-CCCC-000000000002}'
+        [void]$net.Backend.State.Adapters.Add(@{ Guid = $nic; Name = 'Conexión 2'; Description = 'Intel'; Wireless = $true; LinkSpeed = 866000000 })
+        Write-JuicerReg "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$nic" 'EnableDHCP' 'DWord' 1
+        Write-JuicerReg "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$nic" 'NameServer' 'String' '192.168.1.1,8.8.8.8'
+        Write-JuicerReg "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$nic" 'NameServer' 'String' '2001:db8::1'
+        $net.Backend.State.Run = { [pscustomobject]@{ Code = 0; Output = "pushd interface ipv4`npopd" } }
+    }
+    AfterEach { Get-ChildItem -LiteralPath (Get-JuicerHome) -Filter 'red-antes-*.txt' | Remove-Item }
+
+    It 'detrás de lo que da netsh, que no lo incluye, y con sus mismos bytes' {
+        $copy = Save-JuicerNetworkCopy -Now ([datetime]'2026-03-04T05:06:07')
+        $copy.Ok | Should -BeTrue
+        $want = @(
+            'pushd interface ipv4'
+            'popd'
+            'interface ipv4 set dnsservers name="Conexión 2" source=static address=192.168.1.1 validate=no'
+            'interface ipv4 add dnsservers name="Conexión 2" address=8.8.8.8 index=2 validate=no'
+            'interface ipv6 set dnsservers name="Conexión 2" source=static address=2001:db8::1 validate=no'
+            ''
+        ) -join "`r`n"
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy.Path)) | Should -Be ([Convert]::ToBase64String([Console]::OutputEncoding.GetBytes($want)))
+    }
+
+    It 'el de la protección no: lo vuelve a poner ella' {
+        [void](Enable-JuicerShield)
+        $copy = Save-JuicerNetworkCopy -Now ([datetime]'2026-03-04T05:06:07')
+        $copy.Ok | Should -BeTrue
+        [IO.File]::ReadAllText($copy.Path) | Should -Not -BeLike '*dnsservers*'
+    }
+
+    It 'un adaptador sin DNS a mano no lleva ninguna línea' {
+        @(Get-JuicerDnsCopyLines @(@{ Adapter = 'Ethernet'; Ip = @('10.0.0.5'); Gateway = @(); Dns = @() })).Count | Should -Be 0
+        @(Get-JuicerDnsCopyLines @()).Count | Should -Be 0
+    }
+}
+
+Describe 'La protección no promete de más' {
+    It 'en los dos niveles: nada de «igual de rápido», ni de cerrar Edge del todo' {
+        foreach ($level in 1, 2) {
+            $text = @(Get-JuicerShieldExplanation $level) -join "`n"
+            $text | Should -Not -BeLike '*igual de rápido*' -Because "nivel $level"
+            $text | Should -BeLike '*primera visita a cada web*' -Because "nivel $level"
+            # The rule stays; only its words change.
+            $rules = @(Get-JuicerShieldPolicies $level | Where-Object { $_.Name -eq 'BackgroundModeEnabled' })
+            $rules.Count | Should -Be 3 -Because "nivel $level"
+            @($rules | Where-Object { $_.Value -ne 0 -or $_.Label -like '*del todo*' }).Count | Should -Be 0 -Because "nivel $level"
+        }
+    }
+}
+
+Describe 'Los DNS dicen lo que hacen' {
+    It 'Cloudflare no borra tu IP en 24 horas, y AdGuard no quita los anuncios de YouTube' {
+        $dns = Get-JuicerDnsProviders
+        $dns.Cloudflare.What | Should -Not -BeLike '*24 horas*'
+        $dns.AdGuard.What | Should -BeLike '*muchos anuncios*YouTube, no*'
     }
 }
 
@@ -124,6 +226,15 @@ Describe 'Instalar con winget' {
         foreach ($a in (Get-JuicerWingetApps)) { "$($a.Name) $($a.What)" | Should -Not -BeLike '*más reciente*' -Because $a.Id }
         $net8 = Get-JuicerWingetApps | Where-Object { $_.Id -eq 'Microsoft.DotNet.DesktopRuntime.8' }
         $net8.What | Should -BeLike '*sólo si un programa lo pide*'
+    }
+
+    It 'no promete de más: NVCleanstall, OpenRGB, UniGetUI y actualizar todo' {
+        $nv = Get-JuicerWingetApps | Where-Object { $_.Id -eq 'TechPowerUp.NVCleanstall' }
+        $nv.What | Should -BeLike '*con antitrampas*firma del driver*'
+        (Get-JuicerAppSuggestions @{ Gpus = @(@{ Vendor = 'NVIDIA'; Discrete = $true }); Modules = @() })['TechPowerUp.NVCleanstall'] | Should -Not -BeLike '*telemetría*'
+        (Get-JuicerWingetApps | Where-Object { $_.Id -eq 'OpenRGB.OpenRGB' }).What | Should -Not -BeLike '*todas las marcas*'
+        (Get-JuicerWingetApps | Where-Object { $_.Id -eq 'Devolutions.UniGetUI' }).What | Should -Not -BeLike '*todo lo instalado*'
+        New-JuicerWingetScript 'upgrade' | Should -Not -BeLike '*todo lo que winget conoce*'
     }
 
     It 'los archivos de juegos antiguos van aparte, por el nombre del error, y no se sugieren nunca' {
@@ -216,6 +327,22 @@ Describe 'Limpieza: lo que acaba de llegar no se toca' {
         $done.Freed | Should -Be 50
         $done.Skipped | Should -Be 0
         @(Get-ChildItem -LiteralPath $folder -Force).Count | Should -Be 0
+    }
+}
+
+Describe 'Limpieza: lo que se dice antes de borrar' {
+    It 'las 24 horas son de los temporales, y los informes de fallos se nombran' {
+        $only = @(@{ Name = 'Vacía'; Path = (Join-Path $TestDrive 'no-existe'); Hours = 0 })
+        $last = (Format-JuicerCleanupPreview (Get-JuicerCleanupPreview -Targets $only -RebootPending $false -DeliveryCache $false))[-1]
+        $last | Should -BeLike 'Total: *De los temporales no se toca lo de las últimas 24 horas*caché de shaders*'
+        # The reports have no such margin: that is why the text no longer says it of everything.
+        @(Get-JuicerCleanupTargets | Where-Object { $_.Name -like 'Temporales*' -and $_.Hours -ne 24 }).Count | Should -Be 0
+        @(Get-JuicerCleanupTargets | Where-Object { $_.Name -notlike 'Temporales*' -and $_.Hours -ne 0 }).Count | Should -Be 0
+        Get-JuicerCleanupWarning | Should -BeLike 'No se puede deshacer*informes de programas que se cerraron*'
+    }
+
+    It 'restablecer Windows Update avisa de que su historial empieza de cero' {
+        Get-JuicerUpdateResetWarning | Should -BeLike '*historial de actualizaciones empieza de cero*'
     }
 }
 
@@ -327,6 +454,16 @@ Describe 'Inicio: veredictos por el programa' {
         @{ Name = 'Mi herramienta'; Command = 'C:\Program Files\Electronic Arts\mio.exe'; Verdict = $null }
     ) {
         (Get-JuicerStartupVerdict $Name $Command).Verdict | Should -Be $Verdict
+    }
+
+    It 'Skype está cerrado: lo mismo que dice la lista de apps' {
+        (Get-JuicerStartupVerdict 'Skype' '"C:\Program Files\Skype\Skype.exe"').Why | Should -BeLike '*cerró Skype*'
+    }
+
+    It 'la cifra es el retraso que midió Windows, nunca lo que tardó en total' {
+        (ConvertFrom-JuicerBootEvent 101 @{ Name = 'a.exe'; TotalTime = '20000'; DegradationTime = '3500' }).Seconds | Should -Be 3.5
+        ConvertFrom-JuicerBootEvent 101 @{ Name = 'a.exe'; TotalTime = '20000' } | Should -BeNullOrEmpty
+        ConvertFrom-JuicerBootEvent 101 @{ Name = 'a.exe'; TotalTime = '20000'; DegradationTime = '0' } | Should -BeNullOrEmpty
     }
 }
 

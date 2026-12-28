@@ -123,6 +123,22 @@ function Get-JuicerConfigToggles {
     }
 }
 
+# The toggles that Get-JuicerConfigToggles leaves out for a reason other than being already as asked: they
+# do not apply here or could not be read. In the shape of Split-JuicerPending's LeftOut, so that an import
+# names them instead of just not mentioning them.
+function Get-JuicerConfigTogglesLeftOut {
+    param([Parameter(Mandatory)][hashtable]$Config)
+    $journal = Read-JuicerJournal
+    foreach ($k in @($Config.Toggles.Keys | Sort-Object)) {
+        $t = Find-JuicerTweak $k
+        if (-not $t) { continue }
+        $target = if ([bool]$Config.Toggles[$k]) { $t } else { Get-JuicerInverseTweak $t }
+        $s = Get-JuicerTweakState $target $journal
+        if ($s.State -in 'Aplicado', 'Pendiente', 'Parcial') { continue }
+        @{ Id = [string]$t.Id; Title = [string]$t.Title; State = $s.State; Reason = [string]$s.Reason }
+    }
+}
+
 function Format-JuicerConfigSummary {
     param([Parameter(Mandatory)][hashtable]$Config)
     $l = @()

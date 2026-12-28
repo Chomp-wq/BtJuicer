@@ -418,7 +418,7 @@ Describe 'Lo que Windows deshace y lo que Win Juicer amplía' {
         $d[0].Kind | Should -BeNullOrEmpty
         $d[0].State | Should -Be 'Parcial'
         @($d[0].Pending | ForEach-Object { $_.Name }) | Should -Be @('Uno')
-        (Format-JuicerDriftSummary $d).Title | Should -Be 'Windows ha deshecho 1 cambio tuyo'
+        (Format-JuicerDriftSummary $d).Title | Should -Be '1 cambio tuyo ya no está puesto'
         # Both: no longer «in part», even though the third was never there.
         Write-JuicerReg $TestKey 'Dos' 'DWord' 0
         @(Get-JuicerDrift)[0].State | Should -Be 'Pendiente'
@@ -493,7 +493,7 @@ Describe 'Lo que Windows deshace y lo que Win Juicer amplía' {
         $gone = @{ Id = 'b'; Title = 'Modo juego'; State = 'Pendiente'; Kind = '' }
         $cap = @{ Id = 'fps:cs2.exe'; Title = 'Frame pacer de cs2.exe'; State = 'Pendiente'; Kind = 'Fps'; Exe = 'cs2.exe' }
         $sum = Format-JuicerDriftSummary @($new, $gone, $cap)
-        $sum.Title | Should -Be 'Windows ha deshecho 1 cambio tuyo'
+        $sum.Title | Should -Be '1 cambio tuyo ya no está puesto'
         $sum.OnlyNew | Should -BeFalse
         $sum.Lines | Should -Be @('· Modo juego', '· 1 ajuste que ya tenías ahora puede cambiar algo más: Nagle', '· el driver borró el límite de 1 juego: cs2.exe')
         $sum = Format-JuicerDriftSummary @($new, $cap)

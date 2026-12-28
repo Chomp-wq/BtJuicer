@@ -299,6 +299,21 @@ Describe 'Reparaciones de lo que otros optimizadores apagan' {
         (Get-JuicerTweakState (Find-JuicerTweak 'reparar.precarga')).State | Should -Be 'Pendiente'
     }
 
+    It 'los servicios que se devuelven quedan en marcha en el momento, y deshacer los para' {
+        $m = New-FakeMachine
+        Remove-Item -LiteralPath (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
+        foreach ($s in 'SysMain', 'FontCache') { $m.Backend.State.Services[$s] = @{ Start = 'Disabled'; Running = $false } }
+        foreach ($p in @(@('reparar.sysmain', 'SysMain'), @('reparar.fuentes', 'FontCache'))) {
+            $t = Find-JuicerTweak $p[0]
+            $t.Reboot | Should -Be 'No' -Because $p[0]
+            (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
+            $m.Backend.State.Services[$p[1]].Running | Should -BeTrue -Because $p[1]
+            (Undo-JuicerTweak $p[0]).Outcome | Should -Be 'Deshecho'
+            $m.Backend.State.Services[$p[1]].Running | Should -BeFalse -Because $p[1]
+            $m.Backend.State.Services[$p[1]].Start | Should -Be 'Disabled'
+        }
+    }
+
     It 'la compresión de memoria no aplica en Windows Server, ni cuando no se puede leer' {
         $m = New-FakeMachine
         Write-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions' 'ProductType' 'String' 'ServerNT'

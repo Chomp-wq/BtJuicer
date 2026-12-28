@@ -74,6 +74,20 @@ function Get-JuicerHomeSelection {
     @(Get-JuicerSelection 'Recomendado' $Tweaks $States $Advice | Where-Object { $level[$_] -lt 3 })
 }
 
+# With nothing recommended left to apply, what can be said: that everything is in place, only if all of
+# it could be read. @{ All; Text }.
+function Get-JuicerGuiNothingLeft {
+    param([object[]]$Tweaks, [hashtable]$States, [hashtable]$Advice)
+    if ($Advice.Count -eq 0) { return @{ All = $false; Text = 'No se ha podido saber qué conviene a tu equipo. En Ajustes, con el «Modo avanzado», puedes elegirlo tú.' } }
+    $unread = @($Tweaks | Where-Object {
+            $_.Level -ge 1 -and $Advice[$_.Id] -and $Advice[$_.Id].Verdict -eq 'Recomendado' -and
+            (-not $States[$_.Id] -or -not $States[$_.Id].State -or $States[$_.Id].State -eq 'Error')
+        })
+    if ($unread.Count -eq 0) { return @{ All = $true; Text = 'Ya tienes aplicado todo lo que conviene a tu equipo.' } }
+    $what = $(if ($unread.Count -eq 1) { "«$($unread[0].Title)»" } else { "$($unread.Count) ajustes que convienen a tu equipo" })
+    @{ All = $false; Text = "No se ha podido leer cómo está$(if ($unread.Count -gt 1) { 'n' }) ${what}. Abre Win Juicer otra vez para volver a mirarlo; lo demás ya está aplicado." }
+}
+
 # --- The window ------------------------------------------------------------------
 
 $script:GuiXaml = @'
@@ -626,28 +640,28 @@ $script:GuiXaml = @'
                       <TextBlock x:Name="HomeRunText" Foreground="#E8E8E8" TextWrapping="Wrap" MinHeight="35" Margin="0,0,0,6"/>
                       <ProgressBar x:Name="HomeRunBar" Height="6" Foreground="#F5B400" Background="#33333C" BorderThickness="0"/>
                     </StackPanel>
-                    <TextBlock x:Name="HomeOptimizeNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="Sólo lo que conviene a tu equipo. Antes intenta crear un punto de restauración, y todo se puede deshacer."/>
+                    <TextBlock x:Name="HomeOptimizeNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="Sólo lo que conviene a tu equipo. Antes intenta crear un punto de restauración, y cada ajuste se puede deshacer."/>
                   </DockPanel>
                 </Border>
                 <Border Style="{StaticResource Card}" Margin="0,0,14,14">
                   <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="Mis juegos" Style="{StaticResource CardTitle}"/>
                     <Button DockPanel.Dock="Bottom" x:Name="BtnHomeGames" Content="Ver mis juegos" HorizontalAlignment="Left" FontSize="14"/>
-                    <TextBlock x:Name="HomeGamesNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="Encuentra tus juegos y les pone un ritmo de fotogramas a la medida de tu monitor: sin tirones y con poca latencia."/>
+                    <TextBlock x:Name="HomeGamesNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="Encuentra tus juegos y les pone un ritmo de fotogramas a la medida de tu monitor: más estable y con poca latencia."/>
                   </DockPanel>
                 </Border>
                 <Border Style="{StaticResource Card}" Margin="0,0,14,14">
                   <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="Revisar mi PC" Style="{StaticResource CardTitle}"/>
                     <Button DockPanel.Dock="Bottom" x:Name="BtnHomeAudit" Content="Ver el diagnóstico" HorizontalAlignment="Left" FontSize="14"/>
-                    <TextBlock x:Name="HomeAuditNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="Busca lo que frena tu equipo: BIOS, memoria, drivers, discos y temperaturas, y te dice cómo arreglarlo."/>
+                    <TextBlock x:Name="HomeAuditNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="Busca lo que frena tu equipo: BIOS, memoria, drivers, discos y frenazos del procesador, y te dice cómo arreglarlo."/>
                   </DockPanel>
                 </Border>
                 <Border Style="{StaticResource Card}" Margin="0,0,14,14">
                   <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="Deshacer" Style="{StaticResource CardTitle}"/>
                     <Button DockPanel.Dock="Bottom" x:Name="BtnHomeUndo" Content="Deshacer todo" HorizontalAlignment="Left" FontSize="14"/>
-                    <TextBlock x:Name="HomeUndoNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="¿Algo no te convence? Todo lo que hace Win Juicer se puede deshacer."/>
+                    <TextBlock x:Name="HomeUndoNote" Style="{StaticResource Note}" Margin="0,0,0,10" Text="¿Algo no te convence? Los ajustes se pueden deshacer; la protección contra contenido adulto y el Mantenimiento, no."/>
                   </DockPanel>
                 </Border>
               </UniformGrid>
@@ -665,7 +679,7 @@ $script:GuiXaml = @'
               <Border x:Name="ShieldCard" Style="{StaticResource Card}">
                 <StackPanel>
                   <TextBlock x:Name="ShieldTitle" Text="Protección contra contenido adulto" Style="{StaticResource CardTitle}" TextWrapping="Wrap"/>
-                  <TextBlock x:Name="ShieldNote" Style="{StaticResource Note}" Margin="0,0,0,8" Text="Bloquea el porno en todo el equipo, en cualquier navegador, app o juego, y cierra los atajos para saltárselo, sin que nada vaya más lento. La estricta, la recomendada si es para dejarlo, también cierra proxies, VPN y Reddit y quita las ventanas privadas. Opcional, y para siempre: una vez activada no se puede desactivar."/>
+                  <TextBlock x:Name="ShieldNote" Style="{StaticResource Note}" Margin="0,0,0,8" Text="Bloquea el porno en todo el equipo, en cualquier navegador, app o juego, y cierra los atajos para saltárselo. La estricta, la recomendada si es para dejarlo, también cierra proxies, VPN y Reddit y quita las ventanas privadas. Opcional, y para siempre: una vez activada no se puede desactivar."/>
                   <WrapPanel x:Name="ShieldOffPanel">
                     <Button x:Name="BtnShieldOn" Content="Activar la estricta (recomendada)…" Style="{StaticResource Accent}" FontSize="14"/>
                     <Button x:Name="BtnShieldOnSoft" Content="Activar la equilibrada…" FontSize="14"/>
@@ -681,7 +695,7 @@ $script:GuiXaml = @'
                     <TextBlock Text="Bloquear otra web:" Foreground="#9A9AA5" Margin="0,8,0,1"/>
                     <Grid>
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="320"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                      <TextBox x:Name="ShieldWeb" Style="{StaticResource Field}" AutomationProperties.Name="Otra web que bloquear" ToolTip="Una web que bloquear en todo el equipo, para siempre: ejemplo.com, o un enlace"/>
+                      <TextBox x:Name="ShieldWeb" Style="{StaticResource Field}" AutomationProperties.Name="Otra web que bloquear" ToolTip="Una web que bloquear en todo el equipo, para siempre: ejemplo.com, o un enlace. Se bloquean ese nombre y su www; si usa otras direcciones, añádelas también."/>
                       <Button x:Name="BtnShieldBlock" Grid.Column="1" Content="Bloquear para siempre…" Margin="0,3,0,3"/>
                     </Grid>
                     <TextBlock x:Name="ShieldBlocked" Style="{StaticResource Note}" Margin="0,6,0,0"/>
@@ -723,7 +737,7 @@ $script:GuiXaml = @'
               <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,-6,0">
                 <TextBlock Text="Buscar:" VerticalAlignment="Center" Foreground="#9A9AA5" Margin="0,0,6,0"/>
                 <TextBox x:Name="GameSearch" Style="{StaticResource Field}" Width="190" Margin="0,3,12,3" AutomationProperties.Name="Buscar un juego" ToolTip="Buscar un juego por su nombre (Ctrl+F)"/>
-                <Button x:Name="BtnGamesOptimize" Content="Optimizar todos" Style="{StaticResource Accent}" VerticalAlignment="Center" FontSize="14" ToolTip="A cada juego, el frame pacer a la medida de tu monitor y, si tienes dos gráficas, la potente. Se aplica solo cada vez que abres el juego, sin inyectar nada en él."/>
+                <Button x:Name="BtnGamesOptimize" Content="Optimizar todos" Style="{StaticResource Accent}" VerticalAlignment="Center" FontSize="14" ToolTip="A cada juego, el frame pacer a la medida de tu monitor y, si tienes dos gráficas, la potente. Se aplica solo cada vez que abres el juego."/>
                 <Button x:Name="BtnGamesAdd" Content="Añadir un juego…" VerticalAlignment="Center" ToolTip="Si un juego no aparece, elige su .exe"/>
                 <Button x:Name="BtnGamesRefresh" Content="Volver a buscar" VerticalAlignment="Center"/>
               </StackPanel>
@@ -739,7 +753,7 @@ $script:GuiXaml = @'
                   <StackPanel x:Name="SafetyAlerts"/>
                   <StackPanel x:Name="PacerAlerts"/>
                   <WrapPanel>
-                    <CheckBox x:Name="ChkUpkeep" Style="{StaticResource Switch}" Content="Optimizar automáticamente los juegos que instale" VerticalAlignment="Center" IsEnabled="False" ToolTip="Al iniciar sesión, sin abrir Win Juicer: optimiza los juegos nuevos y recalcula el frame pacer si cambias de monitor. Copia Win Juicer a Program Files (sólo administradores pueden cambiarlo) y crea una tarea de inicio de sesión; apágalo para quitar las dos cosas."/>
+                    <CheckBox x:Name="ChkUpkeep" Style="{StaticResource Switch}" Content="Optimizar automáticamente los juegos que instale" VerticalAlignment="Center" IsEnabled="False" ToolTip="Al iniciar sesión, sin abrir Win Juicer: optimiza los juegos nuevos y recalcula el frame pacer si cambias de monitor. Copia Win Juicer a Program Files (sólo administradores pueden cambiarlo) y crea una tarea de inicio de sesión; apágalo para quitar las dos cosas (la copia se queda si la protección contra contenido adulto la usa)."/>
                     <Button x:Name="BtnPacerOptions" Content="Mi pantalla y el frame pacer…" Margin="10,3,6,3"/>
                     <Button x:Name="BtnGamesShowHidden" Content="Mostrar ocultos" Visibility="Collapsed" ToolTip="Lo que marcaste como «no es un juego». Ocultar no borra nada ni toca lo que Win Juicer haya puesto"/>
                   </WrapPanel>
@@ -856,12 +870,12 @@ $script:GuiXaml = @'
                   <Button x:Name="BtnGameInstallRtss" Content="Instalar RivaTuner (gratis)" HorizontalAlignment="Left" Visibility="Collapsed"/>
                   <!-- Under the text of the switch, not under its knob: 34 + 7. -->
                   <StackPanel x:Name="GamePacerBox" Margin="41,2,0,0">
-                    <CheckBox x:Name="GamePrudent" Style="{StaticResource Switch}" Content="Modo prudente: sólo el límite de FPS" Margin="0,6,8,0" ToolTip="Para un juego que se congela o se cierra: el frame pacer marca sólo el ritmo y deja la sincronización vertical y la cola de fotogramas como las ponga el juego. Win Juicer lo activa solo si un juego falla después de optimizarlo."/>
+                    <CheckBox x:Name="GamePrudent" Style="{StaticResource Switch}" Content="Modo prudente: sólo el límite de FPS" Margin="0,6,8,0" ToolTip="Para un juego que se congela o se cierra: el frame pacer marca sólo el ritmo y deja la sincronización vertical y la cola de fotogramas como las ponga el juego. Si un juego empieza a fallar en las dos semanas siguientes a optimizarlo, Win Juicer le quita los cambios y deja esto marcado para la próxima vez."/>
                     <TextBlock Text="¿Qué prefieres?" Foreground="#9A9AA5" Margin="0,8,0,2"/>
                     <RadioButton x:Name="GameFluidez" GroupName="GamePriority" AutomationProperties.Name="Fluidez" VerticalContentAlignment="Top">
                       <StackPanel>
                         <TextBlock Text="Fluidez" FontWeight="SemiBold"/>
-                        <TextBlock Text="El ritmo más estable posible, sin tirones. Lo mejor para la mayoría de juegos." Foreground="#9A9AA5" TextWrapping="Wrap"/>
+                        <TextBlock Text="El ritmo más estable posible, con menos altibajos. Lo mejor para la mayoría de juegos." Foreground="#9A9AA5" TextWrapping="Wrap"/>
                       </StackPanel>
                     </RadioButton>
                     <RadioButton x:Name="GameLatencia" GroupName="GamePriority" AutomationProperties.Name="Latencia mínima" VerticalContentAlignment="Top">
@@ -1065,7 +1079,7 @@ $script:GuiXaml = @'
             <Button x:Name="BtnStartupRefresh" Content="Volver a leer"/>
             <Button x:Name="BtnStartupStore" Content="Apps de la Tienda, en Configuración…" Visibility="Collapsed" ToolTip="Abre Configuración, Aplicaciones, Inicio: donde Windows deja encenderlas y apagarlas. Después, pulsa «Volver a leer»."/>
           </WrapPanel>
-          <TextBlock Grid.Row="1" Style="{StaticResource Note}" Text="Lo que arranca solo al iniciar sesión. Apagar no borra nada: es el mismo interruptor del Administrador de tareas, y se aplica al momento. Prescindible: funciona igual abriéndolo cuando lo necesites. Las apps de la Tienda sólo se cambian desde la Configuración de Windows."/>
+          <TextBlock Grid.Row="1" Style="{StaticResource Note}" Text="Lo que arranca solo al iniciar sesión. Apagar no borra nada: es el mismo interruptor del Administrador de tareas; las tareas programadas se desactivan y los servicios pasan a manual. Prescindible: funciona igual abriéndolo cuando lo necesites. Las apps de la Tienda sólo se cambian desde la Configuración de Windows."/>
           <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="1180"/></Grid.ColumnDefinitions>
@@ -1085,7 +1099,7 @@ $script:GuiXaml = @'
             <Button x:Name="BtnDebloatRefresh" Content="Volver a leer"/>
             <Button x:Name="BtnDebloatReinstall" Content="Reinstalar quitadas…"/>
           </WrapPanel>
-          <TextBlock Grid.Row="1" Style="{StaticResource Note}" Text="Sólo aparecen las apps que están instaladas. Quitar una la desinstala para todos los usuarios; deshacer la reinstala desde Microsoft Store con winget. Una app cerrada no cuesta FPS: esto es espacio, actualizaciones en segundo plano y un menú Inicio limpio. «Necesaria aquí» marca lo que tu equipo usa."/>
+          <TextBlock Grid.Row="1" Style="{StaticResource Note}" Text="Sólo aparecen las apps que están instaladas. Quitar una la desinstala para todos los usuarios y borra lo que guarda dentro; deshacer la reinstala vacía desde Microsoft Store, sólo en tu cuenta. Una app cerrada no cuesta FPS: esto es espacio, actualizaciones en segundo plano y un menú Inicio limpio. «Necesaria aquí» marca lo que tu equipo usa."/>
           <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="DebloatPanel" Margin="0,0,8,0"/>
           </ScrollViewer>
@@ -1100,7 +1114,7 @@ $script:GuiXaml = @'
             <TextBox x:Name="SearchBox" Style="{StaticResource Field}" Width="220" AutomationProperties.Name="Buscar un programa" ToolTip="Por nombre o por lo que hace (Ctrl+F)"/>
             <Button x:Name="BtnInstallSuggested" Content="Sugeridos para este equipo"/>
             <Button x:Name="BtnInstallNone" Content="Ninguno"/>
-            <Button x:Name="BtnUpgradeAll" Content="Actualizar todo" Margin="12,3,6,3" ToolTip="Actualiza con winget todo lo que tenga versión nueva"/>
+            <Button x:Name="BtnUpgradeAll" Content="Actualizar todo" Margin="12,3,6,3" ToolTip="Actualiza lo que winget reconoce y puede comparar"/>
             <Button x:Name="BtnInstalledRefresh" Content="Ver lo instalado"/>
           </WrapPanel>
           <TextBlock x:Name="InstallNote" Grid.Row="1" Style="{StaticResource Note}" Text="Con winget, en su propia ventana para que veas el progreso. ✓ ya instalado · ★ sugerido para este equipo."/>
@@ -1123,7 +1137,7 @@ $script:GuiXaml = @'
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="14,4,14,10">
             <TextBlock Text="Limpieza y reparación" Style="{StaticResource Head}"/>
-            <TextBlock Style="{StaticResource Note}" Text="Cada tarea se abre en su propia ventana. No se pueden deshacer, por eso sólo borran lo que Windows regenera. La caché de shaders y Prefetch no se tocan: vaciarlas hace que la próxima partida tenga tirones."/>
+            <TextBlock Style="{StaticResource Note}" Text="Cada tarea se abre en su propia ventana y no se puede deshacer. Restablecer la red borra la IP y el DNS puestos a mano; antes guarda una copia. La caché de shaders y Prefetch no se tocan: vaciarlas hace que la próxima partida tenga tirones."/>
             <!-- By what somebody comes here for. -->
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -1157,7 +1171,7 @@ $script:GuiXaml = @'
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="14,4,14,10">
             <TextBlock Text="Undervolt y overclock para tu equipo" Style="{StaticResource Head}"/>
-            <TextBlock Style="{StaticResource Note}" Text="El del procesador va en la BIOS: la placa lo guarda y lo aplica en cada arranque sin ningún programa, y Win Juicer no instala drivers de núcleo para tocarlo desde Windows (Defender los marca como vulnerables y los anti-trampas los vigilan). El de la gráfica, en su herramienta (Afterburner, AMD Software o Intel), que lo aplica al iniciar. Aquí tienes los valores de partida para tus componentes."/>
+            <TextBlock Style="{StaticResource Note}" Text="El del procesador va en la BIOS: la placa lo guarda y lo aplica en cada arranque sin ningún programa, y Win Juicer no instala drivers de núcleo para tocarlo desde Windows (Defender los marca como vulnerables y los anti-trampas los vigilan). El de la gráfica, en su herramienta (Afterburner, AMD Software o Intel), que lo aplica al iniciar si se lo pides. Aquí tienes los valores de partida para tus componentes."/>
             <StackPanel x:Name="FineGuidePanel"/>
             <TextBlock Text="Lo que has aplicado" Style="{StaticResource Head}"/>
             <TextBlock Style="{StaticResource Note}" Text="Apúntalo y Win Juicer lo recordará: en cada inicio de sesión comprueba que una actualización de BIOS no lo ha borrado, que la RAM sigue a su velocidad y que no hay errores ni cuelgues desde entonces, y te avisa si algo cambia."/>
@@ -1563,12 +1577,15 @@ $script:GuiWork = @{
         # Tasks of an older version that open a window at sign-in: swap their action.
         Enter-JuicerGuiChange $Sync
         try { Repair-JuicerTaskWindows } catch { Write-JuicerLog "No se pudieron revisar las tareas: $_" } finally { $Sync.Mutating = $false }
+        # Who already had the fine tuning watched keeps the script of the day it was asked for until it is written again.
+        Enter-JuicerGuiChange $Sync
+        try { Update-JuicerTuneWatch } catch { Write-JuicerLog "No se pudo poner al día la vigilancia del ajuste fino: $_" } finally { $Sync.Mutating = $false }
         try { $out.User = Get-JuicerUserMismatch } catch { Write-JuicerLog "No se pudo comparar usuarios: $_" }
         $Sync.Status = 'Poniendo al día lo de tus juegos…'
         $games = @()
         Enter-JuicerGuiChange $Sync
         try { $games = @(Invoke-JuicerPacerPending) + @(Repair-JuicerGameSetups) } catch { Write-JuicerLog "No se pudo poner al día lo de los juegos: $_" } finally { $Sync.Mutating = $false }
-        $out.GameFixes = @($games | ForEach-Object { @{ Title = $_.Title; Outcome = $_.Outcome } })
+        $out.GameFixes = @($games | ForEach-Object { @{ Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message } })
         $out.Pending = Get-JuicerGuiPending
         $out
     }
@@ -1797,7 +1814,7 @@ $script:GuiWork = @{
             }
         }
         @{
-            Page = (Get-JuicerGuiGamePage $g); Pending = (Get-JuicerGuiPending)
+            Page = (Get-JuicerGuiGamePage $g); Pending = (Get-JuicerGuiPending); Action = [string]$A.Action
             Applied = $(if ($A.Action -in 'Optimizar', 'PacerOn', 'Fps', 'Prioridad', 'Prudente') { Format-JuicerPacerApplied $exe } else { '' })
             Results = @($r | Where-Object { $_ -is [hashtable] -and $_.Outcome } | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message; Reboot = $_.Reboot } })
         }
@@ -2014,13 +2031,15 @@ function Get-JuicerGuiSnapshot {
         $s = Get-JuicerTweakState $t $journal
         $full[$t.Id] = $s
         $inv = $null
+        $why = ''
         if ($t.Off) {
             $inverse = Get-JuicerInverseTweak $t
             $is = Get-JuicerTweakState $inverse $journal
             $full[$inverse.Id] = $is
             $inv = $is.State
+            $why = [string]$is.Reason
         }
-        $states[$t.Id] = @{ State = $s.State; Reason = $s.Reason; Undoable = $s.Undoable; Inverse = $inv }
+        $states[$t.Id] = @{ State = $s.State; Reason = $s.Reason; Undoable = $s.Undoable; Inverse = $inv; InverseReason = $why }
     }
     if ($partial) { return @{ States = $states; Dns = @(); Changes = @{}; Drift = @(); Partial = $true; Ids = @($Ids) } }
     $dns = @()
@@ -2950,14 +2969,14 @@ function Show-JuicerGuiShield {
     $c.ShieldOnPanel.Visibility = $(if ($on) { 'Visible' } else { 'Collapsed' })
     if (-not $on) {
         $c.ShieldTitle.Text = 'Protección contra contenido adulto'
-        $c.ShieldNote.Text = 'Bloquea el porno en todo el equipo, en cualquier navegador, app o juego, y cierra los atajos para saltárselo, sin que nada vaya más lento. La estricta, la recomendada si es para dejarlo, también cierra proxies, VPN y Reddit y quita las ventanas privadas. Opcional, y para siempre: una vez activada no se puede desactivar.'
+        $c.ShieldNote.Text = 'Bloquea el porno en todo el equipo, en cualquier navegador, app o juego, y cierra los atajos para saltárselo. La estricta, la recomendada si es para dejarlo, también cierra proxies, VPN y Reddit y quita las ventanas privadas. Opcional, y para siempre: una vez activada no se puede desactivar.'
         return
     }
     $since = ''
     try { $since = ' desde el ' + ([datetime]$Info.Since).ToString('d') } catch { Write-Verbose "Fecha ilegible: $($Info.Since)" }
     $strict = [int]$Info.Level -ge 2
     $c.ShieldTitle.Text = "✓ Protección contra contenido adulto: activa, $(([string]$Info.LevelTitle).ToLowerInvariant())"
-    $what = if ($strict) { 'Bloquea las webs para adultos, proxies y VPN en todo el equipo, el DNS sólo va al filtro, la búsqueda segura y YouTube estricto son obligatorios, y los navegadores no tienen ventanas privadas.' } else { 'Bloquea las webs para adultos en todo el equipo, cierra los atajos más comunes y obliga a la búsqueda segura. La estricta, además, cierra proxies, VPN y Reddit y quita las ventanas privadas.' }
+    $what = if ($strict) { 'Bloquea las webs para adultos, proxies y VPN en todo el equipo, el DNS sólo va al filtro, la búsqueda segura y YouTube estricto son obligatorios, y Chrome, Edge, Brave y Firefox no tienen ventanas privadas.' } else { 'Bloquea las webs para adultos en todo el equipo, cierra los atajos más comunes y obliga a la búsqueda segura. La estricta, además, cierra proxies, VPN y Reddit y quita las ventanas privadas.' }
     $note = "Activa$since, con $($Info.ProviderTitle). $what Es para siempre: no se puede desactivar ni bajar de nivel."
     if ($Info.Firewall -eq 'Otro') { $note += ' El cortafuegos lo lleva otro programa: los bloqueos del de Windows no se aplican, el filtro sí.' }
     if ($Info.Phone) { $note += " En el móvil (Android: Ajustes, Red, DNS privado): $($Info.Phone)." }
@@ -2984,7 +3003,9 @@ function Complete-JuicerGuiShieldTask {
     $browser = @($all | Where-Object { $_ -match '^(Chrome|Edge|Brave|Firefox):' })
     $fw = @($all | Where-Object { $_ -like 'Cortafuegos:*' })
     $lines = @($all | Where-Object { $browser -notcontains $_ -and ($fw.Count -lt 3 -or $fw -notcontains $_) } | ForEach-Object { "✓ $_" })
-    if ($fw.Count -ge 3) { $lines += "✓ Cortafuegos: $($fw.Count) reglas (el DNS no puede salir del filtro, ni cifrado)" }
+    # Only the strict level leaves no other DNS; the other one closes the public ones that do not filter.
+    $closed = $(if ([int]$R.Info.Level -ge 2) { 'el DNS no puede salir del filtro, ni cifrado' } else { 'los DNS públicos sin filtro no responden, ni cifrados' })
+    if ($fw.Count -ge 3) { $lines += "✓ Cortafuegos: $($fw.Count) reglas ($closed)" }
     if ($browser.Count -gt 3) { $lines += "✓ Navegadores: $($browser.Count) reglas en Chrome, Edge, Brave y Firefox (búsqueda segura, YouTube restringido, sin DNS cifrado propio$(if ([int]$R.Info.Level -ge 2) { ', sin ventanas privadas ni proxy' }))" }
     elseif ($browser.Count -gt 0) { $lines += @($browser | ForEach-Object { "✓ $_" }) }
     $text = if ($lines.Count -gt 0) { "${Done}:`n`n" + ($lines -join "`n") + "`n`nCierra del todo los navegadores abiertos (Brave, Chrome y Edge siguen en segundo plano al cerrar la ventana: icono junto al reloj, «Salir»), o reinicia el PC. Después pulsa «Comprobar que funciona»." } else { $Done + '.' }
@@ -2992,7 +3013,8 @@ function Complete-JuicerGuiShieldTask {
     Set-JuicerGuiStatus "$Done."
 }
 
-# The check, as a message: each point with ✓, ✗ or ?, and why.
+# The check, as a message: each point with ✓, ✗ or ?, and why. That it works is only said when the
+# real test has been answered; without an answer, that it could not be checked.
 function Invoke-JuicerGuiShieldCheck {
     Start-JuicerGuiTask 'Comprobando que la protección funciona…' 'ShieldCheck' @{} -First -Quiet {
         param($r)
@@ -3000,11 +3022,9 @@ function Invoke-JuicerGuiShieldCheck {
             $m = if ($x.Ok -eq $true) { '✓' } elseif ($x.Ok -eq $false) { '✗' } else { '?' }
             "$m $($x.Title)$(if ($x.Detail) { "`n    $($x.Detail)" })"
         }
-        $bad = @($r.Checks | Where-Object { $_.Ok -eq $false }).Count
-        $head = if ($bad -eq 0) { 'La protección funciona' } else { "La protección tiene $(Format-JuicerCount $bad 'problema')" }
-        $end = if ($bad -eq 0) { 'Si aun así una web carga, cierra el navegador del todo y vuelve a abrirlo.' } else { 'Corrige lo marcado con ✗ y vuelve a comprobarlo.' }
-        Show-JuicerGuiMessage ((@($head) + @($lines) + @($end)) -join "`n`n") $(if ($bad -gt 0) { 'Warning' } else { 'Information' }) | Out-Null
-        Set-JuicerGuiStatus "$head."
+        $v = Get-JuicerShieldVerdict @($r.Checks)
+        Show-JuicerGuiMessage ((@($v.Title) + @($lines) + @($v.End)) -join "`n`n") $(if ($v.Ok -eq $true) { 'Information' } else { 'Warning' }) | Out-Null
+        Set-JuicerGuiStatus "$($v.Title)."
     }
 }
 
@@ -3047,7 +3067,9 @@ function Invoke-JuicerGuiShieldBlock {
         if ($names.Count -eq 0) { Show-JuicerGuiMessage "«$Site» no parece una web. Escríbela como ejemplo.com." 'Warning' | Out-Null; return }
         $what = $names[0]
     }
-    if (-not (Confirm-JuicerGui "¿Bloquear $what en todo el equipo, para siempre? No se podrá desbloquear desde Win Juicer." 'Warning' -YesText 'Bloquear para siempre')) { return }
+    # Which names it blocks, and that the site's other addresses are not among them.
+    $notice = Get-JuicerShieldBlockNotice @($Site)
+    if (-not (Confirm-JuicerGui "¿Bloquear $what en todo el equipo, para siempre? No se podrá desbloquear desde Win Juicer.$(if ($notice) { "`n`n$notice" })" 'Warning' -YesText 'Bloquear para siempre')) { return }
     Start-JuicerGuiTask "Bloqueando $what…" 'Shield' @{ Block = @($Site) } {
         param($r)
         Show-JuicerGuiShield $r.Info
@@ -3657,12 +3679,13 @@ function Show-JuicerGuiStartup {
             Set-JuicerGridColumn $cell $k
             [void]$row.Children.Add($cell)
         }
-        $delayTip = if ($delay) { "Windows midió que $($i.Name) retrasó el arranque unos $delay (últimos 30 días, Diagnostics-Performance)." }
+        $late = $delay.TrimStart('+')
+        $delayTip = if ($delay) { "Windows midió que $($i.Name) tardó $late más de lo normal en un arranque lento (últimos 30 días)." }
         # Apps from the Store: only Windows can change them, and the box says where.
         $how = if ($i.ReadOnly -and $i.How -and -not (Test-JuicerContains $i.Why $i.How)) { [string]$i.How } else { '' }
         $on = if ($waiting.ContainsKey([string]$i.Id)) { $waiting[[string]$i.Id] } else { [bool]$i.Enabled }
         $cb = New-JuicerUi CheckBox @{ Content = $row; Tag = $i; IsChecked = $on; ToolTip = (New-JuicerTip @($how, $i.Why, $delayTip, $i.Command)); Style = $script:Gui.Window.FindResource('Switch') }
-        Set-JuicerUiName $cb ((@($i.Name, $verdict, $(if ($delay) { "retrasa el arranque $delay" }), $(if ($i.ReadOnly) { [string]$i.How })) | Where-Object { $_ }) -join ', ')
+        Set-JuicerUiName $cb ((@($i.Name, $verdict, $(if ($delay) { "tardó $late más de lo normal en un arranque" }), $(if ($i.ReadOnly) { [string]$i.How })) | Where-Object { $_ }) -join ', ')
         if ($i.ReadOnly) { $cb.IsEnabled = $false }
         $cb.Add_Click({
                 $item = $this.Tag
@@ -3704,7 +3727,7 @@ function Show-JuicerGuiUndo {
         [void]$c.UndoPanel.Children.Add((New-JuicerUi TextBlock @{ Text = 'No se puede leer el diario de cambios.'; Foreground = '#F5B400' }))
         return
     }
-    $c.UndoNote.Text = 'Deshacer devuelve cada cambio a como estaba antes de que Win Juicer lo tocara por primera vez. Lo último que hiciste, arriba. Las apps quitadas se reinstalan desde Microsoft Store.'
+    $c.UndoNote.Text = 'Deshacer devuelve cada cambio a como estaba antes de que Win Juicer lo tocara por primera vez. Lo último que hiciste, arriba. Las apps quitadas se reinstalan vacías desde Microsoft Store, sólo en tu cuenta.'
     $c.UndoNote.ToolTip = "Todo está apuntado en el diario: $(Get-JuicerJournalPath)"
     if ($journal.Count -eq 0) {
         [void]$c.UndoPanel.Children.Add((New-JuicerUi TextBlock @{ Text = 'Todavía no hay nada que deshacer. Lo que Win Juicer cambie en tu PC irá saliendo aquí, con su fecha, para devolverlo a como estaba.'; TextWrapping = 'Wrap'; Margin = '0,8,0,0' }))
@@ -4373,10 +4396,14 @@ function Complete-JuicerGuiPending {
     Show-JuicerGuiLimiter $R.Limiter
     Show-JuicerGuiUndo
     $res = @($R.Results)
-    $bad = @($res | Where-Object { $_.Outcome -eq 'Error' })
+    # Refused too: with RivaTuner, a game that turned out to have an anti-cheat.
+    $bad = @($res | Where-Object { $_.Outcome -in 'Error', 'NoAplica' })
     if ($bad.Count -gt 0) { Show-JuicerGuiMessage (@($bad | ForEach-Object { '{0}: {1}' -f $_.Title, $_.Message } | Select-Object -Unique) -join "`n") 'Warning' | Out-Null }
-    $done = @($res | Where-Object { $_.Outcome -in 'Aplicado', 'Deshecho', 'YaEstaba' })
-    if ($done.Count -gt 0) { Set-JuicerGuiStatus ('Juego cerrado; aplicado: ' + (@($done | ForEach-Object { $_.Title }) -join '; ') + '.') }
+    # Taken away and set again (another engine) is set.
+    $put = @($res | Where-Object { $_.Outcome -in 'Aplicado', 'YaEstaba' } | ForEach-Object { [string]$_.Title } | Select-Object -Unique)
+    $gone = @($res | Where-Object { $_.Outcome -eq 'Deshecho' -and $put -notcontains $_.Title } | ForEach-Object { [string]$_.Title } | Select-Object -Unique)
+    $did = @($(if ($put.Count -gt 0) { "Puesto: $($put -join '; ')." }), $(if ($gone.Count -gt 0) { "Quitado: $($gone -join '; ')." }) | Where-Object { $_ })
+    if ($did.Count -gt 0) { Set-JuicerGuiStatus "Juego cerrado. $($did -join ' ')" }
     if ($script:Gui.Game) { Start-JuicerGuiGameRead }
     Update-JuicerGuiPendingWatch $R.Pending
 }
@@ -4753,7 +4780,7 @@ function Format-JuicerGuiCapFormula {
     $top = Get-JuicerVrrTop $Monitor
     if ($top -gt 0 -and $top -lt $hz) { $hz = $top }
     if ($hz -le 0 -or [int]$Cap.Fps -ne (Get-JuicerVrrCap $hz)) { return '' }
-    "La cuenta es Hz − Hz²/3600, redondeada hacia abajo: con $hz Hz, $($Cap.Fps) FPS. Justo en los $hz, la V-Sync haría esperar a un fotograma adelantado y la frecuencia variable podría salirse de su rango."
+    "La cuenta es Hz − Hz²/3600, redondeada hacia abajo: con $hz Hz, $($Cap.Fps) FPS. Justo en los $hz, con la V-Sync activada un fotograma adelantado tendría que esperar, y la frecuencia variable podría salirse de su rango."
 }
 
 # Whether more clicks on this game's controls are waiting their turn.
@@ -4812,21 +4839,28 @@ function Show-JuicerGuiGamePage {
     # A program many others run with (Java): no pace and no priority, which would reach all of them.
     # What an older version may have put can still be taken off.
     $shared = Test-JuicerSharedExe ([string]$g.ExeName)
+    # RivaTuner gets into the game, and an anti-cheat may take that for a cheat: the limiter refuses it,
+    # so the page does not offer it either. What it already has can still be taken off.
+    $cheat = $P.Engine -eq 'rtss' -and [bool]$P.AntiCheat
+    $noPace = $shared -or $cheat
     $script:Gui.SettingPage = $true
     try {
         $c.GamePacerOn.IsChecked = [bool]$g.Fps
-        $c.GamePacerOn.IsEnabled = $engine -and (-not $shared -or [bool]$g.Fps)
-        $c.GamePacerBox.IsEnabled = $engine -and -not $shared
-        Set-JuicerGuiButton 'BtnGameCalibrate' ($engine -and -not $shared) $(if ($shared) { 'No se le puede poner un ritmo: su .exe lo usan también otros programas.' } else { 'Sin un motor para el frame pacer no hay ritmo que calibrar: instala RivaTuner, que es gratis.' })
+        $c.GamePacerOn.IsEnabled = $engine -and (-not $noPace -or [bool]$g.Fps)
+        $c.GamePacerOn.ToolTip = $(if ($cheat -and -not $g.Fps) { "Tiene antitrampas ($($P.AntiCheat)): RivaTuner se inyecta en el juego y podría darte problemas." } else { $null })
+        $c.GamePacerBox.IsEnabled = $engine -and -not $noPace
+        Set-JuicerGuiButton 'BtnGameCalibrate' ($engine -and -not $noPace) $(if ($shared) { 'No se le puede poner un ritmo: su .exe lo usan también otros programas.' } elseif ($cheat) { "No se le pone un ritmo: tiene antitrampas ($($P.AntiCheat)) y RivaTuner se inyecta en el juego." } else { 'Sin un motor para el frame pacer no hay ritmo que calibrar: instala RivaTuner, que es gratis.' })
         # Calibrating puts the pacer on a game that has none, so it is not true of that one that nothing changes.
-        $c.GameCalNote.Text = 'Calibrar mide y te propone el ritmo que tu PC sostiene de verdad. ' + $(if ($g.Fps -or -not $engine -or $shared) { 'Hasta que aceptes, no se cambia nada.' } else { 'Este juego aún no tiene frame pacer: calibrar se lo pone.' })
+        $c.GameCalNote.Text = 'Calibrar mide y te propone el ritmo que tu PC sostiene de verdad. ' + $(if ($g.Fps -or -not $engine -or $noPace) { 'Hasta que aceptes, no se cambia nada.' } else { 'Este juego aún no tiene frame pacer: calibrar se lo pone.' })
         $c.BtnGameInstallRtss.Visibility = $(if ($engine -or $shared) { 'Collapsed' } else { 'Visible' })
         $c.GamePacerNote.Text = if ($shared) {
             Get-JuicerSharedExeNote ([string]$g.ExeName)
         } elseif (-not $engine) {
-            'Para marcar el ritmo hace falta una gráfica NVIDIA o RivaTuner Statistics Server, que es gratis: instálalo, ábrelo una vez y vuelve aquí.'
+            'Para marcar el ritmo hace falta una gráfica NVIDIA o RivaTuner Statistics Server, que es gratis: instálalo, ábrelo y deja activado «Start with Windows», porque sólo marca el ritmo mientras está abierto. Después, vuelve aquí.'
         } elseif ($g.Fps) {
-            ('Activo: {0} FPS, un fotograma cada {1:N2} ms. Se aplica solo cada vez que abres el juego, {2}.' -f $g.Fps, (1000 / $g.Fps), $(if ($P.Engine -eq 'rtss') { 'con el enganche de RivaTuner' } else { 'desde el driver, sin inyectar nada en él' })) + $(if ($P.Minimal) { ' Modo prudente: sólo el límite.' } else { '' }) + $(if ($P.ReflexNote) { " $($P.ReflexNote)" } else { '' }) + $(if ($P.AntiCheatNote -and $P.Engine -ne 'rtss') { " $($P.AntiCheatNote)" } else { '' })
+            ('Activo: {0} FPS, un fotograma cada {1:N2} ms. Se aplica solo cada vez que abres el juego, {2}.' -f $g.Fps, (1000 / $g.Fps), $(if ($P.Engine -eq 'rtss') { 'con el enganche de RivaTuner, mientras esté abierto' } else { 'desde el driver, sin inyectar nada en él' })) + $(if ($P.Minimal) { ' Modo prudente: sólo el límite.' } else { '' }) + $(if ($P.ReflexNote) { " $($P.ReflexNote)" } else { '' }) + $(if ($P.AntiCheatNote -and $P.Engine -ne 'rtss') { " $($P.AntiCheatNote)" } else { '' })
+        } elseif ($cheat) {
+            'No disponible con RivaTuner en este juego, por su antitrampas: usa el límite de FPS del propio juego.'
         } else {
             'Desactivado. Actívalo para tener frametimes estables y menos latencia, a la medida de tu monitor.'
         }
@@ -4859,7 +4893,7 @@ function Show-JuicerGuiGamePage {
     # (changes wait for it), Win Juicer protected it, or RivaTuner and an anti-cheat.
     $notes = @()
     if ($P.Safe) { $notes += Format-JuicerSafeNote $P.Safe $g.Name }
-    if ($P.Running) { $notes += 'El juego está abierto: lo que cambies del frame pacer se aplicará en cuanto lo cierres. Win Juicer no toca el perfil de un juego en marcha, para que no se congele.' }
+    if ($P.Running) { $notes += 'El juego está abierto: lo que cambies del frame pacer se aplicará al cerrarlo, si esta ventana sigue abierta. Win Juicer no toca el perfil de un juego en marcha, para que no se congele.' }
     elseif ($g.Waiting) { $notes += 'Hay un cambio del frame pacer esperando: se aplica en unos segundos.' }
     $script:Gui.GameMeasureWarn = [string]$P.MeasureWarn
     if ($P.MeasureWarn) { $notes += $P.MeasureWarn }
@@ -4898,6 +4932,61 @@ $script:GameActionAbout = @{
     GpuOn = 'gpu'; GpuOff = 'gpu'; PrioOn = 'prio'; PrioOff = 'prio'
 }
 
+# What the status bar says after something done on the page of a game: what has happened to it, and
+# not what was asked for. Pure. Engine: with RivaTuner, the pace is only there while it is open.
+function Format-JuicerGuiGameDone {
+    param([string]$Action, [object[]]$Results, [string]$Engine = '')
+    $res = @($Results | Where-Object { $_ })
+    $good = @($res | Where-Object { $_.Outcome -in 'Aplicado', 'YaEstaba', 'Deshecho' })
+    $wait = @($res | Where-Object { $_.Outcome -eq 'Pendiente' })
+    $bad = @($res | Where-Object { $_.Outcome -in 'Error', 'NoAplica', 'NoSeMantuvo' })
+    if ($bad.Count -gt 0) {
+        $say = if ($good.Count + $wait.Count -gt 0) { 'Hecho sólo en parte.' }
+        elseif ($bad[0].Outcome -eq 'NoAplica') { 'No se ha cambiado nada.' }
+        elseif ($bad[0].Outcome -eq 'NoSeMantuvo') { 'El cambio no se ha quedado puesto.' }
+        else { 'No se ha podido.' }
+        return "$say $($bad[0].Message)".Trim()
+    }
+    if ($wait.Count -gt 0) {
+        # The other thing that changing the priority does, which nobody sees while the game is open.
+        $lost = $(if (@($wait | Where-Object { [string]$_.Message -like '*Se ha borrado su calibración*' }).Count -gt 0) { ' Se ha borrado su calibración: vuelve a calibrar.' } else { '' })
+        return "El juego está abierto: $(if ($Action -in 'Quitar', 'PacerOff') { 'el frame pacer se quitará' } else { 'el cambio se aplicará' }) al cerrarlo, si esta ventana sigue abierta.$lost"
+    }
+    $off = @{
+        Quitar = 'Quitado lo que Win Juicer puso en este juego.'; PacerOff = 'Frame pacer quitado de este juego.'
+        GpuOff = 'Quitado: la gráfica de este juego vuelve a como estaba.'; PrioOff = 'Quitado: la prioridad de este juego vuelve a como estaba.'
+    }
+    if ($off[$Action]) { return $(if ($good.Count -gt 0) { $off[$Action] } elseif ($Action -eq 'PacerOff') { 'Este juego no tiene frame pacer.' } else { 'Ya no hay nada de Win Juicer que quitar.' }) }
+    $kept = @{ Ocultar = 'Oculto: está en «Mostrar ocultos», en Juegos.'; Mostrar = 'Este juego vuelve a salir en Juegos.'; Exe = 'Guardado: Win Juicer usará ese .exe para este juego.' }
+    if ($kept[$Action]) { return $kept[$Action] }
+    # A choice about the pace, in a game without one: it is only noted down.
+    if ($good.Count -eq 0) { return 'Guardado: se usará cuando se le ponga un ritmo a este juego.' }
+    $open = $(if ($Engine -eq 'rtss' -and $Action -in 'Optimizar', 'PacerOn', 'Prioridad', 'Fps', 'Prudente') { ', con RivaTuner abierto' } else { '' })
+    "$(if (@($good | Where-Object { $_.Outcome -ne 'YaEstaba' }).Count -gt 0) { 'Hecho' } else { 'Ya estaba así' }): se aplica solo cada vez que abras el juego$open."
+}
+
+# The same after something done to several games. Did, Same and None: how it starts when something has
+# changed, when it was already so, and what is said when there was nothing to do.
+function Format-JuicerGuiGamesDone {
+    param([object[]]$Results, [string]$Did, [string]$Same, [string]$None)
+    $res = @($Results | Where-Object { $_ })
+    if ($res.Count -eq 0) { return $None }
+    $new = @($res | Where-Object { $_.Outcome -in 'Aplicado', 'Deshecho' }).Count
+    $already = @($res | Where-Object { $_.Outcome -eq 'YaEstaba' }).Count
+    $wait = @($res | Where-Object { $_.Outcome -eq 'Pendiente' }).Count
+    $bad = @($res | Where-Object { $_.Outcome -in 'Error', 'NoAplica', 'NoSeMantuvo' })
+    $say = @()
+    if ($new -gt 0) { $say += "$Did ($(Format-JuicerCount $new 'cambio')): se aplica solo cada vez que abras esos juegos." }
+    elseif ($already -gt 0) { $say += "${Same}: se aplica solo cada vez que abras esos juegos." }
+    if ($wait -gt 0) { $say += "$(Format-JuicerCount $wait 'juego abierto' 'juegos abiertos'): el cambio se aplicará al cerrar$(if ($wait -eq 1) { 'lo' } else { 'los' }), si esta ventana sigue abierta." }
+    if ($bad.Count -gt 0) {
+        # One reason for all of them can be said here; several were in the message.
+        $why = @($bad | ForEach-Object { [string]$_.Message } | Where-Object { $_ } | Select-Object -Unique)
+        $say += $(if ($say.Count -eq 0) { 'No se ha cambiado nada.' } else { "$(Format-JuicerCount $bad.Count 'cambio no se ha hecho' 'cambios no se han hecho')." }) + $(if ($why.Count -eq 1) { " $($why[0])" } else { '' })
+    }
+    $say -join ' '
+}
+
 function Start-JuicerGuiGameAction {
     param([string]$Action, $Value)
     $g = $script:Gui.Game
@@ -4925,8 +5014,7 @@ function Start-JuicerGuiGameAction {
         Show-JuicerGuiUndo
         Show-JuicerGuiHome
         Update-JuicerGuiPendingWatch $r.Pending
-        $wait = @($r.Results | Where-Object { $_.Outcome -eq 'Pendiente' })
-        Set-JuicerGuiStatus $(if ($wait.Count -gt 0) { 'El juego está abierto: el cambio se aplicará en cuanto lo cierres.' } else { 'Hecho: se aplica solo cada vez que abras el juego.' })
+        Set-JuicerGuiStatus (Format-JuicerGuiGameDone $r.Action $r.Results ([string]$r.Page.Engine))
     }
 }
 
@@ -4990,6 +5078,25 @@ function Start-JuicerGuiGameMeasure {
     }
 }
 
+# What to say after applying a calibration, by what happened with it: Finding is the one that applying
+# it gave back. Ok: the new rate is there, or will be when the game closes, so it can be verified.
+function Format-JuicerGuiCalibrated {
+    param([hashtable]$Finding, [int]$Fps)
+    $did = [string]$Finding.Outcome
+    if ($did -in 'Aplicado', 'YaEstaba') {
+        return @{ Ok = $true; Kind = 'Information'; Status = 'Calibrado. Pulsa «Verificar (45 s)» cuando el juego esté abierto con el ritmo nuevo.'
+            Text = "Ritmo aplicado: $Fps FPS.`n`nPara comprobarlo: abre el juego, ve a tu escena exigente y pulsa «Verificar (45 s)» en esta página."
+        }
+    }
+    if ($did -eq 'Pendiente') {
+        return @{ Ok = $true; Kind = 'Information'; Status = 'Calibrado: el ritmo nuevo se pone al cerrar el juego, si esta ventana sigue abierta.'
+            Text = "El ritmo de $Fps FPS se pondrá al cerrar el juego.`n`nPara comprobarlo: ciérralo sin cerrar esta ventana, ábrelo otra vez, vuelve a tu escena exigente y pulsa «Verificar (45 s)» en esta página."
+        }
+    }
+    $head = $(if ($Finding.Title) { [string]$Finding.Title } else { "No se ha podido poner el ritmo de $Fps FPS" })
+    @{ Ok = $false; Kind = 'Warning'; Status = "$head."; Text = "$head.`n`n$($Finding.Detail)".Trim() }
+}
+
 # What a calibration found, to accept or drop: nothing has changed yet. Yes applies it (and offers to
 # verify it); No drops it.
 function Invoke-JuicerGuiCalibrationProposal {
@@ -4998,7 +5105,8 @@ function Invoke-JuicerGuiCalibrationProposal {
     if (-not (Confirm-JuicerGui $text -YesText 'Aplicar' -NoText 'Descartar')) { Set-JuicerGuiStatus 'Propuesta descartada: no se ha cambiado nada.'; return }
     Start-JuicerGuiTask "Aplicando $($Proposal.New) FPS a $($Game.Name)…" 'GameCalApply' @{ Game = $Game.Clone(); Proposal = $Proposal } -First -Failed { Start-JuicerGuiGameRead } -Done {
         param($r)
-        $script:Gui.Verify = @{ GameId = $r.Page.Game.Id; Proposal = $r.Proposal }
+        $say = Format-JuicerGuiCalibrated (@($r.Findings)[0]) ([int]$r.Proposal.New)
+        $script:Gui.Verify = $(if ($say.Ok) { @{ GameId = $r.Page.Game.Id; Proposal = $r.Proposal } } else { $null })
         Show-JuicerGuiGamePage $r.Page
         if (Test-JuicerGuiGameShown $r.Page.Game.Id) {
             $p = $script:Gui.C.GameMeasurePanel
@@ -5008,8 +5116,8 @@ function Invoke-JuicerGuiCalibrationProposal {
         Show-JuicerGuiUndo
         Show-JuicerGuiHome
         Update-JuicerGuiPendingWatch $r.Pending
-        Set-JuicerGuiStatus 'Calibrado. Pulsa «Verificar (45 s)» cuando el juego esté abierto con el ritmo nuevo.'
-        Show-JuicerGuiMessage "Ritmo aplicado: $($r.Proposal.New) FPS.`n`nPara comprobarlo: si el juego estaba abierto, ciérralo y ábrelo (el ritmo nuevo se pone al cerrarlo), vuelve a tu escena exigente y pulsa «Verificar (45 s)» en esta página." | Out-Null
+        Set-JuicerGuiStatus $say.Status
+        Show-JuicerGuiMessage $say.Text $say.Kind | Out-Null
     }
 }
 
@@ -5062,8 +5170,7 @@ function Start-JuicerGuiGameSetup {
         Show-JuicerGuiSafety $r.Safety
         Update-JuicerGuiPendingWatch $r.Pending
         $res = @($r.Results)
-        $ok = @($res | Where-Object { $_.Outcome -in 'Aplicado', 'YaEstaba', 'Deshecho' })
-        $bad = @($res | Where-Object { $_.Outcome -in 'Error', 'NoAplica' })
+        $bad = @($res | Where-Object { $_.Outcome -in 'Error', 'NoAplica', 'NoSeMantuvo' })
         if ($bad.Count -gt 0) {
             # The same reason for every game (no frame pacer engine) is said once.
             $why = @($bad | ForEach-Object { if ($_.Outcome -eq 'NoAplica') { [string]$_.Message } else { '{0}: {1}' -f $_.Title, $_.Message } } | Select-Object -Unique)
@@ -5071,8 +5178,7 @@ function Start-JuicerGuiGameSetup {
         }
         Show-JuicerGuiUndo
         Show-JuicerGuiHome
-        $wait = @($res | Where-Object { $_.Outcome -eq 'Pendiente' })
-        Set-JuicerGuiStatus ($(if ($res.Count -gt 0) { "Juegos optimizados ($(Format-JuicerCount $ok.Count 'cambio')): se aplica solo cada vez que los abras." } else { 'Juegos al día.' }) + $(if ($wait.Count -gt 0) { " $(Format-JuicerCount $wait.Count 'juego abierto' 'juegos abiertos'): al cerrarse." } else { '' }))
+        Set-JuicerGuiStatus (Format-JuicerGuiGamesDone $res 'Juegos optimizados' 'Ya estaban optimizados' 'Juegos al día.')
         Start-JuicerGuiCovers
     }
 }
@@ -5242,12 +5348,11 @@ function Start-JuicerGuiLimiter {
     Start-JuicerGuiTask 'Aplicando el frame pacer…' 'Limiter' -Key $key -Arguments @{ Add = $Add; Remove = $Remove; Fps = 0; Recalc = [bool]$Recalc; Engine = $Engine; Forget = [bool]$Forget; Priority = $Priority } -Failed { Show-JuicerGuiLimiter $script:Gui.Limiter } -Done {
         param($r)
         Show-JuicerGuiLimiter $r.Limiter
-        $bad = @($r.Results | Where-Object { $_.Outcome -in 'Error', 'NoAplica' })
+        $bad = @($r.Results | Where-Object { $_.Outcome -in 'Error', 'NoAplica', 'NoSeMantuvo' })
         if ($bad.Count -gt 0) { Show-JuicerGuiMessage (($bad | ForEach-Object { '{0}: {1}' -f $_.Title, $_.Message }) -join "`n") 'Warning' | Out-Null }
         Show-JuicerGuiUndo
         Update-JuicerGuiPendingWatch $r.Pending
-        $wait = @($r.Results | Where-Object { $_.Outcome -eq 'Pendiente' })
-        Set-JuicerGuiStatus ('Frame pacer actualizado: se aplica solo cada vez que abras esos juegos.' + $(if ($wait.Count -gt 0) { " $(Format-JuicerCount $wait.Count 'juego abierto' 'juegos abiertos') lo recibirá$(if ($wait.Count -ne 1) { 'n' }) al cerrarse." } else { '' }))
+        Set-JuicerGuiStatus (Format-JuicerGuiGamesDone $r.Results 'Frame pacer actualizado' 'El frame pacer ya estaba así' 'Guardado: aún no hay juegos con frame pacer.')
         if ($script:Gui.GamesLoaded) { Start-JuicerGuiGameSetup 'Refresh' }
         if ($script:Gui.Game) { Start-JuicerGuiGameRead }
     }
@@ -5340,17 +5445,67 @@ function Select-JuicerGuiImportToggles {
     $out
 }
 
+# The ones left out of that for another reason than being already as asked: they do not apply here, or
+# could not be read. From what the window has already read too; in the shape Format-JuicerLeftOut words.
+function Get-JuicerGuiImportLeftOut {
+    param([hashtable]$Toggles, [hashtable]$States)
+    foreach ($id in @($Toggles.Keys | Sort-Object)) {
+        $s = $States[$id]
+        if (-not $s) { continue }
+        $on = [bool]$Toggles[$id]
+        $state = $(if ($on) { [string]$s.State } else { [string]$s.Inverse })
+        if (-not $state -or $state -in 'Aplicado', 'Pendiente', 'Parcial') { continue }
+        $t = Find-JuicerTweak $id
+        @{ Id = $id; Title = $(if ($t) { [string]$t.Title } else { $id }); State = $state; Reason = $(if ($on) { [string]$s.Reason } else { [string]$s.InverseReason }) }
+    }
+}
+
+# The question before taking away what is ticked in Debloat: @{ Text; Kind }. Apps: as
+# Get-JuicerDebloatState gives them; Titles: the rest of what is ticked. What goes for good with an app
+# is said, and then Enter alone does not do it.
+function Format-JuicerGuiRemoveConfirm {
+    param([object[]]$Apps = @(), [string[]]$Titles = @())
+    $list = @($Apps | Where-Object { $_ })
+    $needed = @($list | Where-Object { $_.Need } | ForEach-Object { "· $($_.Title): $($_.Need)" })
+    $gone = @($list | Where-Object { $_.Retired } | ForEach-Object { "· $($_.Title): $($_.Retired)" })
+    $names = @($list | ForEach-Object { [string]$_.Name })
+    $lost = Get-JuicerAppRemovalWarning $names
+    $notes = @($names | Where-Object { (Find-JuicerDebloatApp $_).Data })
+    $text = "Se quitará:`n`n" + ((@($list | ForEach-Object { [string]$_.Title }) + @($Titles | Where-Object { $_ }) | ForEach-Object { "· $_" }) -join "`n")
+    if ($needed.Count -gt 0) { $text += "`n`nTu equipo las usa:`n" + ($needed -join "`n") }
+    if ($gone.Count -gt 0) { $text += "`n`nPuede que no se puedan volver a instalar:`n" + ($gone -join "`n") }
+    if ($lost) { $text += "`n`n$lost" }
+    @{ Text = "$text`n`n¿Seguir?"; Kind = $(if ($needed.Count -or $gone.Count -or $notes.Count) { 'Warning' } else { 'Question' }) }
+}
+
+# The question before optimizing every game. Engine is what sets the pace here: only the NVIDIA driver
+# does it without getting into the game. Not known yet, nothing is said about it.
+function Format-JuicerGuiOptimizeAllConfirm {
+    param([int]$Count, [string]$Engine = '')
+    $how = switch ($Engine) {
+        'nvidia' { ', sin inyectar nada en él, y se puede deshacer.' }
+        'rtss' { ', con el enganche de RivaTuner, que tiene que estar abierto. Los juegos con antitrampas se dejan como están. Se puede deshacer.' }
+        default { ', y se puede deshacer.' }
+    }
+    "$(if ($Count -eq 1) { 'A tu juego' } else { "A tus $Count juegos" }): el frame pacer a la medida de tu monitor y, si tienes dos gráficas, la potente.`n`nSe aplica solo cada vez que abras cada juego$how ¿Seguir?"
+}
+
 # The question before applying an imported configuration: @{ Text; Kind }. The components that cost
-# something say it here, as when they are turned on one by one.
+# something say it here, as when they are turned on one by one; LeftOut, what the file asks for and is
+# not going to be done.
 function Format-JuicerGuiImportConfirm {
-    param([hashtable]$Config)
+    param([hashtable]$Config, [object[]]$LeftOut = @())
     $text = "Se aplicará:`n`n$(Format-JuicerConfigSummary $Config)"
     $costs = @(foreach ($id in @($Config.Toggles.Keys | Sort-Object)) {
             $t = Find-JuicerTweak $id
             if ($Config.Toggles[$id] -and $t -and $t.Ask) { "· $($t.Title): $($t.Cost)" }
         })
     if ($costs.Count -gt 0) { $text += "`n`nOjo con lo que cuesta:`n$($costs -join "`n")" }
-    $gone = @($Config.Apps | Where-Object { Test-JuicerAppGone "app:$_" })
+    $lost = Get-JuicerAppRemovalWarning @($Config.Apps)
+    if ($lost) { $text += "`n`n$lost" }
+    $out = @(Format-JuicerLeftOut $LeftOut)
+    if ($out.Count -gt 0) { $text += "`n`nSe queda fuera:`n$($out -join "`n")" }
+    $gone = @($Config.Apps | Where-Object { (Test-JuicerAppGone "app:$_") -or (Find-JuicerDebloatApp $_).Data })
     @{ Text = "$text`n`nLo que no aplique en este equipo se saltará solo. ¿Seguir?"; Kind = $(if ($costs.Count -or $gone.Count) { 'Warning' } else { 'Question' }) }
 }
 
@@ -5396,7 +5551,7 @@ function Register-JuicerGuiHandlers {
             if (-not $u) { return }
             # The window does not close while something is being changed: said before asking.
             if ((Get-JuicerGuiCloseState).Action -eq 'Refuse') { Show-JuicerGuiMessage 'Win Juicer está trabajando. Espera a que termine y vuelve a pulsar «Actualizar ahora».' 'Warning' | Out-Null; return }
-            if (-not (Confirm-JuicerGui "$($u.Text)`n`n$($u.Detail)`n`nSe abrirá una ventana de PowerShell con la orden publicada:`n`n$($u.Command)`n`nDescarga la versión nueva, comprueba que es exactamente la publicada (SHA256) y la abre; antes te pide permisos de administrador. Win Juicer se cerrará ahora. Lo que has cambiado se queda como está, y sigue en Deshacer.`n`n¿Actualizar ahora?" -YesText 'Actualizar')) { return }
+            if (-not (Confirm-JuicerGui "$($u.Text)`n`n$($u.Detail)`n`nSe abrirá una ventana de PowerShell con la orden publicada:`n`n$($u.Command)`n`nDescarga la versión nueva, comprueba que es exactamente la publicada (SHA256) y la abre; antes te pide permisos de administrador. Win Juicer se cerrará ahora. Lo que has cambiado se queda como está, y sigue en Deshacer. Si lo abres desde la carpeta de un zip, esa carpeta no cambia: usa la orden o descarga el zip nuevo.`n`n¿Actualizar ahora?" -YesText 'Actualizar')) { return }
             # It starts once the window has closed (Complete-JuicerGuiClose) and not before: if in the end
             # it does not close, there is no update looking for a Win Juicer that is still open.
             $script:Gui.UpdateOnClose = $u
@@ -5426,7 +5581,7 @@ function Register-JuicerGuiHandlers {
         BtnAuditSave          = {
             if (@($script:Gui.Findings).Count -eq 0) { Show-JuicerGuiMessage 'El diagnóstico todavía no ha terminado.' | Out-Null; return }
             $p = Save-JuicerAuditReport '' (Format-JuicerHardwareSummary $script:Gui.Hw) $script:Gui.Findings
-            Show-JuicerGuiMessage "Informe guardado en el escritorio`n`n$p`n`nSe han quitado tu nombre de usuario y el de tu equipo. Revísalo antes de publicarlo." | Out-Null
+            Show-JuicerGuiMessage "Informe guardado en el escritorio`n`n$p`n`n$(Get-JuicerReportNotice)" | Out-Null
         }
         BtnLibRefresh         = { Start-JuicerGuiGames }
         BtnLimitRecalc        = { Start-JuicerGuiLimiter -Recalc }
@@ -5437,7 +5592,8 @@ function Register-JuicerGuiHandlers {
         BtnGamesOptimize      = {
             $games = @($script:Gui.Games | Where-Object { -not $_.Hidden })
             if ($games.Count -eq 0) { Show-JuicerGuiMessage 'Todavía no hay juegos en la galería.' | Out-Null; return }
-            if (-not (Confirm-JuicerGui "$(if ($games.Count -eq 1) { 'A tu juego' } else { "A tus $($games.Count) juegos" }): el frame pacer a la medida de tu monitor y, si tienes dos gráficas, la potente.`n`nSe aplica solo cada vez que abras cada juego, sin inyectar nada en él, y se puede deshacer. ¿Seguir?" -YesText 'Optimizar')) { return }
+            $engine = $(if ($script:Gui.Limiter) { [string]$script:Gui.Limiter.Backend } else { '' })
+            if (-not (Confirm-JuicerGui (Format-JuicerGuiOptimizeAllConfirm $games.Count $engine) -YesText 'Optimizar')) { return }
             Start-JuicerGuiGameSetup 'Recomendado' @{ Games = @($games | ForEach-Object { $_.Clone() }); Fps = 0 }
         }
         BtnGamesRefresh       = { Start-JuicerGuiGameSetup 'Refresh' }
@@ -5510,7 +5666,7 @@ function Register-JuicerGuiHandlers {
         BtnGameInstallRtss    = {
             if (-not (Test-JuicerWinget)) { Show-JuicerGuiMessage 'Para instalarlo desde aquí hace falta winget: instala o actualiza «Instalador de aplicación» desde Microsoft Store. También puedes descargarlo de guru3d.com.' 'Warning' | Out-Null; return }
             Start-JuicerWinget 'install' @('Guru3D.RTSS')
-            Show-JuicerGuiMessage 'RivaTuner se está instalando en su propia ventana. Cuando acabe, ábrelo una vez (se queda en la bandeja, junto al reloj) y pulsa «Volver a buscar» en Juegos: Win Juicer lo usará para marcar el ritmo.' | Out-Null
+            Show-JuicerGuiMessage 'RivaTuner se está instalando en su propia ventana. Cuando acabe, ábrelo y deja activado «Start with Windows»: RivaTuner sólo marca el ritmo mientras está abierto (se queda en la bandeja, junto al reloj). Después, pulsa «Volver a buscar» en Juegos.' | Out-Null
         }
         BtnPacerInstallRtss   = { & $script:Gui.Handlers['BtnGameInstallRtss'] }
         BtnHomeOptimize       = { Invoke-JuicerGuiHomeOptimize }
@@ -5549,7 +5705,7 @@ function Register-JuicerGuiHandlers {
         }
         BtnAuditRecommended   = {
             $ids = Get-JuicerSelection 'Recomendado' @(Get-JuicerCatalog) $script:Gui.Snapshot.States $script:Gui.Advice
-            if ($ids.Count -eq 0) { Show-JuicerGuiMessage 'Ya tienes aplicado todo lo recomendado para este equipo.' | Out-Null; return }
+            if ($ids.Count -eq 0) { Show-JuicerGuiMessage (Get-JuicerGuiNothingLeft @(Get-JuicerCatalog) $script:Gui.Snapshot.States $script:Gui.Advice).Text | Out-Null; return }
             Invoke-JuicerGuiApply $ids
         }
         BtnSelRecomendado     = { Select-JuicerGuiTweaks 'Recomendado' }
@@ -5616,11 +5772,13 @@ function Register-JuicerGuiHandlers {
             $cfg.Apps = @(Select-JuicerGuiCarefulApps $split.Keep)
             $keepTweaks = @(Select-JuicerGuiExtreme @($cfg.Tweaks | ForEach-Object { Find-JuicerTweak $_ } | Where-Object { $_ }))
             $cfg.Tweaks = @($keepTweaks | ForEach-Object { $_.Id })
-            # A preference that is already as the file asks is neither promised nor clicked.
+            # A preference that is already as the file asks is neither promised nor clicked; one that
+            # cannot be put here is named.
+            $left = @(Get-JuicerGuiImportLeftOut $cfg.Toggles $script:Gui.Snapshot.States)
             $cfg.Toggles = Select-JuicerGuiImportToggles $cfg.Toggles $script:Gui.Snapshot.States
             $n = @($cfg.Tweaks).Count + $cfg.Toggles.Count + @($cfg.Apps).Count + $(if ($cfg.Dns) { 1 } else { 0 })
-            if ($n -eq 0) { Show-JuicerGuiMessage 'No queda nada que aplicar de esa configuración.' | Out-Null; return }
-            $ask = Format-JuicerGuiImportConfirm $cfg
+            if ($n -eq 0) { Show-JuicerGuiMessage ('No queda nada que aplicar de esa configuración.' + $(if ($left.Count -gt 0) { "`n`nSe queda fuera:`n$(@(Format-JuicerLeftOut $left) -join "`n")" } else { '' })) | Out-Null; return }
+            $ask = Format-JuicerGuiImportConfirm $cfg $left
             if (-not (Confirm-JuicerGui $ask.Text $ask.Kind -YesText 'Aplicar')) { return }
             $toggles = @($cfg.Toggles.Keys | ForEach-Object { @{ Id = $_; On = [bool]$cfg.Toggles[$_] } })
             Start-JuicerGuiTask 'Aplicando la configuración importada…' 'Run' @{
@@ -5648,14 +5806,11 @@ function Register-JuicerGuiHandlers {
             if ($tags.Count -eq 0) { Show-JuicerGuiMessage 'No hay ninguna app seleccionada.' | Out-Null; return }
             $apps = @($tags | Where-Object { $script:Gui.AppChecks[$_].App })
             $ids = @($tags | Where-Object { $script:Gui.AppChecks[$_].Tweak })
-            $warn = @($apps | Where-Object { $script:Gui.AppChecks[$_].App.Need } | ForEach-Object { "· $($script:Gui.AppChecks[$_].App.Title): $($script:Gui.AppChecks[$_].App.Need)" })
-            $careful = @($apps | Where-Object { $script:Gui.AppChecks[$_].App.Class -eq 'Cuidado' } | ForEach-Object { "· $($script:Gui.AppChecks[$_].App.Title): $($script:Gui.AppChecks[$_].App.What)" })
-            $text = "Se quitará:`n`n" + (@($tags | ForEach-Object { if ($script:Gui.AppChecks[$_].App) { '· ' + $script:Gui.AppChecks[$_].App.Title } else { '· ' + $script:Gui.AppChecks[$_].Tweak.Title } }) -join "`n")
-            if ($careful.Count -gt 0) { $text += "`n`nCon cuidado:`n" + ($careful -join "`n") }
-            if ($warn.Count -gt 0) { $text += "`n`nTu equipo las usa:`n" + ($warn -join "`n") }
-            $gone = @($apps | Where-Object { $script:Gui.AppChecks[$_].App.Retired } | ForEach-Object { "· $($script:Gui.AppChecks[$_].App.Title): $($script:Gui.AppChecks[$_].App.Retired)" })
-            if ($gone.Count -gt 0) { $text += "`n`nPuede que no se puedan volver a instalar:`n" + ($gone -join "`n") }
-            if (-not (Confirm-JuicerGui "$text`n`n¿Seguir?" $(if ($warn.Count -or $careful.Count -or $gone.Count) { 'Warning' } else { 'Question' }) -YesText 'Quitar')) { return }
+            # The «con cuidado» ones on their own first, as when importing and in the console.
+            $apps = @(Select-JuicerGuiCarefulApps $apps)
+            if ($apps.Count + $ids.Count -eq 0) { return }
+            $ask = Format-JuicerGuiRemoveConfirm @($apps | ForEach-Object { $script:Gui.AppChecks[$_].App }) @($ids | ForEach-Object { [string]$script:Gui.AppChecks[$_].Tweak.Title })
+            if (-not (Confirm-JuicerGui $ask.Text $ask.Kind -YesText 'Quitar')) { return }
             Start-JuicerGuiTask 'Quitando apps…' 'Run' @{ Apps = $apps; Ids = $ids; RestorePoint = [bool]$script:Gui.C.ChkRestorePoint.IsChecked } { param($r) Complete-JuicerGuiRun $r } -Key ('quitar|' + ((@($apps) + @($ids) | Sort-Object) -join ','))
         }
         BtnInstallSuggested   = { foreach ($e in $script:Gui.InstallChecks.Values) { $e.Check.IsChecked = ($e.Suggested -and -not $e.Installed) }; Update-JuicerGuiInstallCount }
@@ -5682,7 +5837,7 @@ function Register-JuicerGuiHandlers {
         BtnCleanup            = {
             Start-JuicerGuiTask 'Calculando cuánto se liberaría…' 'CleanupPreview' @{} {
                 param($r)
-                if (Confirm-JuicerGui ("Esto se limpiaría ahora:`n`n" + (@($r.Lines) -join "`n") + "`n`nNo se puede deshacer, pero sólo borra lo que Windows regenera. ¿Seguir?") 'Warning' -YesText 'Limpiar') {
+                if (Confirm-JuicerGui ("Esto se limpiaría ahora:`n`n" + (@($r.Lines) -join "`n") + "`n`n$(Get-JuicerCleanupWarning)`n`n¿Seguir?") 'Warning' -YesText 'Limpiar') {
                     Start-JuicerModuleWindow 'Invoke-JuicerCleanup' 'Win Juicer: limpieza'
                 }
             } -First -Quiet
@@ -6032,11 +6187,12 @@ function Show-JuicerGuiHome {
         }
         $pending = @(Get-JuicerHomeSelection @(Get-JuicerCatalog) $script:Gui.Snapshot.States $script:Gui.Advice)
         $c.HomeOptimizeNote.Text = if ($pending.Count -gt 0) {
-            "$(if ($pending.Count -eq 1) { 'Hay 1 ajuste que conviene' } else { "Hay $($pending.Count) ajustes que convienen" }) a tu equipo sin aplicar. Antes se intenta crear un punto de restauración, y todo se puede deshacer."
+            "$(if ($pending.Count -eq 1) { 'Hay 1 ajuste que conviene' } else { "Hay $($pending.Count) ajustes que convienen" }) a tu equipo sin aplicar. Antes se intenta crear un punto de restauración, y cada ajuste se puede deshacer."
         } else {
-            '✓ Ya tienes aplicado todo lo que conviene a tu equipo.'
+            $left = Get-JuicerGuiNothingLeft @(Get-JuicerCatalog) $script:Gui.Snapshot.States $script:Gui.Advice
+            "$(if ($left.All) { '✓ ' })$($left.Text)"
         }
-        $c.BtnHomeOptimize.Content = $(if ($pending.Count -gt 0) { 'Optimizar ahora' } else { 'Todo aplicado ✓' })
+        $c.BtnHomeOptimize.Content = $(if ($pending.Count -gt 0) { 'Optimizar ahora' } elseif ($left.All) { 'Todo aplicado ✓' } else { 'Nada que aplicar' })
         Set-JuicerGuiButton 'BtnHomeOptimize' ($pending.Count -gt 0) 'No queda nada recomendado por aplicar.'
     }
     $games = @($script:Gui.Games | Where-Object { -not $_.Hidden })
@@ -6065,7 +6221,7 @@ function Show-JuicerGuiHome {
     # Not @(…): the journal comes back as one list, and @() would count it as one.
     $n = (Read-JuicerJournalSafe).Count
     Set-JuicerGuiButton 'BtnHomeUndo' ($n -gt 0) 'No hay cambios de Win Juicer que deshacer.'
-    $c.HomeUndoNote.Text = if ($n -gt 0) { $(if ($n -eq 1) { 'Win Juicer ha hecho 1 cambio en este equipo. Puedes deshacerlo aquí o en la pestaña Deshacer.' } else { "Win Juicer ha hecho $n cambios en este equipo. Puedes deshacerlos todos, o uno a uno en la pestaña Deshacer." }) } else { 'Todavía no has cambiado nada. Todo lo que haga Win Juicer se podrá deshacer.' }
+    $c.HomeUndoNote.Text = if ($n -gt 0) { $(if ($n -eq 1) { 'Win Juicer ha hecho 1 cambio en este equipo. Puedes deshacerlo aquí o en la pestaña Deshacer.' } else { "Win Juicer ha hecho $n cambios en este equipo. Puedes deshacerlos todos, o uno a uno en la pestaña Deshacer." }) } else { 'Todavía no has cambiado nada. Los ajustes se podrán deshacer; la protección contra contenido adulto y el Mantenimiento, no.' }
 }
 
 # The button of a line of «Listo para jugar»: @{ Text; Fix } applies that tweak, @{ Text; Open } opens
@@ -6137,7 +6293,7 @@ function Invoke-JuicerGuiHomeOptimize {
     if (-not $script:Gui.Ready) { Show-JuicerGuiMessage 'Espera un momento: Win Juicer todavía está leyendo tu equipo.' | Out-Null; return }
     $ids = @(Get-JuicerHomeSelection @(Get-JuicerCatalog) $script:Gui.Snapshot.States $script:Gui.Advice)
     if ($ids.Count -eq 0) {
-        Show-JuicerGuiMessage 'Ya tienes aplicado todo lo que conviene a tu equipo.' | Out-Null
+        Show-JuicerGuiMessage (Get-JuicerGuiNothingLeft @(Get-JuicerCatalog) $script:Gui.Snapshot.States $script:Gui.Advice).Text | Out-Null
         return
     }
     $catalog = @(Get-JuicerCatalog)
@@ -6225,6 +6381,9 @@ function Start-JuicerGuiBackground {
         Update-JuicerGuiPendingWatch $x.Pending
         $fixes = @($x.GameFixes | Where-Object { $_.Outcome -in 'Aplicado', 'Deshecho' })
         if ($fixes.Count -gt 0) { Set-JuicerGuiStatus "Puesto al día lo de tus juegos ($(Format-JuicerCount $fixes.Count 'cambio'))." }
+        # A change that waited for its game to close and in the end was not made: with its reason.
+        $refused = @($x.GameFixes | Where-Object { $_.Outcome -in 'Error', 'NoAplica' -and $_.Message })
+        if ($refused.Count -gt 0) { Set-JuicerGuiStatus "$($refused[0].Title). $($refused[0].Message)" }
     } -Quiet
     if (-not $NoReading) {
         Start-JuicerGuiReady @{ Changes = $true }

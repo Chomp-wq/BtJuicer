@@ -49,7 +49,7 @@ $script:WingetApps = @(
     @{ Id = 'qBittorrent.qBittorrent'; Name = 'qBittorrent'; Category = 'Utilidades'; What = 'Cliente de torrent sin publicidad.' }
     @{ Id = 'AntibodySoftware.WizTree'; Name = 'WizTree'; Category = 'Utilidades'; What = 'Qué ocupa el disco, en segundos.' }
     @{ Id = 'Klocman.BulkCrapUninstaller'; Name = 'Bulk Crap Uninstaller'; Category = 'Utilidades'; What = 'Desinstalar muchos programas de una vez, con restos incluidos.' }
-    @{ Id = 'Devolutions.UniGetUI'; Name = 'UniGetUI'; Category = 'Utilidades'; What = 'Interfaz para winget: ver y actualizar todo lo instalado.' }
+    @{ Id = 'Devolutions.UniGetUI'; Name = 'UniGetUI'; Category = 'Utilidades'; What = 'Una ventana para winget: ver lo instalado y actualizar lo que reconoce.' }
     @{ Id = 'SumatraPDF.SumatraPDF'; Name = 'SumatraPDF'; Category = 'Utilidades'; What = 'Lector de PDF ligerísimo.' }
     @{ Id = 'TheDocumentFoundation.LibreOffice'; Name = 'LibreOffice'; Category = 'Utilidades'; What = 'Ofimática libre y gratuita.' }
 
@@ -63,8 +63,8 @@ $script:WingetApps = @(
     @{ Id = 'CrystalDewWorld.CrystalDiskMark'; Name = 'CrystalDiskMark'; Category = 'Hardware'; What = 'Mide la velocidad de los discos.' }
     @{ Id = 'Maxon.CinebenchR23'; Name = 'Cinebench R23'; Category = 'Hardware'; What = 'Prueba de estabilidad y rendimiento del procesador.' }
     @{ Id = 'Wagnardsoft.DisplayDriverUninstaller'; Name = 'Display Driver Uninstaller'; Category = 'Hardware'; What = 'Borra a fondo el driver de la gráfica antes de reinstalarlo o cambiar de marca.' }
-    @{ Id = 'TechPowerUp.NVCleanstall'; Name = 'NVCleanstall'; Category = 'Hardware'; What = 'Instala el driver de NVIDIA sin telemetría ni componentes que no uses.' }
-    @{ Id = 'OpenRGB.OpenRGB'; Name = 'OpenRGB'; Category = 'Hardware'; What = 'Controla el RGB de todas las marcas sin sus programas pesados.' }
+    @{ Id = 'TechPowerUp.NVCleanstall'; Name = 'NVCleanstall'; Category = 'Hardware'; What = 'Instala el driver de NVIDIA sólo con los componentes que elijas. Si juegas con antitrampas, no marques su opción de quitar la telemetría: cambia la firma del driver.' }
+    @{ Id = 'OpenRGB.OpenRGB'; Name = 'OpenRGB'; Category = 'Hardware'; What = 'Controla el RGB de muchas marcas sin sus programas pesados.' }
     @{ Id = 'Microsoft.Sysinternals.Autoruns'; Name = 'Autoruns'; Category = 'Hardware'; What = 'Todo lo que arranca con Windows, hasta lo más escondido.' }
     @{ Id = 'Microsoft.Sysinternals.ProcessExplorer'; Name = 'Process Explorer'; Category = 'Hardware'; What = 'El Administrador de tareas a fondo.' }
 
@@ -109,7 +109,7 @@ function Get-JuicerAppSuggestions {
     $s['Microsoft.VCRedist.2015+.x64'] = 'Casi todos los juegos lo piden.'
     $s['REALiX.HWiNFO'] = 'Para comprobar temperaturas y errores WHEA de lo que señala la revisión de hardware.'
     if ($Hw) {
-        if (@($Hw.Gpus | Where-Object { $_.Vendor -eq 'NVIDIA' }).Count -gt 0) { $s['TechPowerUp.NVCleanstall'] = 'Tienes NVIDIA: el driver sin telemetría ni extras.' }
+        if (@($Hw.Gpus | Where-Object { $_.Vendor -eq 'NVIDIA' }).Count -gt 0) { $s['TechPowerUp.NVCleanstall'] = 'Tienes NVIDIA: el driver sólo con lo que elijas.' }
         elseif (@($Hw.Gpus).Count -gt 0) { $s['Guru3D.RTSS'] = 'Sin gráfica NVIDIA, es lo que usa el frame pacer de Win Juicer para marcar el ritmo de tus juegos.' }
         if (@($Hw.Gpus | Where-Object { $_.Discrete }).Count -gt 0) { $s['TechPowerUp.GPU-Z'] = 'Confirma Resizable BAR y las líneas PCIe de tu gráfica.' }
         if ($Hw.SystemDisk -and $Hw.SystemDisk.Media -ne 'HDD') { $s['CrystalDewWorld.CrystalDiskInfo'] = 'Vigila la salud de tu SSD.' }
@@ -174,7 +174,7 @@ function New-JuicerWingetScript {
     $verb = @{ install = 'Instalando'; uninstall = 'Desinstalando'; upgrade = 'Actualizando' }[$Action]
     $body = if ($Action -eq 'upgrade' -and $Ids.Count -eq 0) {
         @"
-Write-Host 'Actualizando todo lo que winget conoce…' -ForegroundColor Yellow
+Write-Host 'Actualizando lo que winget reconoce y puede comparar…' -ForegroundColor Yellow
 winget upgrade --all --accept-package-agreements --accept-source-agreements
 "@
     } else {

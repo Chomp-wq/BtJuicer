@@ -170,6 +170,9 @@ function Test-JuicerOnBattery {
 
 # --- Graphics --------------------------------------------------------------
 
+# Hags is whether the card does hardware-accelerated scheduling: $true, $false, or $null when that is not
+# known, which is never «yes»: Windows offers the switch and may ignore it. It is $null for the RX 5000
+# and 6000, for workstation cards and for the graphics inside a processor.
 function Get-JuicerGpuTraits {
     param([string]$Name = '')
     $g = @{ Name = $Name.Trim(); Vendor = 'Otro'; Discrete = $false; Series = $null; Rtx = $false; FrameGen = $false; Hags = $null; Arc = $false; Legacy = $false }

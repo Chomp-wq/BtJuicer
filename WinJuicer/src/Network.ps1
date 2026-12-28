@@ -7,12 +7,12 @@
 
 $script:DnsProviders = [ordered]@{
     Automatico      = @{ Title = 'Automático (el de tu router u operador)'; V4 = @(); V6 = @(); What = 'Vuelve a los servidores que da el router por DHCP.' }
-    Cloudflare      = @{ Title = 'Cloudflare'; V4 = @('1.1.1.1', '1.0.0.1'); V6 = @('2606:4700:4700::1111', '2606:4700:4700::1001'); What = 'Rápido y sin filtrar nada; no guarda tu IP más de 24 horas.' }
+    Cloudflare      = @{ Title = 'Cloudflare'; V4 = @('1.1.1.1', '1.0.0.1'); V6 = @('2606:4700:4700::1111', '2606:4700:4700::1001'); What = 'Rápido y sin filtrar nada; no guarda tu IP completa.' }
     CloudflareMalware = @{ Title = 'Cloudflare, bloquea malware'; V4 = @('1.1.1.2', '1.0.0.2'); V6 = @('2606:4700:4700::1112', '2606:4700:4700::1002'); What = 'Como Cloudflare, pero no resuelve dominios conocidos de malware y phishing.' }
     CloudflareFamilia = @{ Title = 'Cloudflare, bloquea malware y adultos'; V4 = @('1.1.1.3', '1.0.0.3'); V6 = @('2606:4700:4700::1113', '2606:4700:4700::1003'); What = 'Además bloquea contenido para adultos.' }
     Google          = @{ Title = 'Google'; V4 = @('8.8.8.8', '8.8.4.4'); V6 = @('2001:4860:4860::8888', '2001:4860:4860::8844'); What = 'Fiable y sin filtrar nada.' }
     Quad9           = @{ Title = 'Quad9, bloquea malware'; V4 = @('9.9.9.9', '149.112.112.112'); V6 = @('2620:fe::fe', '2620:fe::9'); What = 'Fundación sin ánimo de lucro con sede en Suiza; bloquea dominios maliciosos.' }
-    AdGuard         = @{ Title = 'AdGuard, bloquea anuncios'; V4 = @('94.140.14.14', '94.140.15.15'); V6 = @('2a10:50c0::ad1:ff', '2a10:50c0::ad2:ff'); What = 'Bloquea anuncios y rastreadores en todo el equipo, incluidos juegos y apps. Alguna web puede fallar.' }
+    AdGuard         = @{ Title = 'AdGuard, bloquea anuncios'; V4 = @('94.140.14.14', '94.140.15.15'); V6 = @('2a10:50c0::ad1:ff', '2a10:50c0::ad2:ff'); What = 'Bloquea muchos anuncios y rastreadores en todo el equipo, también en juegos y apps; los de YouTube, no. Alguna web puede fallar.' }
     AdGuardFamilia  = @{ Title = 'AdGuard Familia'; V4 = @('94.140.14.15', '94.140.15.16'); V6 = @('2a10:50c0::bad1:ff', '2a10:50c0::bad2:ff'); What = 'Anuncios, rastreadores y contenido para adultos.' }
     OpenDNS         = @{ Title = 'OpenDNS (Cisco)'; V4 = @('208.67.222.222', '208.67.220.220'); V6 = @('2620:119:35::35', '2620:119:53::53'); What = 'De Cisco, con bloqueo de phishing.' }
 }
@@ -113,11 +113,32 @@ function Get-JuicerNetResetWarning {
     $text + ' Antes se guarda una copia de cómo está la red, con la orden para recuperarla. Hay que reiniciar después.'
 }
 
+# The DNS servers set by hand, as the lines netsh needs to put them back: its «interface dump» has
+# the addresses and the gateways but not these, so a network recovered from it could open no web.
+# Each line names its whole context, so it can go after the dump. validate=no: right after a reset
+# nothing answers yet, and that is no reason to leave a server out.
+function Get-JuicerDnsCopyLines {
+    param([object[]]$Static)
+    foreach ($s in @($Static | Where-Object { $_ })) {
+        foreach ($family in 'ipv4', 'ipv6') {
+            $ips = @($s.Dns | Where-Object { $_ -and ([string]$_).Contains(':') -eq ($family -eq 'ipv6') })
+            for ($i = 0; $i -lt $ips.Count; $i++) {
+                if ($i -eq 0) {
+                    'interface {0} set dnsservers name="{1}" source=static address={2} validate=no' -f $family, $s.Adapter, $ips[$i]
+                } else {
+                    'interface {0} add dnsservers name="{1}" address={2} index={3} validate=no' -f $family, $s.Adapter, $ips[$i], ($i + 1)
+                }
+            }
+        }
+    }
+}
+
 # The network as it is now, as the script netsh writes to put it back («netsh -f <file>», as
 # administrator): https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-dump
 # Written with the same bytes netsh gave, which is what a redirection in a command window
 # leaves and what netsh reads back: as UTF-8, an adapter called «Conexión de área local» would
-# not be found, and a BOM would spoil the first line. Returns @{ Ok; Path; Error }.
+# not be found, and a BOM would spoil the first line. The DNS set by hand goes after it, for the same
+# «netsh -f» to bring everything back. Returns @{ Ok; Path; Error }.
 function Save-JuicerNetworkCopy {
     param([datetime]$Now = (Get-Date))
     try {
@@ -127,7 +148,9 @@ function Save-JuicerNetworkCopy {
         $enc = $null
         try { $enc = [Console]::OutputEncoding } catch { Write-Verbose "Sin codificación de consola: $_" }
         if (-not $enc) { $enc = [Text.Encoding]::Default }
-        [IO.File]::WriteAllBytes($path, $enc.GetBytes((([string]$r.Output) -replace "`r?`n", "`r`n") + "`r`n"))
+        $text = (([string]$r.Output) -replace "`r?`n", "`r`n") + "`r`n"
+        foreach ($line in @(Get-JuicerDnsCopyLines @(Get-JuicerStaticNetwork))) { $text += "$line`r`n" }
+        [IO.File]::WriteAllBytes($path, $enc.GetBytes($text))
         Write-JuicerLog "Copia de la configuración de red en $path"
         @{ Ok = $true; Path = $path; Error = '' }
     } catch {
@@ -173,7 +196,7 @@ function Invoke-JuicerNetworkReset {
 
 # What the next one is about to do, for the question before it (the window and the console ask the same).
 function Get-JuicerUpdateResetWarning {
-    'Detiene Windows Update, aparta su caché (renombrada, no borrada; sólo se guarda la última copia) y lo vuelve a arrancar. Para cuando se atasca o falla siempre igual.'
+    'Detiene Windows Update, aparta su caché (renombrada, no borrada; sólo se guarda la última copia) y lo vuelve a arrancar. El historial de actualizaciones empieza de cero. Para cuando se atasca o falla siempre igual.'
 }
 
 # Windows Update stuck downloading or failing with the same error: stop its

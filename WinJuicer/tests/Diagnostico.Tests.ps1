@@ -72,7 +72,7 @@ BeforeAll {
 
     function Get-BootLine {
         param([hashtable]$Before, [hashtable]$After, $Changed)
-        @(Compare-JuicerMetrics $Before $After $Changed | Where-Object { $_.Title -like 'Arranque completo*' })[0]
+        @(Compare-JuicerMetrics $Before $After $Changed | Where-Object { $_.Title -like 'Arranque: *' })[0]
     }
 
     function New-TestPanel {
@@ -328,7 +328,19 @@ Describe 'El informe para un foro' {
         $text = [IO.File]::ReadAllText($file)
         $text | Should -Not -BeLike '*Mariola*'
         $text | Should -Not -BeLike '*SOBREMESA-7*'
-        $text | Should -BeLike '*Revísalo antes de publicarlo.*'
+        $text | Should -BeLike '*Se han quitado de este informe tu nombre de usuario y el de tu equipo. Revísalo antes de publicarlo.*'
+    }
+
+    It 'si un nombre puede seguir en él, no dice que lo ha quitado' {
+        Get-JuicerReportNotice @{ Users = @('SOBREMESA-7\Mariola'); Computer = 'SOBREMESA-7' } | Should -BeLike 'Se han quitado*'
+        Get-JuicerReportNotice @{ Users = @(); Computer = '' } | Should -BeLike 'Se han quitado*'
+        # A word of the report, and one too short to look for.
+        Get-JuicerReportNotice @{ Users = @('SOBREMESA-7\Windows'); Computer = 'SOBREMESA-7' } | Should -BeLike 'Revisa este informe*tu nombre de usuario puede seguir*'
+        Get-JuicerReportNotice @{ Users = @('Jo'); Computer = 'PC' } | Should -BeLike '*tu nombre de usuario y el de tu equipo pueden seguir*'
+        Mock -ModuleName WinJuicer Get-JuicerReportNames { @{ Users = @('SOBREMESA-7\Windows'); Computer = 'SOBREMESA-7' } }
+        $file = Join-Path $TestDrive 'informe-comun.txt'
+        [void](Save-JuicerAuditReport -Path $file -Summary @('Equipo') -Findings @(New-JuicerFinding 'Arranque' 'Medio' 'Windows arranca'))
+        [IO.File]::ReadAllText($file) | Should -Not -BeLike '*Se han quitado*'
     }
 }
 
@@ -357,6 +369,17 @@ Describe 'De una revisión a la siguiente' {
         [void](Update-JuicerAuditState -Findings @(New-JuicerFinding 'Red' 'Medio' 'Algo') -Now ([datetime]'2026-12-20T10:00:00'))
         Update-JuicerAuditState -Findings @(New-JuicerFinding 'Diagnóstico' 'Info' 'No se pudo revisar: Discos') -Now ([datetime]'2026-12-21T10:00:00') | Should -Be ''
         @(Read-JuicerAuditState).Count | Should -Be 1
+    }
+
+    It 'dos revisiones que no pudieron mirar lo mismo no se comparan: lo que falta parecería resuelto' {
+        $two = @((New-JuicerFinding 'Red' 'Medio' 'Algo'), (New-JuicerFinding 'Disco' 'Medio' 'Otra cosa'))
+        $blind = @($two[0], (New-JuicerUnreadFinding 'Disco' 'No se ha podido leer la salud de los discos' 'motivo'))
+        [void](Update-JuicerAuditState -Findings $two -Now ([datetime]'2026-12-20T10:00:00'))
+        Update-JuicerAuditState -Findings $blind -Now ([datetime]'2026-12-21T10:00:00') | Should -Be ''
+        # The same gap on both sides is fair.
+        Update-JuicerAuditState -Findings $blind -Now ([datetime]'2026-12-22T10:00:00') | Should -BeLike '*lo mismo que la última vez*'
+        Update-JuicerAuditState -Findings $two -Now ([datetime]'2026-12-23T10:00:00') | Should -Be ''
+        @(Read-JuicerAuditState).Count | Should -Be 4
     }
 
     It 'guarda sólo las veinte últimas, y un fichero estropeado no molesta' {
@@ -409,6 +432,60 @@ Describe 'Listo para jugar: cómo se arregla cada línea' {
         $eco.Reason | Should -Not -BeLike '*Win Juicer*'
     }
 
+    It 'Resizable BAR: sólo se afirma apagado cuando lo dice NVIDIA' {
+        $sure = @(Get-JuicerReadyStatus @{ Rebar = $false })[0]
+        $sure.Title | Should -Be 'Resizable BAR desactivado'
+        $guess = @(Get-JuicerReadyStatus @{ Rebar = $false; RebarGuess = $true })[0]
+        $guess.Title | Should -Be 'Resizable BAR parece desactivado'
+        $guess.Reason | Should -BeLike 'Confírmalo en AMD Software, Intel Graphics Software o GPU-Z*'
+        @(Get-JuicerReadyStatus @{ Rebar = $true; RebarGuess = $true })[0].Title | Should -Be 'Resizable BAR activado'
+    }
+
+    It 'la programación de GPU sólo sale con una gráfica que se sabe que la hace' {
+        [void](New-FakeMachine)
+        $path = 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
+        $known = Get-JuicerGpuTraits 'NVIDIA GeForce RTX 4070'
+        $unknown = Get-JuicerGpuTraits 'AMD Radeon RX 6700 XT'
+        $unknown.Hags | Should -BeNullOrEmpty
+        Get-JuicerHagsConfigured $known | Should -BeNullOrEmpty
+        Write-JuicerReg $path 'HwSchMode' 'DWord' 2
+        Get-JuicerHagsConfigured $known | Should -BeTrue
+        $null -eq (Get-JuicerHagsConfigured $unknown) | Should -BeTrue
+        $null -eq (Get-JuicerHagsConfigured (Get-JuicerGpuTraits 'NVIDIA GeForce GTX 970')) | Should -BeTrue
+        $null -eq (Get-JuicerHagsConfigured $null) | Should -BeTrue
+        Write-JuicerReg $path 'HwSchMode' 'DWord' 1
+        Get-JuicerHagsConfigured $known | Should -Be $false
+    }
+
+    It 'el ahorro de energía, enchufado, no manda conectar el cargador' {
+        $line = { param($State) @(Get-JuicerReadyStatus $State | Where-Object { $_.Key -eq 'ahorro' })[0] }
+        $plugged = & $line @{ OnBattery = $false; BatterySaver = $true; Build = 26100 }
+        $plugged.Title | Should -Be 'Ahorro de energía activo, aunque estás enchufado'
+        $plugged.Reason | Should -Not -BeLike '*cargador*'
+        $plugged.Reason | Should -Not -BeLike '*segundo plano*'
+        $plugged.Open | Should -Be 'ms-settings:batterysaver'
+        # From 24H2 it does not turn itself off when charging; before, it does.
+        (& $line @{ OnBattery = $true; BatterySaver = $true; Build = 26100 }).Reason | Should -Not -BeLike '*se apaga solo*'
+        (& $line @{ OnBattery = $true; BatterySaver = $true; Build = 19045 }).Reason | Should -BeLike '*se apaga solo al cargar*'
+    }
+
+    It 'la virtualización apunta al ajuste que de verdad la quita' {
+        (@(Get-JuicerReadyStatus @{ Vbs = $true; Hvci = $true })[0]).Reason | Should -BeLike '*seguridad.integridad*'
+        $rest = @(Get-JuicerReadyStatus @{ Vbs = $true; Hvci = $false })[0]
+        $rest.Reason | Should -BeLike '*seguridad.hipervisor*'
+        $rest.Reason | Should -Not -BeLike '*seguridad.integridad*'
+        Mock -ModuleName WinJuicer Get-CimInstance { $null }
+        $script:Guard = [pscustomobject]@{ VirtualizationBasedSecurityStatus = 2; SecurityServicesRunning = @(1, 2) }
+        Mock -ModuleName WinJuicer Get-JuicerDeviceGuard { $script:Guard }
+        $f = @(Get-JuicerSecurityAudit | Where-Object { $_.Title -like '*virtualización activa*' })[0]
+        $f.Fix | Should -Be 'seguridad.integridad'
+        $script:Guard = [pscustomobject]@{ VirtualizationBasedSecurityStatus = 2; SecurityServicesRunning = @(1) }
+        $f = @(Get-JuicerSecurityAudit | Where-Object { $_.Title -like '*virtualización activa*' })[0]
+        $f.Fix | Should -Be 'seguridad.hipervisor'
+        $f.Detail | Should -BeLike '*WSL 2*'
+        Find-JuicerTweak $f.Fix | Should -Not -BeNullOrEmpty
+    }
+
     It 'los hallazgos que se resuelven en otra pestaña dicen en cuál' {
         (New-JuicerFinding 'Disco' 'Alto' 'x' 'y' -Go 'TabMantenimiento').Go | Should -Be 'TabMantenimiento'
         (New-JuicerFinding 'Disco' 'Ok' 'x').Go | Should -Be ''
@@ -417,7 +494,58 @@ Describe 'Listo para jugar: cómo se arregla cada línea' {
         $f = @(Get-JuicerBootAudit)
         @($f | Where-Object { $_.Title -like 'Lo que más tarda*' })[0].Go | Should -Be 'TabInicio'
         @($f | Where-Object { $_.Title -like '14 programas*' })[0].Go | Should -Be 'TabInicio'
-        @($f | Where-Object { $_.Title -like 'Último arranque*' })[0].Go | Should -Be ''
+        # It may be a hybrid one: it is not called «completo».
+        @($f | Where-Object { $_.Title -like 'Último arranque: *' })[0].Go | Should -Be ''
+    }
+}
+
+Describe 'Lo que no se ha podido revisar se dice' {
+    BeforeAll {
+        function Get-LogText { $log = Join-Path (Get-JuicerHome) 'registro.log'; if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllText($log) } else { '' } }
+        # What Get-CimInstance leaves when Windows answers with an error.
+        function New-CimError {
+            param([string]$Id)
+            New-Object System.Management.Automation.ErrorRecord ((New-Object Exception 'fallo de WMI'), $Id, [System.Management.Automation.ErrorCategory]::NotSpecified, $null)
+        }
+    }
+
+    BeforeEach { Remove-Item -LiteralPath (Join-Path (Get-JuicerHome) 'registro.log') -ErrorAction SilentlyContinue }
+
+    It 'el monitor: una línea en el diagnóstico y el motivo en el registro' {
+        Mock -ModuleName WinJuicer Get-JuicerCimOnce { @() }
+        Mock -ModuleName WinJuicer Get-JuicerDisplays { @() }
+        Mock -ModuleName WinJuicer Test-JuicerLaptop { $false }
+        Mock -ModuleName WinJuicer Get-JuicerMonitors { throw 'monitor de prueba roto' }
+        $f = @(Get-JuicerGraphicsAudit | Where-Object { $_.Title -eq 'No se ha podido revisar el monitor' })
+        $f.Count | Should -Be 1
+        $f[0].Area | Should -Be 'Monitor'
+        $f[0].Severity | Should -Be 'Info'
+        $f[0].Detail | Should -Not -BeLike '*roto*'
+        Get-LogText | Should -BeLike '*No se ha podido revisar el monitor: monitor de prueba roto*'
+    }
+
+    It 'los discos y los programas de inicio' {
+        Mock -ModuleName WinJuicer Get-JuicerDriveMedia { $null }
+        Mock -ModuleName WinJuicer Get-JuicerGameLibraries { @() }
+        Mock -ModuleName WinJuicer Get-JuicerDiskHealth { throw 'discos de prueba' }
+        @(Get-JuicerStorageAudit | Where-Object { $_.Title -eq 'No se ha podido leer la salud de los discos' }).Count | Should -Be 1
+        Mock -ModuleName WinJuicer Get-JuicerLastBoot { $null }
+        Mock -ModuleName WinJuicer Get-JuicerStartupReview { throw 'inicio de prueba' }
+        @(Get-JuicerBootAudit | Where-Object { $_.Title -eq 'No se ha podido revisar lo que arranca con Windows' }).Count | Should -Be 1
+        $log = Get-LogText
+        $log | Should -BeLike '*discos de prueba*'
+        $log | Should -BeLike '*inicio de prueba*'
+    }
+
+    It 'la seguridad, salvo que este Windows no tenga esa parte' {
+        $script:Failure = New-CimError 'HRESULT 0x80041003,Microsoft.Management.Infrastructure.CimCmdlets.GetCimInstanceCommand'
+        Mock -ModuleName WinJuicer Get-JuicerDeviceGuard { throw $script:Failure }
+        Mock -ModuleName WinJuicer Get-CimInstance { throw $script:Failure }
+        @(Get-JuicerSecurityAudit | Where-Object { $_.Unread }).Count | Should -Be 2
+        foreach ($id in 'HRESULT 0x8004100e,X', 'HRESULT 0x80041010,X') {
+            $script:Failure = New-CimError $id
+            @(Get-JuicerSecurityAudit).Count | Should -Be 0 -Because $id
+        }
     }
 }
 
@@ -803,6 +931,45 @@ Describe 'Antes y después: sin veredictos que no se sostienen' {
         $lines = @(Compare-JuicerMetrics $b $a | Where-Object { $_.Title -like '*rranque*' })
         $lines.Count | Should -Be 1
         $lines[0].Severity | Should -Be 'Info'
+    }
+
+    It 'cambiar Inicio rápido no impide comparar los arranques del mismo tipo' {
+        $was = New-TestBoots '2026-10-01T10:00:00' @(40, 41, 42) '2026-09-20T09:00:00' $false
+        $was.FastStartup = $true
+        $is = New-TestBoots '2026-10-05T10:00:00' @(30, 31, 32) '2026-10-02T09:00:00' $false
+        $is.FastStartup = $false
+        (Get-BootLine $was $is).Severity | Should -Be 'Ok'
+        $two = New-TestBoots '2026-10-05T10:00:00' @(30, 31) '2026-10-02T09:00:00' $false
+        $two.FastStartup = $false
+        (Get-BootLine $was $two).Detail | Should -BeLike 'Falta un arranque*Reinicia el equipo*'
+        # Only hybrid ones to compare with, and no more of them to come: it does not ask for the impossible.
+        $hybrid = New-TestBoots '2026-10-01T10:00:00' @(12, 12, 13) '2026-09-20T09:00:00' $true
+        $hybrid.FastStartup = $true
+        $f = Get-BootLine $hybrid $is
+        $f.Title | Should -BeLike '*no son del mismo tipo'
+        $f.Detail | Should -BeLike '*no habrá más de ese tipo*«Nueva medida inicial»*'
+        $f.Detail | Should -Not -BeLike '*vuelve a medir*'
+        # With both kinds in the first measurement, restarting is what gives a comparison.
+        $both = New-TestBoots '2026-10-01T10:00:00' @(12, 40, 41) '2026-09-20T09:00:00' $false
+        $both.BootSamples[2].Fast = $true
+        $one = New-TestBoots '2026-10-05T10:00:00' @(, 13) '2026-10-02T09:00:00' $true
+        $one.FastStartup = $false
+        (Get-BootLine $both $one).Detail | Should -BeLike '*Reinicia el equipo tres veces*'
+    }
+
+    It 'si el Bloc de notas falta en una de las dos medidas, lo dice' {
+        $b = @{ Date = '2026-10-01T10:00:00'; Label = 'Antes'; PowerSource = 'AC'; ExplorerMs = 900; NotepadMs = 400 }
+        $a = @{ Date = '2026-10-02T10:00:00'; Label = 'Medida'; PowerSource = 'AC'; ExplorerMs = 800 }
+        $note = { param($x, $y) @(Compare-JuicerMetrics $x $y | Where-Object { $_.Title -like '*Bloc de notas*' }) }
+        $f = & $note $b $a
+        @($f).Count | Should -Be 1
+        @($f)[0].Title | Should -Be 'El Bloc de notas no se ha podido medir'
+        $f = & $note $a $b
+        @($f).Count | Should -Be 1
+        @($f)[0].Title | Should -Be 'La medida inicial no tiene el tiempo del Bloc de notas'
+        $f = & $note $b $b
+        @($f).Count | Should -Be 1
+        @($f)[0].Title | Should -BeLike 'Abrir el Bloc de notas:*'
     }
 
     It 'da lo mismo con las medidas leídas del fichero, y una medida antigua cuenta como un arranque' {

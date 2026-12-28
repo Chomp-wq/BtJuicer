@@ -236,7 +236,7 @@ $script:StartupKnown = @(
     @{ P = 'GalaxyClient|GOG Galaxy'; V = 'Prescindible'; W = 'Lo abres tú cuando vas a jugar.' }
     @{ P = 'Overwolf'; V = 'Prescindible'; W = 'Plataforma de complementos con anuncios; arranca con los juegos que la usan.' }
     @{ P = 'Spotify'; V = 'Prescindible'; W = 'Abre en un segundo cuando quieres música.' }
-    @{ P = 'Skype'; V = 'Prescindible'; W = 'Si no esperas llamadas de Skype, sobra.' }
+    @{ P = 'Skype'; V = 'Prescindible'; W = 'Microsoft cerró Skype en mayo de 2025: ya no sirve para llamar.' }
     @{ P = 'Zoom'; V = 'Prescindible'; W = 'Las reuniones abren Zoom solas desde el enlace.' }
     @{ P = 'iTunesHelper'; V = 'Prescindible'; W = 'Sólo abre iTunes al conectar un iPhone.' }
     @{ P = 'jusched|Java Update'; V = 'Prescindible'; W = 'Comprobador de actualizaciones de Java que se queda residente.' }
@@ -318,9 +318,10 @@ function Get-JuicerStartupVerdict {
 # --- What Windows measured ------------------------------------------------------
 #
 # Windows times what slows each boot and logs it in Diagnostics-Performance: event 101 for
-# an application, 102 for a driver, 103 for a service. DegradationTime is how long it held
-# the boot back (TotalTime, how long it took to start, is the fallback). Windows only logs
-# the ones that are slow, so most entries have nothing to say and show nothing.
+# an application, 102 for a driver, 103 for a service. DegradationTime is how much longer than
+# usual it took on that slow boot, and it is the figure shown; TotalTime, all it took to start,
+# is another thing and does not stand in for it. Windows only logs the ones that are slow, so
+# most entries have nothing to say and show nothing.
 
 $script:BootDelayLog = 'Microsoft-Windows-Diagnostics-Performance/Operational'
 $script:BootDelayKinds = @{ 101 = 'app'; 102 = 'driver'; 103 = 'service' }
@@ -334,11 +335,7 @@ function ConvertFrom-JuicerBootEvent {
     $kind = $script:BootDelayKinds[$Id]
     if (-not $kind -or -not $Data) { return $null }
     $ms = 0.0
-    foreach ($f in 'DegradationTime', 'TotalTime') {
-        $v = 0.0
-        if ($Data[$f] -and [double]::TryParse([string]$Data[$f], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt 0) { $ms = $v; break }
-    }
-    if ($ms -le 0) { return $null }
+    if (-not [double]::TryParse([string]$Data['DegradationTime'], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$ms) -or $ms -le 0) { return $null }
     $keys = New-Object System.Collections.ArrayList
     foreach ($f in 'Name', 'FileName', 'Path', 'FriendlyName') {
         $raw = [string]$Data[$f]

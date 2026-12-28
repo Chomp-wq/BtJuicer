@@ -643,6 +643,17 @@ Describe 'Cuando el .exe de un juego pasa a ser otro' {
         $M.Backend.State.FpsLimits.Count | Should -Be 0
     }
 
+    It 'también si el antitrampas está junto al .exe nuevo, muy dentro del juego' {
+        $M.Backend.State.FpsBackend = 'rtss'
+        [void](Add-JuicerFpsLimit 'mi juego launcher.exe' 0 $PlayMon)
+        $script:DeepNow = New-PlayFile (Join-Path $MoveDir 'Motor\Juego\Binaries\Win64\mj.exe')
+        New-Item -ItemType Directory -Path (Join-Path $MoveDir 'Motor\Juego\Binaries\Win64\BattlEye') | Out-Null
+        [void](Get-JuicerGames -Collectors @($OneGame) -FindExe { $script:DeepNow })
+        $r = @(Repair-JuicerGameSetups)
+        @($r | Where-Object { $_.Outcome -eq 'NoAplica' -and $_.Message -like '*BattlEye*' }).Count | Should -Be 1
+        $M.Backend.State.FpsLimits.Count | Should -Be 0
+    }
+
     It 'si otro juego usa un .exe con ese mismo nombre, a ése no se le quita' {
         [void](Add-JuicerFpsLimit 'mi juego launcher.exe' 0 $PlayMon)
         $s = Read-JuicerLibraryState

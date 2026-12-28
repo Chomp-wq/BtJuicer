@@ -468,7 +468,7 @@ function Get-WinNetAdaptersAll {
     , @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -in 'Up', 'Disconnected' } | ForEach-Object {
             $v6 = $true
             try { $v6 = [bool](Get-NetAdapterBinding -Name $_.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop).Enabled } catch { Write-Verbose "Sin datos de IPv6 de $($_.Name)" }
-            @{ Guid = [string]$_.InterfaceGuid; Name = [string]$_.Name; Description = [string]$_.InterfaceDescription; Ipv6 = $v6 }
+            @{ Guid = [string]$_.InterfaceGuid; Name = [string]$_.Name; Description = [string]$_.InterfaceDescription; Ipv6 = $v6; Up = ([string]$_.Status -eq 'Up') }
         })
 }
 
@@ -499,6 +499,18 @@ function Set-WinDns {
     Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop
     if ($all.Count -gt 0) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $all -ErrorAction Stop }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
+}
+
+# Gives IPv6 back to an adapter, or takes it away again: the box of its properties (ms_tcpip6).
+function Set-WinIpv6Binding {
+    param([string]$Interface, [bool]$On)
+    $a = Get-NetAdapter -ErrorAction Stop | Where-Object { [string]$_.InterfaceGuid -eq $Interface } | Select-Object -First 1
+    if (-not $a) { throw (New-Object System.Management.Automation.ItemNotFoundException "No encuentro el adaptador $Interface.") }
+    if ($On) {
+        Enable-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop
+    } else {
+        Disable-NetAdapterBinding -Name $a.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop
+    }
 }
 
 # --- Checking that the content protection works ----------------------------
@@ -1160,35 +1172,37 @@ function Measure-WinExplorerWindow {
     }
 }
 
-# Milliseconds from starting notepad.exe until it has a window, which is then closed. $null
-# when it never got one (the new Notepad of Windows 11 hands over to another process).
+# Milliseconds from starting notepad.exe until it has a window, which is then closed. $null when it
+# never got one. The Notepad of Windows 11 hands over to another process, which is the one with the
+# window. With a Notepad already open nothing is opened, and there is no figure: the window could be
+# a tab of the person's, and closing it is not ours to do.
 function Measure-WinNotepadWindow {
+    $shown = { Get-Process -Name 'notepad' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1 }
     $p = $null
+    $window = $null
     try {
+        if (& $shown) { return $null }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $p = Start-Process -FilePath 'notepad.exe' -PassThru
-        while ($sw.ElapsedMilliseconds -lt 10000) {
-            $p.Refresh()
-            if ($p.HasExited) { return $null }
-            if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }
-            Start-Sleep -Milliseconds 10
+        while (-not $window -and $sw.ElapsedMilliseconds -lt 10000) {
+            if ($p) { $p.Refresh() }
+            if (-not $p -or $p.HasExited) { $window = & $shown }
+            elseif ($p.MainWindowHandle -ne [IntPtr]::Zero) { $window = $p }
+            if (-not $window) { Start-Sleep -Milliseconds 10 }
         }
         $sw.Stop()
-        if ($p.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
+        if (-not $window) { return $null }
         [int]$sw.ElapsedMilliseconds
     } catch {
         Write-Verbose "Sin medida del Bloc de notas: $_"
         $null
     } finally {
-        if ($p) {
-            try {
-                if (-not $p.HasExited) {
-                    [void]$p.CloseMainWindow()
-                    if (-not $p.WaitForExit(3000)) { $p.Kill() }
-                }
-            } catch { Write-Verbose "No se pudo cerrar el Bloc de notas: $_" }
-            $p.Dispose()
-        }
+        try {
+            if ($window) { [void]$window.CloseMainWindow(); [void]$window.WaitForExit(3000) }
+            # By force only the process started here, which nobody has typed anything into.
+            if ($p -and -not $p.HasExited) { $p.Kill() }
+        } catch { Write-Verbose "No se pudo cerrar el Bloc de notas: $_" }
+        if ($p) { $p.Dispose() }
     }
 }
 
@@ -1248,6 +1262,7 @@ function New-JuicerWindowsBackend {
         PowerModeSet = { param([string]$Scheme) Initialize-JuicerNative; [WinJuicer.Native]::SetPowerMode($Scheme) }
         DnsSet       = ${function:Set-WinDns}
         NetAdaptersAll = ${function:Get-WinNetAdaptersAll}
+        Ipv6Set      = ${function:Set-WinIpv6Binding}
         DnsProbe     = ${function:Test-WinDnsServer}
         FwRules      = ${function:Get-WinFwRules}
         FwSet        = ${function:Set-WinFwRule}
@@ -1307,7 +1322,7 @@ function New-JuicerMemoryBackend {
         Tasks    = @{}   # 'path|name' -> @{ Enabled }
         Appx     = @{}   # name -> @{ Installed; Provisioned }
         StoreGone = New-Object System.Collections.ArrayList   # Store ids Microsoft no longer offers
-        Adapters = New-Object System.Collections.ArrayList   # @{ Guid; Name; Description; Wireless; LinkSpeed }
+        Adapters = New-Object System.Collections.ArrayList   # @{ Guid; Name; Description; Wireless; LinkSpeed }, and Ipv6 = $false (its box unticked) or Up = $false (not connected)
         RemovedAdapters = New-Object System.Collections.ArrayList   # interface GUIDs taken out of the machine: setting their DNS fails
         Features = @{}   # name -> @{ Enabled }
         FpsBackend = ''   # 'nvidia', 'rtss' or '' for none
@@ -1409,6 +1424,12 @@ function New-JuicerMemoryBackend {
         }
         NetAdapters = { , @($script:Mem.Adapters) }
         NetAdaptersAll = { , @($script:Mem.Adapters) }
+        Ipv6Set     = {
+            param($Interface, $On)
+            $a = @($script:Mem.Adapters | Where-Object { $_.Guid -eq $Interface }) | Select-Object -First 1
+            if (-not $a -or @($script:Mem.RemovedAdapters) -contains $Interface) { throw (New-Object System.Management.Automation.ItemNotFoundException "No encuentro el adaptador $Interface.") }
+            $a.Ipv6 = [bool]$On
+        }
         DnsProbe    = { param($Server) $script:Mem.DnsDown -notcontains $Server }
         FwRules     = { param($Names) , @($Names | ForEach-Object { $script:Mem.Firewall[$_] } | Where-Object { $_ }) }
         FwSet       = {
