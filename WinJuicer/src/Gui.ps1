@@ -2015,11 +2015,12 @@ $script:GuiWork = @{
         $Sync.Status = 'Leyendo las apps instaladas…'
         @{ Apps = @(Get-JuicerDebloatState (Get-JuicerHardwareProfile)); Snapshot = (Get-JuicerGuiSnapshot -SkipChanges) }
     }
+    # Program, and not Item: every hashtable has an Item of its own, so without that key it would not be empty.
     Startup    = {
         $r = @()
-        if ($A.Item) { $r = @(Set-JuicerStartupItem $A.Item ([bool]$A.Enable)) }
+        if ($A.Program) { $r = @(Set-JuicerStartupItem $A.Program ([bool]$A.Enable)) }
         foreach ($i in @($A.Disable | Where-Object { $_ })) { $Sync.Status = "Desactivando $($i.Name)…"; $r += Set-JuicerStartupItem $i $false }
-        @{ Item = $(if ($A.Item) { @{ Id = [string]$A.Item.Id; Name = [string]$A.Item.Name; Enable = [bool]$A.Enable } }); Items = @(Get-JuicerStartupReview); Results = @($r | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message; Reboot = $_.Reboot } }) }
+        @{ Item = $(if ($A.Program) { @{ Id = [string]$A.Program.Id; Name = [string]$A.Program.Name; Enable = [bool]$A.Enable } }); Items = @(Get-JuicerStartupReview); Results = @($r | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message; Reboot = $_.Reboot } }) }
     }
     Games      = {
         Enter-JuicerGuiChange $Sync
@@ -2449,7 +2450,7 @@ $script:GuiWorkWrites = @{
     CopyUpdate = $true; Run = $true; TasksOff = $true; ForgetApp = $true; Restore = $true; Explorer = $true
     GameAction = $true; GameSetup = $true; GameCalApply = $true; PacerPending = $true
     Limiter = $true; Upkeep = $true; MonitorMode = $true; MonitorOled = $true; Shield = $true; NvRestore = $true; Uninstall = $true
-    Startup = @('Item', 'Disable'); FineTune = @('Save', 'Forget')
+    Startup = @('Program', 'Disable'); FineTune = @('Save', 'Forget')
     HomeNet = $false; NetCities = $false; NetWatchStart = $false; NetWatchStop = $false; NetRouter = $false
     NetTrial = $true; NetState = @('Setup', 'Forget')
 }
@@ -4538,7 +4539,7 @@ function Show-JuicerGuiStartup {
     if (@($Items).Count -eq 0) { [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = 'No hay nada configurado para arrancar al iniciar sesión.'; Foreground = '#4CC38A' })); return }
     # What has been clicked and is still waiting shows as it was left, not as it was read.
     $waiting = @{}
-    foreach ($q in $script:Gui.Queue) { if ($q.Work -eq 'Startup' -and $q.Arguments.Item) { $waiting[[string]$q.Arguments.Item.Id] = [bool]$q.Arguments.Enable } }
+    foreach ($q in $script:Gui.Queue) { if ($q.Work -eq 'Startup' -and $q.Arguments.Program) { $waiting[[string]$q.Arguments.Program.Id] = [bool]$q.Arguments.Enable } }
     foreach ($i in $rows) {
         # In columns, with a gap between them: a long name is cut before it touches what follows.
         $row = New-JuicerGuiRow @('270', '190', '100', '70', '*')
@@ -4573,7 +4574,7 @@ function Show-JuicerGuiStartup {
         $cb.Add_Click({
                 $item = $this.Tag
                 # If the work fails the box must not keep the state the user clicked: redraw the real one.
-                Start-JuicerGuiTask "Cambiando $($item.Name)…" 'Startup' @{ Item = $item; Enable = [bool]$this.IsChecked } -Key "arranque|$($item.Id)" -Done {
+                Start-JuicerGuiTask "Cambiando $($item.Name)…" 'Startup' @{ Program = $item; Enable = [bool]$this.IsChecked } -Key "arranque|$($item.Id)" -Done {
                     param($r)
                     Show-JuicerGuiStartup $r.Items
                     $bad = @($r.Results | Where-Object { $_.Outcome -eq 'Error' })

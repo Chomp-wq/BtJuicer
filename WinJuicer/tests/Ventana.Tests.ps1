@@ -385,7 +385,7 @@ Describe 'Ventana: qué cambia algo y qué se puede cancelar' {
         @{ Case = 'aplicando'; Work = 'Run'; Arguments = @{ Ids = @('a') }; Changes = $true }
         @{ Case = 'simulando'; Work = 'Run'; Arguments = @{ Ids = @('a'); Simulate = $true }; Changes = $false }
         @{ Case = 'leyendo la lista'; Work = 'Startup'; Arguments = @{}; Changes = $false }
-        @{ Case = 'quitando uno'; Work = 'Startup'; Arguments = @{ Item = @{ Id = 'a' }; Enable = $false }; Changes = $true }
+        @{ Case = 'quitando uno'; Work = 'Startup'; Arguments = @{ Program = @{ Id = 'a' }; Enable = $false }; Changes = $true }
         @{ Case = 'quitando varios'; Work = 'Startup'; Arguments = @{ Disable = @(@{ Id = 'a' }) }; Changes = $true }
         @{ Case = 'leyendo'; Work = 'FineTune'; Arguments = @{ Hw = @{ Cpu = @{} } }; Changes = $false }
         @{ Case = 'apuntando'; Work = 'FineTune'; Arguments = @{ Save = $true }; Changes = $true }
@@ -1017,7 +1017,7 @@ Describe 'Ventana: lo que dice cuando algo no sale' {
     It 'sólo promete «Deshacer» para lo que está ahí: <Work> <Case>' -ForEach @(
         @{ Work = 'Run'; Case = 'aplicando'; Arguments = @{ Ids = @('a') }; Says = 'Lo que ya se hubiera aplicado está en «Deshacer».' }
         @{ Work = 'Run'; Case = 'deshaciendo'; Arguments = @{ Undo = @('a') }; Says = 'Lo que no se haya podido deshacer sigue en «Deshacer».' }
-        @{ Work = 'Startup'; Case = 'cambiando uno'; Arguments = @{ Item = @{ Id = 'x' } }; Says = 'Lo que ya se hubiera aplicado está en «Deshacer».' }
+        @{ Work = 'Startup'; Case = 'cambiando uno'; Arguments = @{ Program = @{ Id = 'x' } }; Says = 'Lo que ya se hubiera aplicado está en «Deshacer».' }
         @{ Work = 'Startup'; Case = 'leyendo'; Arguments = @{}; Says = '' }
         @{ Work = 'Shield'; Case = 'activándola'; Arguments = @{ Do = 'x' }; Says = 'Lo que ya estuviera puesto de la protección sigue puesto.' }
         @{ Work = 'NvRestore'; Case = 'restaurando'; Arguments = @{ Path = 'x' }; Says = 'Puede haber quedado a medias: vuelve a restaurar la copia.' }
@@ -2620,12 +2620,20 @@ Describe 'Ventana: lo que hacen sus tareas nuevas' {
     It 'un clic en Arranque dice de quién era y qué se ha pedido' {
         Mock -ModuleName WinJuicer Set-JuicerStartupItem { @{ Id = 'x'; Title = 'Inicio'; Outcome = 'Aplicado'; Message = ''; Reboot = 'Sesion' } }
         Mock -ModuleName WinJuicer Get-JuicerStartupReview { return }
-        $r = & $Wj { param($Sync, $A) & $script:GuiWork.Startup } @{ Status = '' } @{ Item = @{ Id = 'run:a'; Name = 'Asistente' }; Enable = $false }
+        $r = & $Wj { param($Sync, $A) & $script:GuiWork.Startup } @{ Status = '' } @{ Program = @{ Id = 'run:a'; Name = 'Asistente' }; Enable = $false }
         $r.Item.Id | Should -Be 'run:a'
         $r.Item.Name | Should -Be 'Asistente'
         $r.Item.Enable | Should -BeFalse
         $r = & $Wj { param($Sync, $A) & $script:GuiWork.Startup } @{ Status = '' } @{}
         $r.Item | Should -BeNullOrEmpty
+        $r.Results | Should -BeNullOrEmpty
+        # Only the one that was asked for: reading the list changes nothing.
+        Should -Invoke -ModuleName WinJuicer Set-JuicerStartupItem -Times 1 -Exactly
+    }
+
+    It 'ningún dato de una tarea se llama como algo que toda tabla ya tiene: sin él no saldría vacío' {
+        $text = & $Wj { (@($script:GuiWork.Values) | ForEach-Object { $_.ToString() }) -join "`n" }
+        [regex]::Matches($text, '\$A\.(Item|Keys|Values|Count)\b').Count | Should -Be 0
     }
 }
 
@@ -3055,7 +3063,7 @@ Describe 'Ventana: con la ventana de verdad' -Skip:(-not $OnWindows) {
                 @{ Id = 'store:b'; Name = 'Spotify'; Kind = 'Tienda'; Enabled = $true; ReadOnly = $true; Verdict = 'Prescindible'; Why = 'sobra'; How = 'Se cambia en Configuración'; Command = 'pkg'; Source = 'App de la Tienda' }
             )
             # Something else running: what is clicked waits, and the box shows it as it was left.
-            [void]$script:Gui.Queue.Add(@{ Status = 'x'; Work = 'Startup'; Arguments = @{ Item = $items[0]; Enable = $false }; Quiet = $false; First = $false; Key = 'arranque|run:a' })
+            [void]$script:Gui.Queue.Add(@{ Status = 'x'; Work = 'Startup'; Arguments = @{ Program = $items[0]; Enable = $false }; Quiet = $false; First = $false; Key = 'arranque|run:a' })
             Show-JuicerGuiStartup $items
             $script:Gui.Queue.Clear()
             $boxes = @($c.StartupPanel.Children | Where-Object { $_.Tag -is [hashtable] })
