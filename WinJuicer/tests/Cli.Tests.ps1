@@ -843,7 +843,7 @@ Describe 'Códigos de salida y avisos de la línea de órdenes' {
     It 'la carpeta de datos apartada se cuenta en la primera orden' {
         [IO.File]::WriteAllText((Join-Path (Get-JuicerHome) 'carpeta-apartada.txt'), 'C:\ProgramData\WinJuicer.apartada')
         (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -BeLike '*La carpeta de datos de Win Juicer la había creado otra cuenta*'
-        (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -Not -BeLike '*otra cuenta*'
+        (Get-CliText @(Start-Juicer -Novedades 6>&1)) | Should -Not -BeLike '*La carpeta de datos de Win Juicer*'
     }
 }
 

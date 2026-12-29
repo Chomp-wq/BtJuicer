@@ -1918,10 +1918,10 @@ $script:GuiWork = @{
     }
     Run        = {
         $tweaks = @()
-        foreach ($id in @($A.Ids)) { $t = Resolve-JuicerJournalTweak $id; if ($t) { $tweaks += $t } }
-        foreach ($n in @($A.Apps)) { $app = Find-JuicerDebloatApp $n; if ($app) { $tweaks += New-JuicerAppxTweak $app } }
+        foreach ($id in @($A.Ids | Where-Object { $_ })) { $t = Resolve-JuicerJournalTweak $id; if ($t) { $tweaks += $t } }
+        foreach ($n in @($A.Apps | Where-Object { $_ })) { $app = Find-JuicerDebloatApp $n; if ($app) { $tweaks += New-JuicerAppxTweak $app } }
         if ($A.Dns) { $tweaks += New-JuicerDnsTweak $A.Dns }
-        foreach ($g in @($A.Games)) {
+        foreach ($g in @($A.Games | Where-Object { $_ })) {
             $tweaks += switch ($g.Kind) {
                 'defender' { New-JuicerDefenderTweak $g.Path $g.Launcher }
                 'gpu' { New-JuicerGpuTweak $g.Path }
@@ -1989,7 +1989,7 @@ $script:GuiWork = @{
     ActiveTasks = { @{ Tasks = @(Get-JuicerActiveTasks) } }
     # Out of the journal without reinstalling them: nothing changes in Windows.
     ForgetApp  = {
-        foreach ($id in @($A.Ids)) { [void](Clear-JuicerRemovedApp -Id $id) }
+        foreach ($id in @($A.Ids | Where-Object { $_ })) { [void](Clear-JuicerRemovedApp -Id $id) }
         # Assigned first: the journal comes back as one list.
         $left = Read-JuicerJournalSafe
         @{ Ids = @($A.Ids); Again = [bool]($A.Again -and $left.Count -eq 0 -and -not $script:JournalReadError) }
@@ -2018,7 +2018,7 @@ $script:GuiWork = @{
     Startup    = {
         $r = @()
         if ($A.Item) { $r = @(Set-JuicerStartupItem $A.Item ([bool]$A.Enable)) }
-        foreach ($i in @($A.Disable)) { $Sync.Status = "Desactivando $($i.Name)…"; $r += Set-JuicerStartupItem $i $false }
+        foreach ($i in @($A.Disable | Where-Object { $_ })) { $Sync.Status = "Desactivando $($i.Name)…"; $r += Set-JuicerStartupItem $i $false }
         @{ Item = $(if ($A.Item) { @{ Id = [string]$A.Item.Id; Name = [string]$A.Item.Name; Enable = [bool]$A.Enable } }); Items = @(Get-JuicerStartupReview); Results = @($r | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message; Reboot = $_.Reboot } }) }
     }
     Games      = {
@@ -2224,7 +2224,7 @@ $script:GuiWork = @{
         if ($A.Priority) { $Sync.Status = "Cambiando la prioridad de $($A.Priority.Exe)…"; $r += @(Set-JuicerPacerPriority $A.Priority.Exe $A.Priority.Priority) }
         if ($A.Forget) { Clear-JuicerPacerCalibration; $A.Recalc = $true }
         if ($A.Recalc) { $Sync.Status = 'Recalculando los ritmos…'; $r += @(Update-JuicerFpsLimits) }
-        foreach ($exe in @($A.Add)) { $Sync.Status = "Poniendo el frame pacer a $exe…"; $r += Add-JuicerFpsLimit $exe ([int]$A.Fps) }
+        foreach ($exe in @($A.Add | Where-Object { $_ })) { $Sync.Status = "Poniendo el frame pacer a $exe…"; $r += Add-JuicerFpsLimit $exe ([int]$A.Fps) }
         foreach ($id in @($A.Remove | Where-Object { $_ })) { $Sync.Status = "Quitando $id…"; $r += Undo-JuicerEntry $id }
         @{ Limiter = (Get-JuicerGuiLimiter); Pending = (Get-JuicerGuiPending); Results = @($r | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message; Reboot = $_.Reboot } }) }
     }
