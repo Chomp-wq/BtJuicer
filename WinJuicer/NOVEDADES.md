@@ -14,7 +14,7 @@ Qué ha cambiado en cada versión, la más nueva primero.
 - Si sales a internet por un móvil, «Mi red» no gasta sus datos para medir sin avisarte antes.
 - «Comprobar que funciona» mira ahora cada pieza de la protección contra contenido adulto y dice cuál falta. También explica qué pasa si en un hotel o en el trabajo no se abre ninguna web. Y en Windows 11 24H2 ya no se vuelve a poner el DNS en cada revisión, sin motivo.
 - Si parece que tu red contesta en lugar del filtro y las webs para adultos se abren, «Comprobar» lo dice, y también se avisa antes de activar la protección.
-- Si restauras Windows a un punto de antes de activar la protección y se quita, al abrir Win Juicer te ofrece volver a ponerla como estaba, con los días que llevabas.
+- Si algún día falta la protección contra contenido adulto que tenías, al abrir Win Juicer te lo dice y te ofrece volver a ponerla como estaba: el mismo nivel, las webs que bloqueaste y los días que llevabas.
 - «Necesito ayuda ahora» puede tener su propio acceso directo en el escritorio, y se abre sin la contraseña de administrador.
 - Si pegas un enlace de un resultado de Google para bloquear una web, se bloquea esa web y no Google.
 - Si das permisos con la contraseña de otra cuenta, Win Juicer ya no cambia los ajustes de usuario de esa cuenta.
