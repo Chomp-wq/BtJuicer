@@ -67,7 +67,11 @@ try {
         $sees = @($report.Bad | Where-Object { $_ -like "*$invented*" }).Count -gt 0
         if (-not $sees) { Write-Host "::warning::$($w.Name) no dice que «$invented» no existe: esta prueba no vería una regla retirada." }
         foreach ($b in @($report.Bad | Where-Object { $_ -notlike "*regla ${invented}:*" })) { $fail += "$($w.Name) $version $b" }
-        foreach ($l in @($report.Look | Where-Object { $_ -notlike "*$invented*" })) { Write-Host "::warning::$($w.Name) $version $l" }
+        foreach ($l in @($report.Look | Where-Object { $_ -notlike "*$invented*" })) {
+            # Known: Chrome still takes it and says that it is on its way out.
+            $known = $l -like 'avisa de la regla ProxyMode:*Deprecated*'
+            Write-Host "$(if ($known) { '  ' } else { '::warning::' })$($w.Name) $version $l"
+        }
         Write-Host "  aceptadas: $($report.Fine -join ', ')"
 
         $s = $r.subdominio
@@ -100,13 +104,14 @@ try {
             Write-Host "  errores: $($r.errors)"
             $want = @('DNSOverHTTPS', 'DisablePrivateBrowsing', 'Proxy', 'WebsiteFilter')
             if ([int]($version -split '\.')[0] -ge 149) { $want += 'IPProtectionAvailable' }
-            foreach ($n in $want) { if ($r.active -cnotmatch "\b$n\b") { Write-Host "::warning::Firefox $version no enseña la regla $n." } }
+            # Its page gives the cells one after another, with nothing between them.
+            foreach ($n in $want) { if (-not ([string]$r.active).Contains($n)) { Write-Host "::warning::Firefox $version no enseña la regla $n." } }
             if ($r.errors.Trim()) { Write-Host "::warning::Firefox $version avisa de alguna regla: $($r.errors)" }
             Write-Host "  prueba-winjuicer.${site}: $($r.site)"
             if ($r.site -match 'blockedByPolicy') { $seen += "Firefox $version (sin bloquear la publicación)" } else { Write-Host "::warning::Firefox $version no cierra el sitio entero: $($r.site)" }
 
-            # Shield.ps1 (Repair-JuicerShieldUrlRules) puts something in «1» because Firefox seems to
-            # need it: the list without it, only to see what happens.
+            # Shield.ps1 (Repair-JuicerShieldUrlRules) puts something in «1» because Firefox needs it: without
+            # it, Firefox 162 read none of the list. Looked at again, to know if that ever changes.
             Remove-ItemProperty -LiteralPath $blockKey -Name '1'
             try {
                 $other = @((Get-Item -LiteralPath $blockKey).GetValueNames() | ForEach-Object { [string](Get-Item -LiteralPath $blockKey).GetValue($_) }) | Select-Object -First 1

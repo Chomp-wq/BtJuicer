@@ -21,7 +21,8 @@ function Get-RuleReport([string]$Policy, [string[]]$Names, [string[]]$Odd = @())
         $end = if ($i + 1 -lt $at.Count) { $at[$i + 1].At } else { $Policy.Length }
         $text = $Policy.Substring($at[$i].At, [Math]::Min(600, $end - $at[$i].At))
         $name = $at[$i].Name
-        $wrong = $text -match '(?i)unknown policy|status:?\s+error|\berror,|\berror\b\s*(show|$)'
+        # Edge only says it in the column of the status: «Platform Device Mandatory Error».
+        $wrong = $text -match '(?i)unknown policy|mandatory error|status:?\s+error|\berror,|\berror\b\s*(show|$)'
         if ($wrong -and $Odd -notcontains $name) { $out.Bad += "no acepta la regla ${name}: $text" }
         elseif ($wrong -or $text -match '(?i)deprecated') { $out.Look += "avisa de la regla ${name}: $text" }
         elseif ($text -notmatch '\bOK\b') { $out.Look += "no dice si acepta la regla ${name}: $text" }
