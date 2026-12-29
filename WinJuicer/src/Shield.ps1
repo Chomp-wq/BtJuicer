@@ -286,11 +286,12 @@ function Get-JuicerShieldInfo {
 
 # The adapters it covers: every physical one, connected or not, so that a
 # Wi-Fi that connects later is filtered from the start. Virtual ones (VPNs,
-# virtual machines) are left alone: setting their DNS breaks them.
+# virtual machines) are left alone: setting their DNS breaks them. One with neither
+# IPv4 nor IPv6 serves another adapter: it has no DNS, and Windows refuses to set it.
 function Get-JuicerShieldAdapters {
     $b = Get-JuicerBackend
     $list = if ($b.NetAdaptersAll) { & $b.NetAdaptersAll } else { & $b.NetAdapters }
-    @($list | Where-Object { $_ })
+    @($list | Where-Object { $_ -and -not ($_.Ipv4 -eq $false -and $_.Ipv6 -eq $false) })
 }
 
 # Whether one of a filter's servers answers now.
@@ -2198,7 +2199,7 @@ function Get-JuicerShieldHelp {
             '- Los instaladores, algunos juegos con antitrampas y Win Juicer la pedirán. Los programas que no necesitan instalarse se abrirán igual.'
             # Its shortcut is only made with the protection on: see New-JuicerShieldHelpShortcut.
             if ($on) { '- «Necesito ayuda ahora» no la pedirá si se abre con su propio acceso directo: ponlo antes en el escritorio.' }
-            '- Si se abre Win Juicer con esa contraseña, los ajustes de usuario van a esa cuenta, no a la tuya.'
+            '- Si se abre Win Juicer con esa contraseña, los ajustes de usuario van a esa cuenta, no a la tuya. Por eso no los aplica desde ahí.'
             '- Hazlo sólo si lo decides tú, con alguien que te trate bien.'
             'Los pasos:'
             '1. Guarda tu clave de BitLocker, si lo usas, y una copia de tus archivos.'

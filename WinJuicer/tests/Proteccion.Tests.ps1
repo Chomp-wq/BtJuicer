@@ -872,6 +872,33 @@ Describe 'El DNS filtrado, en adaptadores que no lo cogen entero' {
         }
     }
 
+    It 'los ceros con que Windows 11 24H2 rellena el DNS guardado no lo hacen distinto' {
+        Set-OldShield 2
+        [void]@(Repair-TestDns $Noon)
+        foreach ($stack in 'Tcpip', 'Tcpip6') {
+            $where = "HKLM\SYSTEM\CurrentControlSet\Services\$stack\Parameters\Interfaces\$Wired"
+            Write-JuicerReg $where 'NameServer' 'String' ((Read-JuicerReg $where 'NameServer').Value + ([string][char]0 * 23) + 'resto')
+        }
+        (Get-JuicerDnsServers $Wired).V4 | Should -Be $Family
+        $State.Calls.Clear()
+        Repair-TestDns $Noon | Should -BeNullOrEmpty
+        @(Get-DnsCall).Count | Should -Be 0
+        @(& $Mod { Get-JuicerShieldParts } | Where-Object { $_.Part -eq 'Dns' })[0].Ok | Should -BeTrue
+    }
+
+    It 'a un adaptador sin IPv4 ni IPv6 no se le pide nada, ni se echa en falta' {
+        Set-OldShield 2
+        $idle = @{ Guid = '{22222222-AAAA-BBBB-CCCC-000000000009}'; Name = 'Conmutador'; Description = 'Conmutador'; Ipv4 = $false; Ipv6 = $false; Up = $true }
+        [void]$State.Adapters.Add($idle)
+        [void]@(Repair-TestDns $Noon)
+        @($State.Calls | Where-Object { $_ -like "dns $($idle.Guid)*" }).Count | Should -Be 0
+        @(& $Mod { Get-JuicerShieldParts } | Where-Object { $_.Part -eq 'Dns' })[0].Ok | Should -BeTrue
+        # As soon as it has one of them, it is covered like any other.
+        $idle.Ipv4 = $true
+        [void]@(Repair-TestDns $Noon)
+        (Get-JuicerDnsServers $idle.Guid).V4 | Should -Be $Family
+    }
+
     It 'sin IPv6: el filtro por IPv4, y no se repite en cada vuelta; a las 24 horas se vuelve a intentar' {
         Set-OldShield 2
         [void]$State.NoIpv6Dns.Add($Wired)

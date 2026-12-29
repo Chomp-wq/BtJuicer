@@ -769,7 +769,7 @@ Describe 'Listo para jugar: cómo se arregla cada línea' {
             $line.Plain | Should -Be $text.Plain
             $line.Info | Should -BeTrue
         }
-        foreach ($id in 'seguridad.integridad', 'seguridad.hipervisor') { (Find-JuicerTweak $id).Cost | Should -BeLike '*Riot Vanguard*modo bajo demanda*' -Because $id }
+        foreach ($id in 'seguridad.integridad', 'seguridad.hipervisor') { (Find-JuicerTweak $id).Cost | Should -Match '(?s)(Riot Vanguard.*modo bajo demanda|modo bajo demanda.*Riot Vanguard)' -Because $id }
     }
 
     It 'el diagnóstico no manda aplicar lo que el consejero desaconseja' {

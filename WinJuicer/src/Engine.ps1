@@ -1135,12 +1135,14 @@ function ConvertTo-JuicerExclusionPath {
 
 # Static DNS servers of an interface, as Windows keeps them: a comma (older
 # builds: space) separated list in NameServer, empty when they come from DHCP.
+# Windows 11 24H2 and Server 2025 fill the rest of the value with zeros, which reach .NET as part
+# of the text: without cutting there, the last server never matches.
 function Get-JuicerDnsServers {
     param([Parameter(Mandatory)][string]$Interface)
     $out = @{}
     foreach ($family in @(@('V4', 'Tcpip'), @('V6', 'Tcpip6'))) {
         $v = Read-JuicerReg "HKLM\SYSTEM\CurrentControlSet\Services\$($family[1])\Parameters\Interfaces\$Interface" 'NameServer'
-        $out[$family[0]] = [string[]]@((Get-JuicerRegString $v) -split '[,\s]+' | Where-Object { $_ })
+        $out[$family[0]] = [string[]]@((Get-JuicerRegString $v).Split([char]0)[0] -split '[,\s]+' | Where-Object { $_ })
     }
     $out
 }

@@ -696,19 +696,19 @@ Describe 'Lo que cuenta cada medida: clics, tirones y fotogramas largos' {
             foreach ($k in $Over.Keys) { $r[$k] = $Over[$k] }
             @(Get-JuicerFrameFindings $r $null 180 | Where-Object { $_.Title -like '*1 % bajo es el*' })
         }
-        $f = & $even 9.2
+        $f = @(& $even 9.2)
         $f.Count | Should -Be 1
         $f[0].Severity | Should -Be 'Bajo'
         $f[0].Title | Should -Be 'Sin tirones, pero el ritmo varía: el 1 % bajo es el 64 % de la media'
         $f[0].Detail | Should -BeLike 'Ningún fotograma se alargó*prueba con el frame pacer.'
         "$($f[0].Title) $($f[0].Detail)" | Should -Not -BeLike '*shaders*'
         (& $even 9.2 @{ Cap = 171 })[0].Detail | Should -BeLike '*calibra su frame pacer.'
-        $f = & $even 12.0
+        $f = @(& $even 12.0)
         $f[0].Severity | Should -Be 'Medio'
         $f[0].Title | Should -Be 'Sin tirones, pero el ritmo es irregular: el 1 % bajo es el 50 % de la media'
         # Where the limiter waits, the times vary by design.
         foreach ($tail in 9.2, 12.0) {
-            $f = & $even $tail @{ Cap = 178; Hz = 180; LimiterWait = 'Reflex'; LimiterFps = 171.0 }
+            $f = @(& $even $tail @{ Cap = 178; Hz = 180; LimiterWait = 'Reflex'; LimiterFps = 171.0 })
             $f[0].Severity | Should -Be 'Info'
             $f[0].Detail | Should -BeLike '*por diseño: no hay nada que arreglar.'
         }

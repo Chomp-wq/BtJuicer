@@ -535,9 +535,6 @@ function Get-WinNetAdapters {
         })
 }
 
-# Every physical adapter that can carry traffic, connected or not, and
-# whether IPv6 is on in it: the content protection covers them all, so that
-# a Wi-Fi that connects later is already filtered.
 # GetSystemPowerStatus through the native helper, as ConvertFrom-JuicerPowerStatus shapes it.
 # Null when it cannot be read (not Windows, or the call failed): callers fall back to WMI.
 function Get-WinPowerStatus {
@@ -552,11 +549,20 @@ function Get-WinPowerStatus {
     }
 }
 
+# Every physical adapter that can carry traffic, connected or not, and
+# whether IPv4 and IPv6 are on in it: the content protection covers them all, so that
+# a Wi-Fi that connects later is already filtered.
 function Get-WinNetAdaptersAll {
     , @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -in 'Up', 'Disconnected' } | ForEach-Object {
+            # One that serves another adapter (a virtual switch, Azure's fast path) has neither of the two.
+            $v4 = $true
             $v6 = $true
-            try { $v6 = [bool](Get-NetAdapterBinding -Name $_.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop).Enabled } catch { Write-Verbose "Sin datos de IPv6 de $($_.Name)" }
-            @{ Guid = [string]$_.InterfaceGuid; Name = [string]$_.Name; Description = [string]$_.InterfaceDescription; Ipv6 = $v6; Up = ([string]$_.Status -eq 'Up') }
+            try {
+                $on = @(Get-NetAdapterBinding -Name $_.Name -ErrorAction Stop | Where-Object { $_.Enabled } | ForEach-Object { [string]$_.ComponentID })
+                $v4 = $on -contains 'ms_tcpip'
+                $v6 = $on -contains 'ms_tcpip6'
+            } catch { Write-Verbose "Sin datos de IPv4 e IPv6 de un adaptador: $_" }
+            @{ Guid = [string]$_.InterfaceGuid; Name = [string]$_.Name; Description = [string]$_.InterfaceDescription; Ipv4 = $v4; Ipv6 = $v6; Up = ([string]$_.Status -eq 'Up') }
         })
 }
 
@@ -1525,7 +1531,7 @@ function New-JuicerMemoryBackend {
         Tasks    = @{}   # 'path|name' -> @{ Enabled }
         Appx     = @{}   # name -> @{ Installed; Provisioned }
         StoreGone = New-Object System.Collections.ArrayList   # Store ids Microsoft no longer offers
-        Adapters = New-Object System.Collections.ArrayList   # @{ Guid; Name; Description; Wireless; LinkSpeed }, and Ipv6 = $false (its box unticked) or Up = $false (not connected)
+        Adapters = New-Object System.Collections.ArrayList   # @{ Guid; Name; Description; Wireless; LinkSpeed }, and Ipv4 or Ipv6 = $false (its box unticked) or Up = $false (not connected)
         RemovedAdapters = New-Object System.Collections.ArrayList   # interface GUIDs taken out of the machine: setting their DNS fails
         Features = @{}   # name -> @{ Enabled }
         FpsBackend = ''   # 'nvidia', 'rtss' or '' for none

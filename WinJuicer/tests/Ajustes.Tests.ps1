@@ -470,6 +470,16 @@ Describe 'Los demás restos de otras guías' {
         $m.Backend.State.Adapters[0].Ipv6 | Should -BeTrue
     }
 
+    It 'un adaptador sin IPv4 ni IPv6, que sirve a otro, no cuenta ni se toca' {
+        $m = New-WiredMachine
+        foreach ($a in $m.Backend.State.Adapters) { $a.Ipv4 = $false; $a.Ipv6 = $false }
+        (Get-JuicerTweakState (Find-JuicerTweak 'reparar.ipv6')).State | Should -Be 'Aplicado'
+        $m.Backend.State.Adapters[1].Ipv4 = $true
+        (Invoke-JuicerTweak (Find-JuicerTweak 'reparar.ipv6')).Outcome | Should -Be 'Aplicado'
+        $m.Backend.State.Adapters[0].Ipv6 | Should -BeFalse
+        $m.Backend.State.Adapters[1].Ipv6 | Should -BeTrue
+    }
+
     It 'sin ninguno conectado, o sin poder leerlos, no se ofrece nada' {
         $m = New-WiredMachine
         foreach ($a in $m.Backend.State.Adapters) { $a.Ipv6 = $false; $a.Up = $false }

@@ -307,9 +307,11 @@ function Test-JuicerUpdateBlock {
 # and nothing is offered. Nothing either when they cannot be read.
 function Get-JuicerIpv6OffAdapters {
     try { $all = & (Get-JuicerBackend).NetAdaptersAll } catch { Write-Verbose "Sin datos de IPv6: $_"; return }
-    $up = @($all | Where-Object { $_ -and $_.Up -ne $false })
+    # One with neither IPv4 nor IPv6 serves another adapter (a virtual switch): it needs none.
+    $all = @($all | Where-Object { $_ -and -not ($_.Ipv4 -eq $false -and $_.Ipv6 -eq $false) })
+    $up = @($all | Where-Object { $_.Up -ne $false })
     if ($up.Count -eq 0 -or @($up | Where-Object { $_.Ipv6 -ne $false }).Count -gt 0) { return }
-    foreach ($a in $all) { if ($a -and $a.Ipv6 -eq $false) { [string]$a.Guid } }
+    foreach ($a in $all) { if ($a.Ipv6 -eq $false) { [string]$a.Guid } }
 }
 
 # The shortcuts of the accessibility keys (Shift five times…). Flags is a field of bits: 0x4 is the
