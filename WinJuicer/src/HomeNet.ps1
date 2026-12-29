@@ -1505,6 +1505,7 @@ function Compare-JuicerWatchDays {
     param([AllowNull()][object[]]$Watches, [datetime]$Now = (Get-Date))
     $good = @(Get-JuicerLongWatches $Watches)
     if ($good.Count -lt 2) { return $null }
+    $today = $Now.Date
     $after = $good[0]
     $before = @($good | Select-Object -Skip 1 | Where-Object { $_.Wireless -eq $false -or $after.Wireless -eq $false -or [bool]$_.Tweak -eq [bool]$after.Tweak }) | Select-Object -First 1
     if (-not $before) { return $null }
@@ -1533,7 +1534,7 @@ function Compare-JuicerWatchDays {
         param($W)
         $at = ConvertTo-JuicerSortDate $W.At
         $day = (Format-JuicerLongDate $at) -replace ' de \d{4}$', ''
-        $day = if ($at.Date -eq $Now.Date) { 'hoy' } else { "el $day" }
+        $day = if ($at.Date -eq $today) { 'hoy' } else { "el $day" }
         "$day a las $($at.ToString('HH\:mm', [Globalization.CultureInfo]::InvariantCulture))$(if ($moved) { " ($(Format-JuicerWay (& $medium $W) ([string]$W.Setup)))" })"
     }
     $first = & $when $before

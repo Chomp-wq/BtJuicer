@@ -69,6 +69,23 @@ try {
     # Loaded means the real site, not a block page or an error page.
     function Test-Adult($x) { $x.loaded -and ($x.title -match 'xvideos|pornhub|porn') }
 
+    # What Windows has for each adapter, and what Win Juicer noted: without it, «falta el DNS» cannot be understood from the log.
+    function Show-AdapterDns([string]$When) {
+        Write-Host "--- DNS de cada adaptador: $When ---"
+        foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
+            $bound = @(Get-NetAdapterBinding -Name $a.Name -ErrorAction SilentlyContinue | Where-Object { $_.ComponentID -in 'ms_tcpip', 'ms_tcpip6' -and $_.Enabled } | ForEach-Object { $_.ComponentID }) -join ' y '
+            Write-Host "  $($a.Name) [$($a.InterfaceDescription)] $($a.Status), físico $($a.HardwareInterface), enlaces: $bound; $($a.InterfaceGuid)"
+            foreach ($stack in 'Tcpip', 'Tcpip6') {
+                $r = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$stack\Parameters\Interfaces\$($a.InterfaceGuid)" -ErrorAction SilentlyContinue
+                Write-Host "    ${stack}: NameServer «$($r.NameServer)», ProfileNameServer «$($r.ProfileNameServer)», DhcpNameServer «$($r.DhcpNameServer)»"
+            }
+            $use = @(Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses }) -join ', '
+            Write-Host "    Windows usa: $use"
+        }
+        $log = Join-Path $env:ProgramData 'WinJuicer\registro.log'
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding UTF8 -Tail 200 | Where-Object { $_ -like '*Protecci*' } | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" } }
+    }
+
     function Show-BraveDns([string]$When) {
         foreach ($n in 'search.brave.com', 'forcesafe.search.brave.com', 'safe.search.brave.com') {
             foreach ($srv in @('', '185.228.168.10', '185.228.168.168')) {
@@ -199,6 +216,7 @@ try {
     if ($after.policy -match 'Status (Error|Warning)') { $fail += 'Brave rechaza o avisa de alguna regla (ver brave://policy arriba).' }
 
     Write-Host 'Comprobación de Win Juicer:'
+    Show-AdapterDns 'antes de comprobar'
     $check = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'WinJuicer.ps1') -ProteccionAdultos Comprobar *>&1 | Out-String
     Write-Host $check
     if ($LASTEXITCODE -ne 0) { $fail += 'La comprobación de Win Juicer encontró problemas.' }
