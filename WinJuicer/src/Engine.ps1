@@ -52,7 +52,12 @@ function Get-JuicerSafeModulePath {
 $script:HomeRefused = ''
 $script:HomeOverrideNoted = $false
 
+# «Necesito ayuda ahora» on its own, without administrator (WinJuicer.ps1 says so, and nobody else):
+# nothing is written anywhere, not even the data folder, which would belong to whoever asked for it.
+function Test-JuicerReadOnlyRun { $env:WINJUICER_SOLOLECTURA -eq '1' }
+
 function Get-JuicerHome {
+    if (Test-JuicerReadOnlyRun) { throw 'Sólo lectura: así no se usa la carpeta de datos de Win Juicer.' }
     if ($script:HomeRefused) { throw $script:HomeRefused }
     $h = $env:WINJUICER_HOME
     if ($h -and (Test-JuicerLockedDown)) {
@@ -320,6 +325,7 @@ function Get-JuicerJournalPath { Join-Path (Get-JuicerHome) 'diario.json' }
 # One previous file is kept: past a megabyte the log becomes registro.1.log.
 function Write-JuicerLog {
     param([string]$Message)
+    if (Test-JuicerReadOnlyRun) { Write-Verbose $Message; return }
     try {
         $path = Join-Path (Get-JuicerHome) 'registro.log'
         if ((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path).Length -gt 1MB) {
@@ -669,7 +675,14 @@ function Add-JuicerJournalCaptures {
             }
         }
         foreach ($c in $Captures) {
-            if (-not (@($entry.Actions) | Where-Object { $_.Id -eq $c.Id })) { [void]$entry.Actions.Add($c); $r.Added += $c.Id }
+            $had = @($entry.Actions | Where-Object { $_ -and (Get-JuicerPlainCaptureId $_.Id) -eq $c.Id })
+            if ($had.Count -gt 0) {
+                # The same setting of two accounts of this PC is two settings: each one goes back to its own.
+                if (-not $c.Sid -or @($had | Where-Object { -not $_.Sid -or $_.Sid -eq $c.Sid }).Count -gt 0) { continue }
+                $c.Id = "$($c.Id)@$($c.Sid)"
+            }
+            [void]$entry.Actions.Add($c)
+            $r.Added += $c.Id
         }
         $entry.Recipe = @($Recipe)
         Save-JuicerJournal $journal
@@ -717,7 +730,10 @@ function Remove-JuicerJournalCaptures {
         $keep = New-Object System.Collections.ArrayList
         foreach ($a in $entry.Actions) { if ($CaptureIds -notcontains [string]$a.Id) { [void]$keep.Add($a) } }
         $entry.Actions = $keep
-        if ($entry.Recipe) { $entry.Recipe = @($entry.Recipe | Where-Object { $CaptureIds -notcontains [string]$_ -and $CaptureIds -notcontains ([string]$_ -replace '#\d+$', '') }) }
+        # What another account still has changed is still part of it.
+        $still = @($keep | ForEach-Object { Get-JuicerPlainCaptureId $_.Id })
+        $out = @($CaptureIds | ForEach-Object { Get-JuicerPlainCaptureId $_ } | Where-Object { $still -notcontains $_ })
+        if ($entry.Recipe) { $entry.Recipe = @($entry.Recipe | Where-Object { $out -notcontains [string]$_ -and $out -notcontains ([string]$_ -replace '#\d+$', '') }) }
         if ($keep.Count -eq 0) { $journal.Remove($entry) }
         Save-JuicerJournal $journal
     } catch {
@@ -725,6 +741,329 @@ function Remove-JuicerJournalCaptures {
     } finally {
         Exit-JuicerLock $lock
     }
+}
+
+# --- What Windows does not allow -----------------------------------------------
+# An action marked Optional may be refused by some versions of Windows. It is asked once for each
+# build: without remembering the answer, the tweak would look half applied for ever.
+
+function Get-JuicerRefusedPath { Join-Path (Get-JuicerHome) 'negado.json' }
+
+# @{ '<action id>' = '<build>' }. Never throws.
+function Read-JuicerRefused {
+    try {
+        $path = Get-JuicerRefusedPath
+        if (Test-Path -LiteralPath $path) {
+            $h = ConvertTo-JuicerHashtable ((Read-JuicerText $path) | ConvertFrom-Json)
+            if ($h -is [hashtable]) { return $h }
+        }
+    } catch {
+        Write-Verbose "Sin leer lo que Windows no dejó cambiar: $_"
+    }
+    @{}
+}
+
+function Test-JuicerRefused {
+    param([Parameter(Mandatory)][string]$Id)
+    $h = Read-JuicerRefused
+    $h.ContainsKey($Id) -and [string]$h[$Id] -eq [string](Get-JuicerWindowsBuild)
+}
+
+function Save-JuicerRefused {
+    param([Parameter(Mandatory)][string]$Id)
+    try {
+        $h = Read-JuicerRefused
+        $h[$Id] = [string](Get-JuicerWindowsBuild)
+        Write-JuicerTextAtomic (Get-JuicerRefusedPath) (ConvertTo-JuicerJson $h)
+    } catch {
+        Write-JuicerLog "No se pudo recordar lo que Windows no deja cambiar: $_"
+    }
+}
+
+# --- Whose settings they are --------------------------------------------------
+#
+# HKCU is whoever Win Juicer runs with, and that is not always the person at the screen: UAC can be
+# answered with somebody else's account (what the content protection's own guide recommends), and
+# Windows 11's administrator protection uses a hidden one. Then:
+#   - What belongs to a user is not applied: it would go to the other account (Get-JuicerSkipReason).
+#   - Each change of a user keeps the SID of whose it is (Sid), and undoing it goes to that account
+#     (HKU\<sid>) and not to the one running. Those from before Sid are undone as always.
+# When it cannot be told, or it is the same account, everything is as if none of this existed.
+
+# @{ Known; Mismatch; Me; MySid; SessionSid; Error }. Mismatch is @{ Me; Session }, the names, or null.
+# Never throws: Error says why it could not be told.
+function Get-JuicerAccountState {
+    $a = $null
+    try {
+        $read = (Get-JuicerBackend).Account
+        if ($read) { $a = & $read }
+    } catch {
+        Write-Verbose "Sin saber con qué cuenta se ejecuta: $_"
+    }
+    if ($a) { return $a }
+    @{ Known = $false; Mismatch = $null; Me = ''; MySid = ''; SessionSid = ''; Error = '' }
+}
+
+# The SID HKCU is written with, or ''. It asks nothing about the session: that is slower.
+function Get-JuicerMySid {
+    try {
+        $read = (Get-JuicerBackend).MySid
+        if ($read) { return [string](& $read) }
+    } catch {
+        Write-Verbose "Sin el SID de esta cuenta: $_"
+    }
+    ''
+}
+
+# Why nothing of the user's can be put in place from here; '' when it can.
+function Get-JuicerAccountReason {
+    $mm = (Get-JuicerAccountState).Mismatch
+    if (-not $mm) { return '' }
+    "Es cosa de tu usuario, y Win Juicer está abierto con los permisos de otra cuenta ($($mm.Me)): iría a esa cuenta, no a la tuya."
+}
+
+# The account of the tasks that start with the person's session: in another one's they would never start.
+function Get-JuicerTaskUser {
+    $why = Get-JuicerAccountReason
+    if ($why) { throw $why }
+    [Security.Principal.WindowsIdentity]::GetCurrent().Name
+}
+
+# The custom actions that change something of one user only, by their key.
+$script:UserCustoms = @('audiolatencia', 'wifiescaneo', 'onedrive')
+
+# Whether an action, or a capture from the journal, is of one user and not of the whole PC.
+function Test-JuicerUserAction {
+    param([Parameter(Mandatory)]$Action)
+    switch ($Action.Type) {
+        { $_ -in 'Registry', 'RegistryToken' } { return ([string]$Action.Path -like 'HKCU\*') }
+        'Spi' { return $true }
+        'Custom' { return ($script:UserCustoms -contains [string]$(if ($Action.CustomKey) { $Action.CustomKey } else { $Action.Key })) }
+    }
+    $false
+}
+
+function Test-JuicerUserTweak {
+    param([Parameter(Mandatory)][hashtable]$Tweak)
+    try {
+        $actions = Resolve-JuicerActions $Tweak
+        foreach ($a in @($actions) + @($Tweak.Off)) { if ($a -and (Test-JuicerUserAction $a)) { return $true } }
+    } catch {
+        # Its actions cannot be read here: whoever goes on with it finds the same, and says so.
+        Write-Verbose "Sin leer las acciones de $($Tweak.Id): $_"
+    }
+    $false
+}
+
+# «EQUIPO\cuenta» of a SID, or what is known of it.
+function Get-JuicerAccountName {
+    param([string]$Sid)
+    try {
+        $name = [string](& (Get-JuicerBackend).SidName $Sid)
+        if ($name) { return $name }
+    } catch {
+        Write-Verbose "Sin el nombre de ${Sid}: $_"
+    }
+    $dir = Get-JuicerProfileFolder $Sid
+    if ($dir) { return ($dir -split '[\\/]')[-1] }
+    'otra persona de este PC'
+}
+
+$script:ProfileListKey = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+
+# The folder of an account (C:\Users\…), or ''.
+function Get-JuicerProfileFolder {
+    param([string]$Sid)
+    if (-not $Sid) { return '' }
+    $p = Read-JuicerReg "$script:ProfileListKey\$Sid" 'ProfileImagePath'
+    if ($p -and [string]$p.Value) { return [Environment]::ExpandEnvironmentVariables([string]$p.Value).TrimEnd('\') }
+    ''
+}
+
+# Whether an account is no longer on this PC: its profile has been deleted, and its settings with it.
+# (Windows adds .bak when it could not load it: it is still there.)
+function Test-JuicerAccountGone {
+    param([Parameter(Mandatory)][string]$Sid)
+    (Test-JuicerRegKey $script:ProfileListKey) -and -not (Test-JuicerRegKey "$script:ProfileListKey\$Sid") -and -not (Test-JuicerRegKey "$script:ProfileListKey\$Sid.bak")
+}
+
+# Where a path of HKCU is when it belongs to the account Sid; '' when that account has no session open
+# and Windows does not have its registry loaded. Anything else is given back as it is.
+function Get-JuicerAccountPath {
+    param([Parameter(Mandatory)][string]$Path, [string]$Sid)
+    if (-not $Sid -or $Path -notlike 'HKCU\*' -or -not (Test-JuicerOtherAccount @{ Sid = $Sid })) { return $Path }
+    $sub = $Path.Substring(5)
+    $hive = "HKU\$Sid"
+    # Software\Classes is a file of its own, loaded next to the other.
+    if ($sub -eq 'Software\Classes' -or $sub -like 'Software\Classes\*') {
+        $hive += '_Classes'
+        $sub = $sub.Substring('Software\Classes'.Length).TrimStart('\')
+    }
+    if (-not (Test-JuicerRegKey $hive)) { return '' }
+    "$hive\$sub".TrimEnd('\')
+}
+
+# Whether a capture is of an account other than the one running. Not, when either is not known.
+function Test-JuicerOtherAccount {
+    param([Parameter(Mandatory)]$Capture)
+    if (-not $Capture.Sid) { return $false }
+    $me = Get-JuicerMySid
+    [bool]($me -and [string]$Capture.Sid -ne $me)
+}
+
+# Where to write what a capture gives back. '' when there is nowhere any more, because that account is
+# gone. Throws, so that the change stays in the journal, when it is there but its registry is not loaded.
+function Get-JuicerCapturePath {
+    param([Parameter(Mandatory)]$Capture)
+    $p = Get-JuicerAccountPath $Capture.Path $Capture.Sid
+    if ($p) { return $p }
+    if (Test-JuicerAccountGone $Capture.Sid) {
+        Write-JuicerLog "$($Capture.Path)\$($Capture.Name) sin devolver: esa cuenta ya no está en este PC"
+        return ''
+    }
+    throw "Es de la cuenta «$(Get-JuicerAccountName $Capture.Sid)», y Windows sólo deja cambiarlo mientras tiene la sesión abierta. Entra en Windows con ella y, sin cerrar su sesión, vuelve a deshacerlo."
+}
+
+# Windows' animations of another account. There is no way to change them from here, but that account
+# can on its own, with no permission: once they are as before, there is nothing left to undo.
+# UserPreferencesMask is where Windows keeps them: a bit for each setting from 0x1000 on, two by two.
+function Assert-JuicerOtherSpi {
+    param([Parameter(Mandatory)]$Capture)
+    $path = Get-JuicerAccountPath 'HKCU\Control Panel\Desktop' $Capture.Sid
+    if (-not $path -and (Test-JuicerAccountGone $Capture.Sid)) {
+        Write-JuicerLog "$($Capture.Id) sin devolver: esa cuenta ya no está en este PC"
+        return
+    }
+    $bit = [int](([int64]$Capture.Get - 0x1000) / 2)
+    $mask = if ($path) { Read-JuicerReg $path 'UserPreferencesMask' } else { $null }
+    if ($mask -and $mask.Kind -eq 'Binary' -and $bit -ge 0) {
+        [byte[]]$bytes = ConvertTo-JuicerRegValue 'Binary' $mask.Value
+        $at = [int][Math]::Floor($bit / 8)
+        if ($at -lt $bytes.Count) {
+            $now = ($bytes[$at] -band (1 -shl ($bit % 8))) -ne 0
+            if ($now -eq [bool]$Capture.Old) { return }
+        }
+    }
+    throw "Las animaciones de Windows son de la cuenta «$(Get-JuicerAccountName $Capture.Sid)» y sólo se cambian desde ella. Entra con esa cuenta y pon «$(if ($Capture.Old) { 'Activado' } else { 'Desactivado' })» en Configuración > Accesibilidad > Efectos visuales > Efectos de animación (en Windows 10, Accesibilidad > Pantalla > Mostrar animaciones en Windows). Después, vuelve a deshacerlo: sale de la lista."
+}
+
+# OneDrive of another account: installing it here would install it for the wrong one, but that account
+# can on its own. True when it is there again, or there is no account left to give it back to.
+function Test-JuicerOtherOneDrive {
+    param([Parameter(Mandatory)]$Capture)
+    $path = Get-JuicerAccountPath 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OneDriveSetup.exe' $Capture.Sid
+    if (-not $path) { return (Test-JuicerAccountGone $Capture.Sid) }
+    Test-JuicerRegKey $path
+}
+
+# The id of a setting without the account Add-JuicerJournalCaptures may have added to it.
+function Get-JuicerPlainCaptureId {
+    param([string]$Id)
+    $Id -replace '@S-1-[\d-]+$', ''
+}
+
+# Whether what is in place of an entry is in the account it was applied in. Only asked under a mismatch.
+function Test-JuicerEntryInPlace {
+    param([Parameter(Mandatory)][hashtable]$Tweak, [Parameter(Mandatory)]$Entry)
+    $sid = [string](@($Entry.Actions | Where-Object { $_ -and $_.Sid }) | Select-Object -First 1).Sid
+    $actions = Resolve-JuicerActions $Tweak
+    if ($actions.Count -eq 0) { return $false }
+    foreach ($a in $actions) {
+        $look = $a
+        if ($sid -and (Test-JuicerUserAction $a)) {
+            # What only that account can tell is taken for good: it is what was left there.
+            if ($a.Type -eq 'Spi' -and (Test-JuicerOtherAccount @{ Sid = $sid })) { continue }
+            if ($a.Path) {
+                $look = $a.Clone()
+                $look.Path = Get-JuicerAccountPath $a.Path $sid
+                if (-not $look.Path) { return $false }
+            }
+        }
+        if (-not (Test-JuicerAction $look)) { return $false }
+    }
+    $true
+}
+
+# The account a change of the journal belongs to («EQUIPO\cuenta»), for the lists; '' when it is of the
+# whole PC, of the account running or from before it was kept.
+function Get-JuicerEntryAccount {
+    param([Parameter(Mandatory)]$Entry)
+    $c = @($Entry.Actions | Where-Object { $_ -and (Test-JuicerOtherAccount $_) }) | Select-Object -First 1
+    if ($c) { Get-JuicerAccountName $c.Sid } else { '' }
+}
+
+# Writes down whose the changes from before Sid are, when there is no doubt: Win Juicer runs with the
+# account of the session, and the setting is still changed in it. One that reads as it was before is
+# left alone: it may be of another account. Returns how many. Called each time Win Juicer opens.
+function Update-JuicerJournalOwner {
+    $account = Get-JuicerAccountState
+    if (-not $account.Known -or $account.Mismatch -or -not $account.MySid) { return 0 }
+    $missing = { param($List) @($List | ForEach-Object { $_.Actions } | Where-Object { $_ -and -not $_.Sid -and $_.Type -ne 'Custom' -and (Test-JuicerUserAction $_) }) }
+    $seen = Read-JuicerJournal
+    if (@(& $missing $seen).Count -eq 0) { return 0 }
+    $n = 0
+    $lock = Enter-JuicerLock 'diario'
+    try {
+        $journal = Read-JuicerJournal
+        foreach ($c in @(& $missing $journal)) {
+            $same = switch ($c.Type) {
+                'Registry' { Test-JuicerRegValueEqual (Read-JuicerReg $c.Path $c.Name) $c.Old }
+                'RegistryToken' { [string](Get-JuicerTokenValue (ConvertFrom-JuicerTokenString (Get-JuicerRegString (Read-JuicerReg $c.Path $c.Name))) $c.Token) -eq [string]$c.OldToken }
+                default { [bool](& (Get-JuicerBackend).SpiGet $c.Get) -eq [bool]$c.Old }
+            }
+            if (-not $same) { $c.Sid = [string]$account.MySid; $n++ }
+        }
+        if ($n -gt 0) { Save-JuicerJournal $journal }
+    } catch {
+        # Thrown again on purpose: see Enter-JuicerLock.
+        throw
+    } finally {
+        Exit-JuicerLock $lock
+    }
+    if ($n -gt 0) { Write-JuicerLog "Diario: apuntada la cuenta de $n cambios de usuario" }
+    $n
+}
+
+# %LOCALAPPDATA% of the person at the screen: where the scripts of their tasks are, whoever runs this.
+function Get-JuicerPersonalFolder {
+    $a = Get-JuicerAccountState
+    if ($a.Mismatch) {
+        $dir = Get-JuicerProfileFolder $a.SessionSid
+        if ($dir) { return "$dir\AppData\Local" }
+    }
+    [Environment]::GetFolderPath('LocalApplicationData')
+}
+
+# The script a task of Win Juicer runs (Name, the file it is called), or File when the task does not say:
+# the task may be of another account, and its script is in that one's folder.
+function Get-JuicerTaskScript {
+    param($Task, [Parameter(Mandatory)][string]$File)
+    $name = ($File -split '[\\/]')[-1]
+    foreach ($a in @($Task | Where-Object { $_ } | ForEach-Object { $_.Actions })) {
+        $m = [regex]::Match([string]$a.Arguments, '-File\s+"(?<f>[^"]+)"')
+        if ($m.Success -and ($m.Groups['f'].Value -split '[\\/]')[-1] -eq $name) { return $m.Groups['f'].Value }
+    }
+    $File
+}
+
+# The desktop of the person at the screen: with another account's permissions, its own desktop is one
+# nobody looks at. Theirs, wherever they have it (OneDrive moves it); if it is not found, everybody's.
+function Get-JuicerDesktopFolder {
+    $own = [Environment]::GetFolderPath('Desktop')
+    $a = Get-JuicerAccountState
+    if (-not $a.Mismatch) { return $own }
+    try {
+        $dir = Get-JuicerProfileFolder $a.SessionSid
+        $moved = Get-JuicerRegString (Read-JuicerReg "HKU\$($a.SessionSid)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" 'Desktop')
+        $list = @()
+        if ($moved -and $dir) { $list += [regex]::Replace($moved, '(?i)%USERPROFILE%', $dir.Replace('$', '$$')) }
+        if ($dir) { $list += "$dir\Desktop" }
+        if ($env:PUBLIC) { $list += "$env:PUBLIC\Desktop" }
+        foreach ($p in $list) { if (Test-Path -LiteralPath $p -PathType Container) { return $p } }
+    } catch {
+        Write-JuicerLog "Sin encontrar el escritorio de la sesión: $_"
+    }
+    $own
 }
 
 # --- Actions ---------------------------------------------------------------
@@ -909,8 +1248,8 @@ function Test-JuicerAction {
         'Spi' { return ([bool](& $b.SpiGet $Action.Get) -eq [bool]$Action.Value) }
         'Task' {
             $t = & $b.TaskRead $Action.Path $Action.Name
-            if ($null -eq $t) { return $true }
-            return ([bool]$t.Enabled -eq [bool]$Action.Enabled)
+            if ($null -eq $t -or [bool]$t.Enabled -eq [bool]$Action.Enabled) { return $true }
+            return ([bool]$Action.Optional -and (Test-JuicerRefused (Get-JuicerActionId $Action)))
         }
         'DefenderExclusion' {
             $want = ConvertTo-JuicerExclusionPath $Action.Path
@@ -1009,6 +1348,11 @@ function Save-JuicerActionState {
             $c.State = & $Action.Capture
         }
     }
+    # Whose account it is: undoing it from another one must not write there (Get-JuicerCapturePath).
+    if (Test-JuicerUserAction $Action) {
+        $sid = Get-JuicerMySid
+        if ($sid) { $c.Sid = $sid }
+    }
     $c
 }
 
@@ -1062,7 +1406,11 @@ function Invoke-JuicerAction {
             }
         }
         'Spi' { & $b.SpiSet $Action.Set ([bool]$Action.Value) }
-        'Task' { if ($Capture.Exists) { & $b.TaskWrite $Action.Path $Action.Name ([bool]$Action.Enabled) } }
+        'Task' {
+            # The one that keeps the content protection is not switched off by any path of Win Juicer.
+            if (-not $Action.Enabled -and $Action.Name -eq $script:ShieldTask -and (Test-JuicerShield)) { throw 'Es la tarea que mantiene la protección contra contenido adulto: no se desactiva desde aquí.' }
+            if ($Capture.Exists) { & $b.TaskWrite $Action.Path $Action.Name ([bool]$Action.Enabled) }
+        }
         'DefenderExclusion' { & $b.DefAdd $Action.Path }
         'Appx' { if ($Capture.Exists) { & $b.AppxRemove $Action.Name } }
         'Dns' {
@@ -1080,6 +1428,10 @@ function Invoke-JuicerAction {
     }
 }
 
+# What there is to tell about something that did go back, but not quite as it was. Undo-JuicerTweak
+# empties it before and gives it after.
+$script:RestoreNotes = @()
+
 function Restore-JuicerActionState {
     param([Parameter(Mandatory)]$Capture)
     $b = Get-JuicerBackend
@@ -1093,20 +1445,24 @@ function Restore-JuicerActionState {
                 Write-JuicerLog "$($c.Path)\$($c.Name) sin tocar: lo fija la protección contra contenido adulto"
                 return
             }
-            if ($null -eq $c.Old) { Remove-JuicerReg $c.Path $c.Name } else { Write-JuicerReg $c.Path $c.Name $c.Old.Kind $c.Old.Value }
-            Remove-JuicerCreatedKeys $c.CreatedKeys
+            $path = Get-JuicerCapturePath $c
+            if (-not $path) { return }
+            if ($null -eq $c.Old) { Remove-JuicerReg $path $c.Name } else { Write-JuicerReg $path $c.Name $c.Old.Kind $c.Old.Value }
+            Remove-JuicerCreatedKeys @($c.CreatedKeys | Where-Object { $_ } | ForEach-Object { Get-JuicerAccountPath $_ $c.Sid })
         }
         'RegistryToken' {
-            $cur = Read-JuicerReg $c.Path $c.Name
+            $path = Get-JuicerCapturePath $c
+            if (-not $path) { return }
+            $cur = Read-JuicerReg $path $c.Name
             $tokens = ConvertFrom-JuicerTokenString (Get-JuicerRegString $cur)
             Set-JuicerTokenValue $tokens $c.Token $c.OldToken
             $text = ConvertTo-JuicerTokenString $tokens
             if ($text -eq '' -and -not $c.ValueExisted) {
-                Remove-JuicerReg $c.Path $c.Name
+                Remove-JuicerReg $path $c.Name
             } elseif ($null -ne $cur -or $text -ne '') {
-                Write-JuicerReg $c.Path $c.Name 'String' $text
+                Write-JuicerReg $path $c.Name 'String' $text
             }
-            Remove-JuicerCreatedKeys $c.CreatedKeys
+            Remove-JuicerCreatedKeys @($c.CreatedKeys | Where-Object { $_ } | ForEach-Object { Get-JuicerAccountPath $_ $c.Sid })
         }
         'Service' {
             if (-not $c.Exists) { return }
@@ -1120,9 +1476,16 @@ function Restore-JuicerActionState {
                 try { & $b.SvcStop $c.Name } catch { Write-JuicerLog "No se pudo detener $($c.Name): $_" }
             }
         }
-        'Spi' { & $b.SpiSet $c.Set ([bool]$c.Old) }
+        'Spi' { if (Test-JuicerOtherAccount $c) { Assert-JuicerOtherSpi $c } else { & $b.SpiSet $c.Set ([bool]$c.Old) } }
         # Gone since (the program that made it was uninstalled): nothing to put back.
-        'Task' { if ($c.Exists -and $null -ne (& $b.TaskRead $c.Path $c.Name)) { & $b.TaskWrite $c.Path $c.Name ([bool]$c.Enabled) } }
+        'Task' {
+            # Undoing an old change of the start-up list does not switch off the content protection's task.
+            if (-not $c.Enabled -and $c.Name -eq $script:ShieldTask -and (Test-JuicerShield)) {
+                Write-JuicerLog "Tarea $($c.Name) sin tocar: mantiene la protección contra contenido adulto"
+                return
+            }
+            if ($c.Exists -and $null -ne (& $b.TaskRead $c.Path $c.Name)) { & $b.TaskWrite $c.Path $c.Name ([bool]$c.Enabled) }
+        }
         'DefenderExclusion' { if (-not $c.Existed) { & $b.DefRemove $c.Path } }
         'Appx' {
             if (-not $c.Exists) { return }
@@ -1150,11 +1513,16 @@ function Restore-JuicerActionState {
         }
         'NvSetting' { & $b.NvWrite $c.Exe $c.SettingId $c.Old }
         'Custom' {
+            if ($c.CustomKey -eq 'onedrive' -and (Test-JuicerOtherAccount $c)) {
+                if (-not $c.State.Installed -or (Test-JuicerOtherOneDrive $c)) { return }
+                throw "OneDrive es de la cuenta «$(Get-JuicerAccountName $c.Sid)»: entra con ella, instálalo desde onedrive.com y vuelve a deshacerlo sin cerrar su sesión. Sale de la lista."
+            }
             $tweak = Find-JuicerTweak $c.TweakId
             $action = $null
             if ($tweak) { $action = @($tweak.Actions) | Where-Object { $_.Type -eq 'Custom' -and $_.Key -eq $c.CustomKey } | Select-Object -First 1 }
             if (-not $action) { throw "No encuentro cómo deshacer '$($c.CustomKey)' de '$($c.TweakId)'." }
-            & $action.Restore $c.State
+            # What it writes out is not for whoever asked to undo, except a note for the person.
+            foreach ($said in @(& $action.Restore $c.State)) { if ($said -is [hashtable] -and $said.Note) { $script:RestoreNotes += [string]$said.Note } }
         }
         default { throw "Tipo de acción desconocido en el diario: $($c.Type)" }
     }
@@ -1166,6 +1534,7 @@ function Test-JuicerCaptureChanged {
     param([Parameter(Mandatory)]$Action, [Parameter(Mandatory)]$Capture, [string]$TweakId)
     try {
         $now = Save-JuicerActionState $Action $TweakId
+        $now.Id = $Capture.Id
         (ConvertTo-JuicerJson $now) -cne (ConvertTo-JuicerJson $Capture)
     } catch {
         Write-JuicerLog "No se pudo comprobar si $($Capture.Id) había cambiado: $_"
@@ -1183,6 +1552,9 @@ function Resolve-JuicerActions {
 
 function Get-JuicerSkipReason {
     param([Parameter(Mandatory)][hashtable]$Tweak)
+    # First: what the other account has says nothing about this person's.
+    $other = Get-JuicerAccountReason
+    if ($other -and (Test-JuicerUserTweak $Tweak)) { return $other }
     if ($Tweak.Skip) {
         $r = & $Tweak.Skip
         if ($r) { return [string]$r }
@@ -1193,8 +1565,15 @@ function Get-JuicerSkipReason {
 function Get-JuicerTweakState {
     param([Parameter(Mandatory)][hashtable]$Tweak, [System.Collections.IList]$Journal)
     if ($null -eq $Journal) { $Journal = Read-JuicerJournal }
-    $s = @{ State = 'Pendiente'; Reason = $null; Undoable = ($null -ne (Get-JuicerJournalEntry $Journal $Tweak.Id)); Pending = @() }
+    $entry = Get-JuicerJournalEntry $Journal $Tweak.Id
+    $s = @{ State = 'Pendiente'; Reason = $null; Undoable = ($null -ne $entry); Pending = @() }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
+        # Applied by the person at the screen, and looked at from another account: it is read in theirs.
+        if ($entry -and (Get-JuicerAccountReason) -and (Test-JuicerUserTweak $Tweak) -and (Test-JuicerEntryInPlace $Tweak $entry)) {
+            $s.State = 'Aplicado'
+            return $s
+        }
         $skip = Get-JuicerSkipReason $Tweak
         if ($skip) { $s.State = 'NoAplica'; $s.Reason = $skip; return $s }
         $actions = Resolve-JuicerActions $Tweak
@@ -1205,8 +1584,44 @@ function Get-JuicerTweakState {
         elseif ($pending.Count -lt $actions.Count) { $s.State = 'Parcial' }
     } catch {
         $s.State = 'Error'; $s.Reason = "$_"
+    } finally {
+        if ($null -ne $script:ReadTimes) { $script:ReadTimes[[string]$Tweak.Id] = $watch.ElapsedMilliseconds }
     }
     $s
+}
+
+# How long the first reading takes, for the log: without real figures from slow PCs there is no telling
+# what is worth making faster. Start- before reading the tweaks and Complete- after; in between,
+# Get-JuicerTweakState writes down each one.
+$script:ReadTimes = $null
+function Start-JuicerReadTiming { $script:ReadTimes = @{} }
+function Complete-JuicerReadTiming {
+    param([double]$HardwareSec, [double]$TweaksSec)
+    $times = $script:ReadTimes
+    $script:ReadTimes = $null
+    if ($null -eq $times) { return }
+    $slow = @($times.Keys | Sort-Object { $times[$_] } -Descending | Select-Object -First 3 | ForEach-Object { '{0} {1} ms' -f $_, $times[$_] })
+    Write-JuicerLog ('Lectura inicial: hardware {0:N1} s, ajustes {1:N1} s{2}' -f $HardwareSec, $TweaksSec, $(if ($slow.Count -gt 0) { ". Los más lentos: $($slow -join ', ')" } else { '' }))
+}
+
+# What still waits for a restart from another time Win Juicer was open: applied after the last boot, and in
+# place. @{ '<id without !>' = @{ Kind; Id; Undone; Title } }, the shape in which the window keeps what waits.
+# States: @{ '<id>' = @{ State; Inverse } }, the live state of each tweak. Without the time of the boot,
+# nothing: a notice that is not true is worse than none. ('Sesion' is not here: it waits for a sign-in.)
+function Get-JuicerRebootWaiting {
+    param([System.Collections.IList]$Journal, $Boot, [hashtable]$States = @{})
+    $out = @{}
+    foreach ($e in @($Journal | Where-Object { $_ })) {
+        $id = [string]$e.Id
+        if ($e.Reboot -ne 'Reinicio' -or -not (Test-JuicerAppliedAfterBoot $e $Boot)) { continue }
+        $key = $id.TrimEnd('!')
+        $s = $States[$key]
+        if (-not $s -or -not (Resolve-JuicerJournalTweak $id)) { continue }
+        # What Windows has undone since is not waiting for anything.
+        if ($(if ($id.EndsWith('!')) { $s.Inverse } else { $s.State }) -ne 'Aplicado') { continue }
+        $out[$key] = @{ Kind = 'Reinicio'; Id = $id; Undone = $false; Title = ([string]$e.Title -replace ': no$', '') }
+    }
+    $out
 }
 
 # A list of tweaks by what there is to do with each: Todo, the ones still to apply, and LeftOut, what is
@@ -1228,7 +1643,9 @@ function Split-JuicerPending {
 # The words for what was left out, one line each, the ones that do not apply first.
 function Format-JuicerLeftOut {
     param([object[]]$LeftOut = @())
-    foreach ($i in @($LeftOut | Where-Object { $_ -and $_.State -ne 'Error' })) { "· $($i.Title): no aplica en este equipo. $($i.Reason)" }
+    # What is of another account does apply to this PC: just not from here.
+    $other = Get-JuicerAccountReason
+    foreach ($i in @($LeftOut | Where-Object { $_ -and $_.State -ne 'Error' })) { "· $($i.Title): $(if ($other -and $i.Reason -eq $other) { 'no se aplica desde aquí' } else { 'no aplica en este equipo' }). $($i.Reason)" }
     foreach ($i in @($LeftOut | Where-Object { $_ -and $_.State -eq 'Error' })) { "· $($i.Title): no se ha podido leer cómo está. $($i.Reason)" }
 }
 
@@ -1258,8 +1675,19 @@ function Get-JuicerDrift {
         # The power mode overlay is stored per power source: the battery one reads as undone
         # while the charger one is what Win Juicer set. Not drift on a laptop unplugged.
         $pend = @($s.Pending)
+        # What another account of this PC changed for itself is not missing from this one.
+        $others = @($e.Actions | Where-Object { $_ -and (Test-JuicerOtherAccount $_) } | ForEach-Object { Get-JuicerPlainCaptureId $_.Id })
+        if ($others.Count -gt 0) {
+            $own = @($e.Actions | Where-Object { $_ -and (Test-JuicerUserAction $_) -and -not (Test-JuicerOtherAccount $_) } | ForEach-Object { Get-JuicerPlainCaptureId $_.Id })
+            $pend = @($pend | Where-Object {
+                    $a = Get-JuicerActionId $_ $id
+                    -not (Test-JuicerUserAction $_) -or $own -contains $a -or ($own.Count -gt 0 -and $others -notcontains $a)
+                })
+            if ($pend.Count -eq 0) { continue }
+        }
+        # (An entry that says on which side it was applied is already judged there: Test-JuicerPowerModeSet.)
         $overlay = @($pend | Where-Object { $_.Type -eq 'Custom' -and $_.Key -eq 'overlay' })
-        if ($overlay.Count -gt 0) {
+        if ($overlay.Count -gt 0 -and @($e.Actions | Where-Object { $_ -and $_.CustomKey -eq 'overlay' -and $_.State.Source }).Count -eq 0) {
             if ($null -eq $onBattery) { $onBattery = Test-JuicerOnBattery }
             if ($onBattery) {
                 $pend = @($pend | Where-Object { -not ($_.Type -eq 'Custom' -and $_.Key -eq 'overlay') })
@@ -1268,7 +1696,7 @@ function Get-JuicerDrift {
         }
         # What it was made of when it was applied. An entry from before Recipe only knows what it
         # changed: something that was already in place then, and is not now, reads as new.
-        $known = @(if ($e.Recipe) { $e.Recipe } else { $e.Actions | Where-Object { $_ } | ForEach-Object { $_.Id } })
+        $known = @(if ($e.Recipe) { $e.Recipe } else { $e.Actions | Where-Object { $_ } | ForEach-Object { Get-JuicerPlainCaptureId $_.Id } })
         # Undone: whoever wrote the action says that this setting is out of place whichever way it was
         # applied, so an entry from before its Rev counts too.
         $mine = @(if ($known.Count -eq 0) { $pend } else { $pend | Where-Object { $known -contains (Get-JuicerRecipeId $_ $id) -or ($_.Undone -and $known -contains (Get-JuicerActionId $_ $id)) } })
@@ -1390,8 +1818,20 @@ function Invoke-JuicerTweak {
     if ($noted.Conflict) { return (New-JuicerResult $Tweak 'Error' $noted.Conflict) }
 
     $i = 0
+    # The optional ones that Windows did not allow (positions in $pending): the rest goes on without them.
+    $refused = @()
     try {
-        for ($i = 0; $i -lt $pending.Count; $i++) { Invoke-JuicerAction $pending[$i] $captures[$i] }
+        for ($i = 0; $i -lt $pending.Count; $i++) {
+            try {
+                Invoke-JuicerAction $pending[$i] $captures[$i]
+            } catch {
+                if (-not $pending[$i].Optional) { throw }
+                Write-JuicerLog "$($Tweak.Id): Windows no ha dejado cambiar $($captures[$i].Id): $_"
+                $refused += $i
+                Save-JuicerRefused $captures[$i].Id
+                Remove-JuicerJournalCaptures $Tweak.Id @([string]$captures[$i].Id)
+            }
+        }
     } catch {
         $err = "$_"
         $rollback = @()
@@ -1400,6 +1840,7 @@ function Invoke-JuicerTweak {
         # do half their work first (the DNS is reset before it is set): it is looked at.
         $unrestored = @()
         for ($j = [Math]::Min($i, $pending.Count - 1); $j -ge 0; $j--) {
+            if ($refused -contains $j) { continue }
             try {
                 Restore-JuicerActionState $captures[$j]
             } catch {
@@ -1418,6 +1859,12 @@ function Invoke-JuicerTweak {
         return (New-JuicerResult $Tweak 'Error' $msg)
     }
 
+    if ($refused.Count -gt 0) {
+        $said = 'Windows no ha dejado cambiar: ' + (@($refused | ForEach-Object { Format-JuicerAction $pending[$_] }) -join '; ') + '.'
+        if ($refused.Count -eq $pending.Count) { return (New-JuicerResult $Tweak 'Error' $said) }
+        $result.Changes = @(for ($k = 0; $k -lt $pending.Count; $k++) { if ($refused -notcontains $k) { Format-JuicerAction $pending[$k] } })
+        $result.Message = "$said Lo demás sí se ha puesto."
+    }
     $stuck = @($pending | Where-Object { -not (Test-JuicerAction $_) })
     if ($stuck.Count -gt 0) {
         $result.Outcome = 'NoSeMantuvo'
@@ -1456,6 +1903,7 @@ function Undo-JuicerTweak {
 
     $restored = @()
     $errors = @()
+    $script:RestoreNotes = @()
     $acts = @($entry.Actions)
     for ($i = $acts.Count - 1; $i -ge 0; $i--) {
         try { Restore-JuicerActionState $acts[$i]; $restored += [string]$acts[$i].Id } catch { $errors += "$_" }
@@ -1467,13 +1915,13 @@ function Undo-JuicerTweak {
 
     if ($errors.Count -gt 0) {
         Write-JuicerLog "ERROR deshacer ${Id}: $($errors -join '; ')"
-        return (New-JuicerResult $info 'Error' ($errors -join '; '))
+        return (New-JuicerResult $info 'Error' (@($errors | Select-Object -Unique) -join '; '))
     }
     # A game's frame pacer may also wait in the queue for the game to close: undone here,
     # that queued change must not put it back later.
     if ($Id -like 'fps:*') { Clear-JuicerPacerPending $Id.Substring(4) }
     Write-JuicerLog "Deshecho $Id"
-    New-JuicerResult $info 'Deshecho'
+    New-JuicerResult $info 'Deshecho' ($script:RestoreNotes -join ' ')
 }
 
 # One setting of a tweak back to how it was, and out of its journal entry
@@ -1504,7 +1952,7 @@ function Remove-JuicerStaleCaptures {
     $want = @(foreach ($a in (Resolve-JuicerActions $Tweak)) { Get-JuicerActionId $a $Tweak.Id })
     $gone = @()
     foreach ($c in @($entry.Actions)) {
-        if ($want -contains $c.Id) { continue }
+        if ($want -contains (Get-JuicerPlainCaptureId $c.Id)) { continue }
         try {
             Restore-JuicerActionState $c
             $gone += [string]$c.Id
@@ -1727,6 +2175,21 @@ function Set-JuicerWindowSignal {
     if ($Token -notmatch '^[0-9a-f]{32}$') { return }
     $script:WindowSignal = "Local\WinJuicer-ventana-$Token"
     $script:NoConsole = $true
+    # The files are read already, which is what takes longest.
+    Send-JuicerLoadingSignal
+}
+
+# «Still here, loading»: whoever opened the window without a console waits longer for it. Without anybody
+# waiting (tests, a visible console, the window already on screen), nothing.
+function Send-JuicerLoadingSignal {
+    if (-not $script:WindowSignal) { return }
+    try {
+        $handle = [Threading.EventWaitHandle]::OpenExisting($script:WindowSignal.Replace('-ventana-', '-cargando-'))
+        [void]$handle.Set()
+        $handle.Dispose()
+    } catch {
+        Write-Verbose "Nadie espera señales de la ventana: $_"
+    }
 }
 
 # Whether nobody can see the console of this process: what is written there, or asked, gets lost.
@@ -1753,6 +2216,8 @@ function Send-JuicerWindowSignal {
         $handle = [Threading.EventWaitHandle]::OpenExisting($name)
         [void]$handle.Set()
         $handle.Dispose()
+        $began = [Diagnostics.Process]::GetCurrentProcess().StartTime
+        Write-JuicerLog "Ventana abierta en $([int]((Get-Date) - $began).TotalSeconds) s"
     } catch {
         Write-JuicerLog "La consola que abrió la ventana ya no estaba esperando: $_"
     }

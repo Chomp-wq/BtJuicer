@@ -207,7 +207,8 @@
     PC está filtrado y dice por qué no, si no lo está (una VPN, un navegador
     abierto desde antes…) y qué hay en él que pueda saltárselo. Ayuda: qué hacer
     en un mal momento, con quién hablar y cómo proteger el móvil; también con la
-    protección sin activar. Mantener: lo que ejecuta su tarea.
+    protección sin activar, y sin pedir permisos de administrador. Mantener: lo
+    que ejecuta su tarea.
     Antes de activarla o subirla mira si esta red deja usar el filtro; si no,
     no lo hace, tampoco con -Si.
 
@@ -390,24 +391,57 @@ function Get-JuicerHeadlessWindowCommand {
     }
 }
 
+# How long to go on waiting for the window and what to say meanwhile. Pure. Quiet: seconds since its last
+# sign of life. Signs: how many it has given; the first, when it starts reading; the second, with all its
+# files read. Without any, TimeoutSec; a PC that is only slow gets more time, but not for ever.
+function Get-JuicerWindowWait {
+    param([double]$Elapsed, [double]$Quiet, [int]$Signs, [int]$TimeoutSec = 40, [int]$AfterSignSec = 90, [int]$MaxSec = 180)
+    $text = ''
+    if ($Elapsed -ge 8) { $text = '  Sigue abriéndose. La primera vez, o en un equipo lento, puede tardar un minuto.' }
+    if ($Elapsed -ge 25 -and $Signs -ge 2) { $text = '  Ya falta poco.' }
+    $limit = if ($Signs -gt 0) { $AfterSignSec } else { $TimeoutSec }
+    @{ Stop = ($Quiet -ge $limit -or $Elapsed -ge $MaxSec); Text = $text }
+}
+
 # Runs that command and waits for it to say that the window is on screen. $true when it is. If it
-# ends without saying so, or the time runs out, it is stopped and the answer is $false: whoever calls
-# opens the window itself. It must never leave anybody without a window.
+# ends without saying so, or it stops giving signs of life, it is stopped and the answer is $false: whoever
+# calls opens the window itself. It must never leave anybody without a window.
 function Open-JuicerHeadlessWindow {
-    param([Parameter(Mandatory)][hashtable]$Command, [int]$TimeoutSec = 40)
+    param([Parameter(Mandatory)][hashtable]$Command, [int]$TimeoutSec = 40, [int]$AfterSignSec = 90, [int]$MaxSec = 180)
     $token = [guid]::NewGuid().ToString('N')
     $shown = $false
     $ready = $null
+    $loading = $null
     $child = $null
     try {
+        # The one that says «still loading». Without it, the wait is the one there always was.
+        try {
+            $loading = New-Object Threading.EventWaitHandle ($false, [Threading.EventResetMode]::AutoReset, "Local\WinJuicer-cargando-$token")
+        } catch {
+            Write-Verbose "Sin señal de que se está cargando: $_"
+        }
         $ready = New-Object Threading.EventWaitHandle ($false, [Threading.EventResetMode]::ManualReset, "Local\WinJuicer-ventana-$token")
         # A variable the new process inherits, and not one more parameter: it is nobody else's business.
         $env:WINJUICER_SINCONSOLA = $token
         $child = Start-Process -FilePath $Command.Execute -ArgumentList $Command.Argument -PassThru
         Remove-Item Env:WINJUICER_SINCONSOLA -ErrorAction SilentlyContinue
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        while (-not $shown -and $watch.Elapsed.TotalSeconds -lt $TimeoutSec) {
-            $shown = $ready.WaitOne(250)
+        [Threading.WaitHandle[]]$handles = @($ready, $loading | Where-Object { $_ })
+        $signs = 0
+        $lastSign = 0
+        $said = ''
+        while (-not $shown) {
+            # The first that is on: with both, the window's.
+            $which = [Threading.WaitHandle]::WaitAny($handles, 250)
+            $shown = $which -eq 0
+            if ($which -eq 1) { $signs++; $lastSign = $watch.Elapsed.TotalSeconds }
+            $wait = Get-JuicerWindowWait -Elapsed $watch.Elapsed.TotalSeconds -Quiet ($watch.Elapsed.TotalSeconds - $lastSign) -Signs $signs -TimeoutSec $TimeoutSec -AfterSignSec $AfterSignSec -MaxSec $MaxSec
+            if (-not $shown -and $wait.Text -and $wait.Text -ne $said) { $said = $wait.Text; Write-Host $said }
+            if (-not $shown -and $wait.Stop) {
+                # One last look: a window that has just come out is not closed.
+                $shown = $ready.WaitOne(0)
+                break
+            }
             if (-not $shown -and $child.HasExited) {
                 # It may have opened and closed between one look and the next.
                 $shown = $ready.WaitOne(0)
@@ -419,6 +453,7 @@ function Open-JuicerHeadlessWindow {
     } finally {
         Remove-Item Env:WINJUICER_SINCONSOLA -ErrorAction SilentlyContinue
         if ($ready) { $ready.Dispose() }
+        if ($loading) { $loading.Dispose() }
     }
     if (-not $shown -and $child) {
         # Nothing has been changed yet: it was only opening. /T, because PowerShell hangs from conhost.
@@ -427,6 +462,26 @@ function Open-JuicerHeadlessWindow {
         [void]$child.WaitForExit(5000)
     }
     $shown
+}
+
+# Whether all that was asked for is «Necesito ayuda ahora», which only reads: with anything else beside
+# it, it goes the way of everything else.
+function Test-JuicerPlainRun {
+    param([System.Collections.IDictionary]$Bound)
+    $asked = @($Bound.Keys | Where-Object { $_ -notin 'Verbose', 'Debug' })
+    $asked.Count -eq 1 -and $asked[0] -eq 'ProteccionAdultos' -and $Bound['ProteccionAdultos'] -eq 'Ayuda'
+}
+
+# What there is instead of the guide when it cannot be opened (its files are being changed, or are not
+# whole and only an administrator can put them back): the least somebody needs then, and not an error.
+function Write-JuicerPlainFailure {
+    Write-Host ''
+    Write-Host '  Ahora mismo no se puede abrir la guía. Vuelve a probar en un minuto.' -ForegroundColor Yellow
+    Write-Host '  Mientras tanto: levántate, sal de la habitación y deja lejos el móvil. Son 10 minutos.'
+    Write-Host '  Escribe o llama a alguien, aunque sea para hablar de otra cosa.'
+    Write-Host '  En España, el 024 atiende gratis las 24 horas si tienes pensamientos de suicidio, y el 112 las emergencias.'
+    Write-Host '  En México, la Línea de la Vida, 800 911 2000, y el 911. En otro país, su servicio de salud.'
+    Write-Host ''
 }
 
 # The copy in Program Files changes its src folder for a new one when a newer Win Juicer opens, and a
@@ -469,13 +524,28 @@ if ($env:WINJUICER_SINCONSOLA) {
     if ($env:WINJUICER_SINCONSOLA -match '^[0-9a-f]{32}$') { $windowSignal = $env:WINJUICER_SINCONSOLA }
     Remove-Item Env:WINJUICER_SINCONSOLA
 }
+# The first sign of life: reading all of Win Juicer is the longest silence. The next ones come from the
+# module (Send-JuicerLoadingSignal).
+if ($windowSignal) {
+    try {
+        $loadingSign = [Threading.EventWaitHandle]::OpenExisting("Local\WinJuicer-cargando-$windowSignal")
+        [void]$loadingSign.Set()
+        $loadingSign.Dispose()
+    } catch {
+        Write-Verbose "Nadie espera señales de la ventana: $_"
+    }
+}
 
 # The window is WPF, which only runs on a single-threaded apartment.
 $window = -not $Consola -and @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Consola', 'Verbose', 'Debug' }).Count -eq 0
 $sta = [Threading.Thread]::CurrentThread.GetApartmentState() -eq [Threading.ApartmentState]::STA
 $principal = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
 $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $admin -or ($window -and -not $sta)) {
+# «Necesito ayuda ahora» on its own changes nothing, so it asks for no permission: whoever left the
+# administrator's password with somebody else can still open it. Written either way: only this decides it.
+$plain = Test-JuicerPlainRun $PSBoundParameters
+$env:WINJUICER_SOLOLECTURA = $(if ($plain) { '1' } else { $null })
+if (-not $plain -and (-not $admin -or ($window -and -not $sta))) {
     # Relaunch elevated with the same arguments and the same PowerShell.
     $arguments = @(Get-JuicerRelaunchArguments $PSCommandPath $PSBoundParameters)
     try {
@@ -493,7 +563,7 @@ if (-not $admin -or ($window -and -not $sta)) {
 
 # Downloaded as a zip, every file carries the mark of the web; clearing it
 # once saves a security prompt next time. (With a signal, the process that opened this one has just done it.)
-if (-not $windowSignal) {
+if (-not $windowSignal -and -not $plain) {
     $marked = $false
     # Outside Windows, or on a disk that is not NTFS, there are no marks to look at.
     $mark = @{ LiteralPath = (Join-Path $PSScriptRoot 'WinJuicer.psm1'); Stream = 'Zone.Identifier'; ErrorAction = 'SilentlyContinue' }
@@ -501,32 +571,45 @@ if (-not $windowSignal) {
     if ($marked) { Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
 }
 
-try { $Host.UI.RawUI.WindowTitle = 'Win Juicer' } catch { Write-Verbose 'Sin título de ventana' }
+try { $Host.UI.RawUI.WindowTitle = $(if ($plain) { 'Un momento' } else { 'Win Juicer' }) } catch { Write-Verbose 'Sin título de ventana' }
 
 # The window without a console behind it: an empty console next to it confuses, and closing it ends
 # Win Juicer in the middle of whatever it is doing. WINJUICER_CONSOLA_VISIBLE=1 leaves it as it was.
+$tried = 0
 if ($window -and -not $windowSignal) {
     if ($env:WINJUICER_CONSOLA_VISIBLE -ne '1') {
         $headless = Get-JuicerHeadlessWindowCommand -Script $PSCommandPath -PowerShell (Get-Process -Id $PID).Path -Build ([Environment]::OSVersion.Version.Build)
         if ($headless) {
             Write-Host '  Abriendo Win Juicer… Esta ventana se cierra sola.'
+            $opening = [Diagnostics.Stopwatch]::StartNew()
             if (Open-JuicerHeadlessWindow $headless) { exit 0 }
+            $tried = [Math]::Max(1, [int]$opening.Elapsed.TotalSeconds)
         }
     }
     Write-Host '  No cierres esta ventana: es Win Juicer trabajando. Se cierra sola cuando cierres Win Juicer.' -ForegroundColor Yellow
 }
 
-Repair-JuicerSourceFolder $PSScriptRoot
+Repair-JuicerSourceFolder $PSScriptRoot -WarningAction $(if ($plain) { 'SilentlyContinue' } else { 'Continue' })
 # The text menu on its own: its console closes with it, so an error waits to be read.
 $menu = $Consola -and @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Consola', 'Verbose', 'Debug' }).Count -eq 0
 $code = 1
 try {
     Import-Module (Join-Path $PSScriptRoot 'WinJuicer.psm1') -Force
     if ($windowSignal) { Set-JuicerWindowSignal $windowSignal }
+    if ($tried -gt 0) { Write-JuicerLog "La ventana sin consola no salió en $tried s: se abre desde la consola (segundo intento)" }
     $code = [int]@(Start-Juicer @PSBoundParameters)[-1]
+    if ($plain) { Wait-JuicerShieldHelpEnd }
 } catch {
-    if (-not $menu) { throw }
-    Write-Host "  Win Juicer se ha cerrado por un error: $_" -ForegroundColor Red
+    if (-not $menu -and -not $plain) { throw }
+    if ($plain) {
+        Write-Verbose "Sin la guía: $_"
+        Write-JuicerPlainFailure
+        if (-not [Console]::IsInputRedirected) { [void](Read-Host '  Pulsa Intro para cerrar') }
+    } else {
+        Write-Host "  Win Juicer se ha cerrado por un error: $_" -ForegroundColor Red
+    }
+} finally {
+    $env:WINJUICER_SOLOLECTURA = $null
 }
 if ($menu -and $code -ne 0) { [void](Read-Host '  Pulsa Intro para cerrar') }
 exit $code

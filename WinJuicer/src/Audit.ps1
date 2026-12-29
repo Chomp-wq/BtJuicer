@@ -11,10 +11,12 @@ $script:DesktopChassis = @(3, 4, 5, 6, 7, 13, 15, 16, 17, 23, 24, 34, 35, 36)
 $script:VirtualGpuPattern = 'Microsoft (Basic|Remote)|Hyper-V|Virtual|VMware|Parsec|Citrix|Mirage|DisplayLink|Spacedesk'
 
 # Fix is the tweak that solves it. Go is the tab of the window where it is solved by hand («TabInicio»,
-# «TabMantenimiento», «TabAjustes»), for a button there: some are hidden until you ask for them.
+# «TabMantenimiento»…), for a button there: some are hidden until you ask for them. Open is the page of
+# Windows' own Configuración where it is changed («ms-settings:…»), when Win Juicer does not do it. A finding
+# may also carry ReadyKey: the line of «Listo para jugar» that looks at the same thing (Update-JuicerFindingsForReady).
 function New-JuicerFinding {
-    param([string]$Area, [string]$Severity, [string]$Title, [string]$Detail = '', [string]$Fix = '', [string]$Go = '')
-    @{ Area = $Area; Severity = $Severity; Title = $Title; Detail = $Detail; Fix = $Fix; Go = $Go }
+    param([string]$Area, [string]$Severity, [string]$Title, [string]$Detail = '', [string]$Fix = '', [string]$Go = '', [string]$Open = '')
+    @{ Area = $Area; Severity = $Severity; Title = $Title; Detail = $Detail; Fix = $Fix; Go = $Go; Open = $Open }
 }
 
 # A part of the diagnosis that could not be looked at. Said out loud, because a gap reads as «nothing wrong
@@ -164,10 +166,13 @@ function Get-JuicerDisplayFindings {
         $native = '{0}x{1}' -f $d.NativeWidth, $d.NativeHeight
         $below = $d.NativeWidth -gt 0 -and $d.Width -lt $d.NativeWidth -and $d.Height -lt $d.NativeHeight -and $sizes -contains $native
         if ($below) {
-            $out += New-JuicerFinding 'Pantalla' 'Medio' "$name está a $($d.Width)×$($d.Height), pero su resolución nativa es $($d.NativeWidth)×$($d.NativeHeight)" 'Fuera de la nativa todo se ve algo borroso. Elige la marcada como «(recomendado)» en Configuración > Sistema > Pantalla; si es para ganar FPS, baja la resolución dentro del juego, no la de Windows.'
+            $out += New-JuicerFinding 'Pantalla' 'Medio' "$name está a $($d.Width)×$($d.Height), pero su resolución nativa es $($d.NativeWidth)×$($d.NativeHeight)" 'Fuera de la nativa todo se ve algo borroso. Elige la marcada como «(recomendado)» en Configuración > Sistema > Pantalla; si es para ganar FPS, baja la resolución dentro del juego, no la de Windows.' -Open 'ms-settings:display'
         }
         if ($d.MaxHz -gt $d.Hz + 1) {
-            $out += New-JuicerFinding 'Pantalla' 'Alto' "$name funciona a $($d.Hz) Hz pero admite $($d.MaxHz) Hz" 'Cámbialo en Configuración > Sistema > Pantalla > Pantalla avanzada > Frecuencia de actualización. Si no aparece, el cable o el puerto no dan para más (usa DisplayPort o HDMI 2.1).'
+            $slow = New-JuicerFinding 'Pantalla' 'Alto' "$name funciona a $($d.Hz) Hz pero admite $($d.MaxHz) Hz" 'Cámbialo en Configuración > Sistema > Pantalla > Pantalla avanzada > Frecuencia de actualización. Si no aparece, el cable o el puerto no dan para más (usa DisplayPort o HDMI 2.1).' -Open 'ms-settings:display-advanced'
+            # «Listo para jugar» only looks at the main screen.
+            if ($d.Primary) { $slow.ReadyKey = 'monitor' }
+            $out += $slow
         } elseif (-not $below) {
             $out += New-JuicerFinding 'Pantalla' 'Ok' "$name a $($d.Width)×$($d.Height) y $($d.Hz) Hz, el máximo disponible"
         }
@@ -223,7 +228,7 @@ function Get-JuicerDriveMedia {
     try {
         $part = Get-Partition -DriveLetter $Letter.Substring(0, 1) -ErrorAction Stop
         $disk = Get-JuicerPhysicalDisks | Where-Object { $_.DeviceId -eq [string]$part.DiskNumber } | Select-Object -First 1
-        if ($disk) { return @{ Media = [string]$disk.MediaType; Bus = [string]$disk.BusType; Name = $disk.FriendlyName } }
+        if ($disk) { return @{ Media = [string]$disk.MediaType; Bus = [string]$disk.BusType; Name = $disk.FriendlyName; Size = [int64]$disk.Size } }
     } catch {
         Write-Verbose "No se pudo identificar el disco de ${Letter}: $_"
     }
@@ -249,6 +254,80 @@ $script:WindowsSupport = @{
     28000 = @{ Version = '26H1'; Home = '2028-03-14'; Business = '2029-03-13' }
 }
 $script:EsuHomeEnd = [datetime]'2027-10-12'
+# The first Windows 10 22H2 update that only the PCs in the extension get: 19045.6575 (KB5068781, 11 November
+# 2025). The last one for everybody was 19045.6456, and 19045.6466 was offered to those that were not enrolled.
+# Updates are cumulative: whoever has a later number has had it (Microsoft's «Windows 10 release information»).
+$script:EsuFirstUbr = 6575
+
+# What the installed patches say about the extension of a Windows 10 at home. It is not whether the PC is
+# enrolled, which cannot be told, but whether the patches arrive: 'SinEsu' (none of the extension's),
+# 'Reciente' (it has them, and one was installed in the last two months), 'Atrasado' (it has them, but the
+# last one is older) or 'NoSeSabe'. LastPatch is the date of the newest one (Get-JuicerLastPatch).
+function Get-JuicerEsuPatchState {
+    param([int]$Build, [int]$Ubr, $LastPatch, [datetime]$Now = (Get-Date))
+    if ($Build -ne 19045 -or $Ubr -le 0) { return 'NoSeSabe' }
+    if ($Ubr -lt $script:EsuFirstUbr) { return 'SinEsu' }
+    if ($LastPatch -isnot [datetime] -or $LastPatch -gt $Now.AddDays(1)) { return 'NoSeSabe' }
+    if (($Now - $LastPatch).TotalDays -le 60) { 'Reciente' } else { 'Atrasado' }
+}
+
+# The date of an installed update, or null. Windows writes it as text, month first whatever its language:
+# read with the culture of this Windows, 12/10 would be the 12th of October.
+function ConvertTo-JuicerPatchDate {
+    param($Value)
+    if ($Value -is [datetime]) { return $Value }
+    $d = [datetime]::MinValue
+    $formats = [string[]]@('M/d/yyyy', 'yyyyMMdd')
+    if ([datetime]::TryParseExact(([string]$Value).Trim(), $formats, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)) { return $d }
+    $null
+}
+
+# When the newest security update was installed, or null when it cannot be told. Only the ones marked as
+# security: any other could make a PC that no longer gets them look up to date. Dates in the future say nothing.
+function Get-JuicerLastPatch {
+    param([datetime]$Now = (Get-Date))
+    $last = $null
+    try {
+        foreach ($u in @(Get-JuicerCimOnce 'Win32_QuickFixEngineering')) {
+            if (-not $u -or [string]$u.Description -notmatch 'Secur|Segur') { continue }
+            # The raw text: PowerShell may show this property already turned into a date, and turned wrong.
+            $raw = if ($u.CimInstanceProperties) { $u.CimInstanceProperties['InstalledOn'].Value } else { $u.InstalledOn }
+            $d = ConvertTo-JuicerPatchDate $raw
+            if ($d -and $d -le $Now.AddDays(1) -and ($null -eq $last -or $d -gt $last)) { $last = $d }
+        }
+    } catch {
+        Write-JuicerLog "Diagnóstico: sin la fecha de la última actualización de Windows: $($_.Exception.GetBaseException().Message)"
+    }
+    $last
+}
+
+# What this PC has of what Windows 11 asks for: @{ Missing; Unknown }, words ready to be listed. Boot is
+# Get-JuicerBootSecurity's; RamBytes and DiskBytes, 0 when unknown; Wide, whether this Windows is a 64-bit one.
+# The figures leave room for what the firmware keeps and for a disk of «64 GB» that has less. The processor is
+# not here: that list is Microsoft's and changes, so a PC with nothing missing is not called compatible.
+function Get-JuicerWindows11Check {
+    param([hashtable]$Boot = @{}, [int64]$RamBytes, [int64]$DiskBytes, [bool]$Wide = $true)
+    $r = @{ Missing = @(); Unknown = @() }
+    if ($null -eq $Boot.Tpm2) { $r.Unknown += 'TPM' }
+    elseif (-not $Boot.Tpm2) { $r.Missing += $(if ($Boot.Tpm) { 'un TPM 2.0 (el tuyo es de una versión anterior)' } else { 'un TPM 2.0 (puede estar apagado en la BIOS: Intel PTT o AMD fTPM)' }) }
+    if ($null -eq $Boot.Uefi) { $r.Unknown += 'UEFI' }
+    elseif (-not $Boot.Uefi) { $r.Missing += 'arrancar en modo UEFI (ahora arranca en el modo antiguo: cambiarlo obliga a pasar antes el disco de MBR a GPT)' }
+    $gb = [Math]::Pow(2, 30)
+    if ($RamBytes -le 0) { $r.Unknown += 'memoria' } elseif (($RamBytes / $gb) -lt 3.5) { $r.Missing += '4 GB de RAM' }
+    if ($DiskBytes -le 0) { $r.Unknown += 'disco' } elseif (($DiskBytes / $gb) -lt 58) { $r.Missing += 'un disco de 64 GB o más' }
+    if (-not $Wide) { $r.Missing += 'un Windows de 64 bits (el tuyo es de 32: habría que instalarlo desde cero)' }
+    $r
+}
+
+# The sentence about Windows 11 for whoever is still on 10. Null, or anything that could not be read: only
+# Microsoft's own app can tell.
+function Format-JuicerWindows11Check {
+    param($Check)
+    if ($Check -and @($Check.Missing).Count -gt 0) { return "Para Windows 11 falta: $(@($Check.Missing) -join '; ')." }
+    $free = 'Si Windows Update te lo ofrece, pasar a Windows 11 es gratis.'
+    if ($Check -and @($Check.Unknown).Count -eq 0) { return "Para Windows 11, lo que Win Juicer puede mirar está bien (TPM 2.0, UEFI, memoria y disco). Falta el procesador: lo dice la app de Microsoft «Comprobación de estado del PC». $free" }
+    "Para saber si tu equipo admite Windows 11, abre la app de Microsoft «Comprobación de estado del PC» (PC Health Check). $free"
+}
 
 # LTSC and Windows Server: their dates are not the ones of the table.
 function Test-JuicerOwnSupportDates {
@@ -293,9 +372,14 @@ function Get-JuicerWindowsSupportInfo {
 # debloat tools set it to dodge a new version); Deferral, the days feature
 # updates are held back. NewerBuild is the build of a Windows that is not in the
 # table yet (Test-JuicerNewerWindows). EsuHint is what may get in the way of
-# enrolling this PC (Get-JuicerEsuHint).
+# enrolling this PC (Get-JuicerEsuHint). For Windows 10: EsuState, whether the patches of the extension
+# arrive (Get-JuicerEsuPatchState), with Ubr and LastPatch, what that was read from; and Eleven, what
+# this PC has of what Windows 11 asks for (Get-JuicerWindows11Check).
 function Get-JuicerSupportFindings {
-    param([hashtable]$Support, [datetime]$Now = (Get-Date), [string]$Pinned, [int]$Deferral, [int]$NewerBuild, [string]$EsuHint)
+    param(
+        [hashtable]$Support, [datetime]$Now = (Get-Date), [string]$Pinned, [int]$Deferral, [int]$NewerBuild, [string]$EsuHint,
+        [string]$EsuState = 'NoSeSabe', [int]$Ubr, $LastPatch, $Eleven
+    )
     $out = @()
     if (-not $Support) {
         if ($NewerBuild -gt 0) { $out += New-JuicerFinding 'Sistema' 'Info' "Tu versión de Windows (compilación $NewerBuild) es más nueva que las que conoce Win Juicer" 'Por eso no puede decirte hasta cuándo recibe parches de seguridad. Mira si hay una versión más reciente de Win Juicer.' }
@@ -306,27 +390,48 @@ function Get-JuicerSupportFindings {
     if ($Support.Windows10) {
         # One finding, Medio: nothing here is an emergency, and a permanent «Alto» would only teach
         # people to ignore the list. What it means, what helps, and how to find out about Windows 11.
-        # Whether this PC is enrolled in ESU cannot be told for sure, so it is never claimed.
+        # Whether this PC is enrolled in ESU cannot be told for sure, so it is never claimed: what is told
+        # is which patches it has, and only while the extension lasts.
         $title = 'Windows 10 ya no recibe actualizaciones de seguridad'
         $without = 'Significa que'
+        $toEleven = Format-JuicerWindows11Check $Eleven
+        $esu = if ($Support.Business -or $Now.Date -gt $script:EsuHomeEnd) { 'NoSeSabe' } else { $EsuState }
+        $until = Format-JuicerLongDate $script:EsuHomeEnd
+        if ($esu -eq 'Reciente') {
+            $has = "Tiene la compilación $($Support.Build).$Ubr, y la última actualización de seguridad instalada es del $(Format-JuicerLongDate $LastPatch)."
+            if (($script:EsuHomeEnd - $Now).TotalDays -lt 90) {
+                $out += New-JuicerFinding 'Sistema' 'Medio' "Tu Windows 10 deja de recibir parches de seguridad el $until" "Ahora los está recibiendo. $has Después de esa fecha, los fallos de seguridad nuevos de Windows ya no se corregirán. $toEleven" -Open 'ms-settings:windowsupdate'
+            } else {
+                $out += New-JuicerFinding 'Sistema' 'Ok' 'Tu Windows 10 está recibiendo parches de seguridad' "$has Microsoft los da hasta el $until. $toEleven"
+            }
+            return $out
+        }
         if ($Support.Business) {
             $lead = "Terminó el $end. Salvo que tu empresa pague las actualizaciones extendidas (ESU), ya no hay parches."
         } elseif ($Now.Date -gt $script:EsuHomeEnd) {
-            $lead = "Terminó el $(Format-JuicerLongDate $Support.End). La extensión para hogares (ESU) terminó el $(Format-JuicerLongDate $script:EsuHomeEnd)."
+            $lead = "Terminó el $(Format-JuicerLongDate $Support.End). La extensión para hogares (ESU) terminó el $until."
+        } elseif ($esu -eq 'Atrasado') {
+            # Not «dejó de recibirlos»: it may just have been switched off.
+            $title = "Tu Windows 10 lleva sin actualizaciones de seguridad desde el $(Format-JuicerLongDate $LastPatch)"
+            $without = 'Mientras tanto,'
+            $lead = "Tenía parches de la extensión de Microsoft (ESU), que dura hasta el $until, pero lleva más de dos meses sin uno nuevo. Abre Configuración > Actualización y seguridad > Windows Update y pulsa «Buscar actualizaciones». Si no encuentra ninguna, mira ahí mismo si te pide inscribirte otra vez."
+            if ($EsuHint) { $lead += " $EsuHint" }
         } else {
             $title = 'Windows 10 sólo recibe parches de seguridad si está inscrito en ESU'
             $without = 'Sin ESU,'
-            $lead = "Los parches normales terminaron el $(Format-JuicerLongDate $Support.End). Microsoft sigue dando actualizaciones de seguridad (ESU) hasta el $(Format-JuicerLongDate $script:EsuHomeEnd) a los equipos inscritos; sin coste si sincronizas la configuración con una cuenta de Microsoft. Está en Configuración > Actualización y seguridad > Windows Update."
+            $lead = "Los parches normales terminaron el $(Format-JuicerLongDate $Support.End). Microsoft sigue dando actualizaciones de seguridad (ESU) hasta el $until a los equipos inscritos; sin coste si sincronizas la configuración con una cuenta de Microsoft. Está en Configuración > Actualización y seguridad > Windows Update."
             if ($Support.Build -gt 0 -and $Support.Build -lt 19045) { $lead = "Tu Windows 10 es anterior a la 22H2: actualiza primero a esa versión, que es la que admite ESU. $lead" }
             else { $lead += ' Necesita Windows 10 22H2, que es la que tienes.' }
-            $lead += ' Si ya lo inscribiste, no tienes que hacer nada.'
+            if ($esu -eq 'SinEsu') {
+                $title = 'Tu Windows 10 no tiene los parches de seguridad posteriores a octubre de 2025'
+                $lead += " Tienes la compilación $($Support.Build).${Ubr}: si ya lo inscribiste, pulsa ahí «Buscar actualizaciones»."
+            } else { $lead += ' Si ya lo inscribiste, no tienes que hacer nada.' }
             if ($EsuHint) { $lead += " $EsuHint" }
         }
         $detail = "$lead $without los fallos de seguridad nuevos de Windows ya no se corrigen; Defender y el navegador se actualizan por su lado, pero no sustituyen a los parches del sistema. " +
         'Lo que ayuda: mantén el navegador al día, usa una cuenta estándar (sin permisos de administrador) para el día a día y ten copias de seguridad de lo que no quieras perder. ' +
-        'Para saber si tu equipo admite Windows 11: abre «Comprobación de estado del PC» (PC Health Check), o en PowerShell de administrador mira Get-Tpm (TpmPresent y TpmReady en True) y Confirm-SecureBootUEFI (True). ' +
-        'Si es compatible, Windows 11 es gratis desde Configuración > Windows Update.'
-        $out += New-JuicerFinding 'Sistema' 'Medio' $title $detail
+        $toEleven
+        $out += New-JuicerFinding 'Sistema' 'Medio' $title $detail -Open 'ms-settings:windowsupdate'
         return $out
     }
     # 26H1 is outside the line of the others: there may be no «next one» for it.
@@ -338,9 +443,9 @@ function Get-JuicerSupportFindings {
         $how += " Tienes las versiones nuevas retrasadas $Deferral días: quita ese retraso (ajuste «Versiones nuevas de Windows con un año de retraso») para que llegue antes."
     }
     if ($days -lt 0) {
-        $out += New-JuicerFinding 'Sistema' 'Alto' "Windows 11 $($Support.Version) ya no recibe actualizaciones de seguridad" "Dejó de recibirlas el $end. $how"
+        $out += New-JuicerFinding 'Sistema' 'Alto' "Windows 11 $($Support.Version) ya no recibe actualizaciones de seguridad" "Dejó de recibirlas el $end. $how" -Open 'ms-settings:windowsupdate'
     } elseif ($days -lt 90) {
-        $out += New-JuicerFinding 'Sistema' 'Medio' "Windows 11 $($Support.Version) deja de recibir actualizaciones de seguridad el $end" $how
+        $out += New-JuicerFinding 'Sistema' 'Medio' "Windows 11 $($Support.Version) deja de recibir actualizaciones de seguridad el $end" $how -Open 'ms-settings:windowsupdate'
     } else {
         $out += New-JuicerFinding 'Sistema' 'Ok' "Windows 11 $($Support.Version) recibe actualizaciones de seguridad hasta el $end"
     }
@@ -384,7 +489,22 @@ function Get-JuicerSystemAudit {
     $edition = Read-JuicerReg $cv 'EditionID'
     $support = Get-JuicerWindowsSupportInfo
     $newer = -not $support -and -not (Test-JuicerInsider) -and (Test-JuicerNewerWindows $build $(if ($edition) { [string]$edition.Value } else { '' }))
-    $out += Get-JuicerSupportFindings $support -NewerBuild $(if ($newer) { $build } else { 0 }) `
+    $level = if ($ubr) { [int]$ubr.Value } else { 0 }
+    $patch = $null
+    $esu = 'NoSeSabe'
+    $eleven = $null
+    if ($support -and $support.Windows10) {
+        if (-not $support.Business) {
+            $patch = Get-JuicerLastPatch
+            $esu = Get-JuicerEsuPatchState $build $level $patch
+        }
+        try {
+            $hw = Get-JuicerHardwareProfile
+            $size = if ($hw.SystemDisk) { [int64]$hw.SystemDisk.Size } else { 0 }
+            $eleven = Get-JuicerWindows11Check -Boot (Get-JuicerBootSecurity) -RamBytes ([int64]$hw.RamBytes) -DiskBytes $size -Wide ([bool]${env:ProgramFiles(x86)})
+        } catch { Write-JuicerLog "Diagnóstico: sin mirar lo que pide Windows 11: $_" }
+    }
+    $out += Get-JuicerSupportFindings $support -EsuState $esu -Ubr $level -LastPatch $patch -Eleven $eleven -NewerBuild $(if ($newer) { $build } else { 0 }) `
         -EsuHint $(if ($support -and $support.Windows10 -and -not $support.Business) { Get-JuicerEsuHint } else { '' }) `
         -Pinned $(if ($pin -and [int]$pin.Value -eq 1 -and $pinInfo) { [string]$pinInfo.Value }) `
         -Deferral $(if ($deferOn -and [int]$deferOn.Value -eq 1 -and $defer) { [int]$defer.Value } else { 0 })
@@ -392,7 +512,7 @@ function Get-JuicerSystemAudit {
     try {
         $mm = Get-JuicerUserMismatch
         if ($mm) {
-            $out += New-JuicerFinding 'Sistema' 'Alto' "Win Juicer corre como $($mm.Me), pero la sesión es de $($mm.Session)" 'Los ajustes de usuario (ratón, animaciones, Game Bar…) se aplicarían a la cuenta de administrador, no a la tuya. Inicia sesión con tu cuenta y dale permisos de administrador.'
+            $out += New-JuicerFinding 'Sistema' 'Info' 'Win Juicer está abierto con los permisos de otra cuenta' (Get-JuicerUserMismatchText $mm)
         }
     } catch {
         $out += New-JuicerUnreadFinding 'Sistema' 'No se ha podido comprobar con qué cuenta corre Win Juicer' $_
@@ -400,33 +520,45 @@ function Get-JuicerSystemAudit {
     $out
 }
 
-# The account that owns this session's explorer.exe, as @{ Domain; User } (null if unknown).
+# The account that owns this session's explorer.exe, as @{ Domain; User; Sid } (null if unknown; Sid is
+# '' when only it could not be read).
 function Get-JuicerSessionUser {
     if (-not (Test-JuicerWindows)) { return $null }
     # The explorer of this session: other sessions (fast user switching, RDP) belong to other people.
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    $owner = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$([int]$session)" -ErrorAction Stop | Select-Object -First 1 |
-        Invoke-CimMethod -MethodName GetOwner -ErrorAction Stop
-    if ($owner -and $owner.User) { return @{ Domain = [string]$owner.Domain; User = [string]$owner.User } }
-    $null
+    $explorer = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$([int]$session)" -ErrorAction Stop | Select-Object -First 1
+    if (-not $explorer) { return $null }
+    $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwner -ErrorAction Stop
+    if (-not $owner -or -not $owner.User) { return $null }
+    $sid = ''
+    try { $sid = [string](Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid -ErrorAction Stop).Sid } catch { Write-Verbose "Sin el SID de la sesión: $_" }
+    @{ Domain = [string]$owner.Domain; User = [string]$owner.User; Sid = $sid }
 }
 
 # When Win Juicer runs elevated as someone other than the person at the screen (a UAC prompt
-# answered with another admin account), HKCU is the admin's hive: per-user settings would go to
-# the wrong account. Returns @{ Me; Session } or null when it is the same user or unknown.
+# answered with another admin account, or Windows 11's administrator protection), HKCU is that other
+# account's. Returns @{ Me; Session } or null when it is the same user or unknown; throws when it could
+# not be looked at. What follows from it is in Engine.ps1 (Get-JuicerAccountState and below).
+# Me: compares that name with the one of the session now, without the answer kept for this process.
 function Get-JuicerUserMismatch {
     param([string]$Me = '')
+    if (-not $Me) {
+        $a = Get-JuicerAccountState
+        if ($a.Error) { throw [string]$a.Error }
+        return $a.Mismatch
+    }
     if (-not (Test-JuicerWindows)) { return $null }
-    $me = if ($Me) { $Me } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name }
     $owner = Get-JuicerSessionUser
-    if ($owner -and -not (Test-JuicerSameUser $me $owner.Domain $owner.User)) { return @{ Me = $me; Session = "$($owner.Domain)\$($owner.User)" } }
+    if ($owner -and -not (Test-JuicerSameUser $Me $owner.Domain $owner.User)) { return @{ Me = $Me; Session = "$($owner.Domain)\$($owner.User)" } }
     $null
 }
 
-# The warning for Get-JuicerUserMismatch's result (GUI Home and console). Warning only.
+# What to say about Get-JuicerUserMismatch's result: the only text there is for it, in the window, the
+# console, the diagnosis and the report. It does not tell anyone to become administrator: the content
+# protection's guide advises the opposite, and with administrator protection they already are.
 function Get-JuicerUserMismatchText {
     param($Mismatch)
-    "Atención: Win Juicer corre como $($Mismatch.Me), pero la sesión abierta es de $($Mismatch.Session). Los ajustes de usuario (ratón, animaciones, Game Bar…) se aplicarán a la cuenta $($Mismatch.Me), no a la tuya. Para evitarlo, inicia sesión con tu cuenta y dale permisos de administrador."
+    "Win Juicer tiene los permisos de $($Mismatch.Me), pero la sesión es de $($Mismatch.Session). Los ajustes de tu usuario (ratón, animaciones, Game Bar…) irían a esa otra cuenta, no a la tuya, así que desde aquí no se aplican. Lo demás funciona igual."
 }
 
 # Whether DOMAIN\user (as WindowsIdentity names it) is the account Domain and
@@ -669,17 +801,30 @@ function Get-JuicerStorageAudit {
 # The state of virtualization-based security, asked once. Throws when Windows cannot answer.
 function Get-JuicerDeviceGuard { Get-JuicerCimOnce 'Win32_DeviceGuard' 'root/Microsoft/Windows/DeviceGuard' }
 
+# What is said of virtualization-based security when it is running, the same in the diagnosis and in «Listo
+# para jugar»: a fact, not a fault. It protects, it is how new PCs come, and taking it away is Extremo. Tweak is
+# the one that really takes it away: turning memory integrity off does nothing where it is not running, the
+# rest goes with the hypervisor. Plain names it by its title, for whoever cannot look up an id.
+function Get-JuicerVbsText {
+    param([bool]$Hvci)
+    $id = if ($Hvci) { 'seguridad.integridad' } else { 'seguridad.hipervisor' }
+    $tweak = Find-JuicerTweak $id
+    $also = if ($Hvci) { '' } else { ' (con ella dejan de funcionar WSL 2, Hyper-V y Windows Sandbox)' }
+    @{
+        Title = "Seguridad basada en virtualización activa, $(if ($Hvci) { 'con integridad de memoria (HVCI)' } else { 'sin integridad de memoria' })"
+        Plain = "Protege el núcleo de Windows y cuesta algo de rendimiento en juegos. No es un fallo ni hay que arreglarlo. Si prefieres los FPS, está en Ajustes (modo avanzado), nivel Extremo: «$(if ($tweak) { $tweak.Title } else { $id })»${also}. Lee antes qué pierdes. Algún antitrampas la pide para funciones suyas, como el modo bajo demanda de Riot Vanguard."
+        Tweak = $id
+    }
+}
+
 function Get-JuicerSecurityAudit {
     $out = @()
     try {
         $dg = Get-JuicerDeviceGuard
         if ($dg.VirtualizationBasedSecurityStatus -eq 2) {
-            # Turning memory integrity off does nothing where it is not running: the rest goes with the hypervisor.
-            if (@($dg.SecurityServicesRunning) -contains 2) {
-                $out += New-JuicerFinding 'Seguridad' 'Medio' 'Seguridad basada en virtualización activa, con integridad de memoria (HVCI)' 'Protege el núcleo de Windows a cambio de rendimiento en juegos. Win Juicer puede quitar la integridad de memoria en el nivel Extremo; lee antes qué pierdes.' 'seguridad.integridad' 'TabAjustes'
-            } else {
-                $out += New-JuicerFinding 'Seguridad' 'Medio' 'Seguridad basada en virtualización activa, sin integridad de memoria' 'Protege el núcleo de Windows a cambio de rendimiento en juegos. Para quitarla hay que dejar de arrancar el hipervisor, en el nivel Extremo: también dejan de funcionar WSL 2, Hyper-V y Windows Sandbox.' 'seguridad.hipervisor' 'TabAjustes'
-            }
+            # Without a button: the advice for this same PC may be not to touch it.
+            $vbs = Get-JuicerVbsText (@($dg.SecurityServicesRunning) -contains 2)
+            $out += New-JuicerFinding 'Seguridad' 'Info' $vbs.Title $vbs.Plain
         } else {
             $out += New-JuicerFinding 'Seguridad' 'Info' 'Seguridad basada en virtualización inactiva'
         }
@@ -748,17 +893,72 @@ function Get-JuicerCatalogAudit {
             $out += New-JuicerFinding 'Reparación' $sev $t.Title $t.Gain $t.Id
         }
     }
-    $pending = @(Get-JuicerProfile 1 | Where-Object { $_.Category -ne 'Reparación' -and (Get-JuicerTweakState $_ $journal).State -in 'Pendiente', 'Parcial' })
+    # The same ones Empezar counts: what suits this PC, not a whole level, or one of them would say that
+    # there is nothing left while the other lists something that is not worth applying here.
+    $suits = @()
+    try { $suits = @(Get-JuicerRecommendedTweaks (Get-JuicerHardwareProfile)) } catch { Write-JuicerLog "Diagnóstico: no se ha podido saber qué conviene a este equipo: $_" }
+    $pending = @($suits | Where-Object { $_.Category -ne 'Reparación' -and (Get-JuicerTweakState $_ $journal).State -in 'Pendiente', 'Parcial' })
     if ($pending.Count -gt 0) {
-        $out += New-JuicerFinding 'Ajustes' 'Bajo' "$(Format-JuicerCount $pending.Count 'ajuste') del perfil Seguro sin aplicar" (($pending | ForEach-Object { $_.Title }) -join ', ')
+        $title = if ($pending.Count -eq 1) { '1 ajuste recomendado para este equipo sin aplicar' } else { "$($pending.Count) ajustes recomendados para este equipo sin aplicar" }
+        $out += New-JuicerFinding 'Ajustes' 'Bajo' $title "$(($pending | ForEach-Object { $_.Title }) -join ', '). Se aplican con «Aplicar lo recomendado para este equipo»."
     }
     $out
 }
 
+# What Win Juicer has changed on this PC, for the report: the first thing whoever helps in a forum asks.
+# @{ Unread; Applied = @(@{ Date; Title; Id; Gone }); Games = @(@{ Exe; Fps }) }, the newest first. Gone is
+# applied once and no longer in place, all of it. Drift is Get-JuicerDrift's, for whoever has it read
+# already (it goes through the whole catalog); without it, it is read here.
+function Get-JuicerReportChanges {
+    param([System.Collections.IList]$Journal, $Drift)
+    $r = @{ Unread = $false; Applied = @(); Games = @() }
+    if ($null -eq $Journal) {
+        try { $Journal = Read-JuicerJournal } catch { Write-JuicerLog "Informe sin los cambios de Win Juicer: $_"; $r.Unread = $true; return $r }
+    }
+    if ($null -eq $Drift) {
+        try { $Drift = @(Get-JuicerDrift $Journal) } catch { Write-JuicerLog "Informe sin lo que ya no está puesto: $_"; $Drift = @() }
+    }
+    $gone = @($Drift | Where-Object { $_ -and $_.State -eq 'Pendiente' -and [string]$_.Kind -in '', 'Fps' } | ForEach-Object { [string]$_.Id })
+    $entries = @($Journal | Where-Object { $_ -and $_.Id } | Sort-Object { ConvertTo-JuicerSortDate $(if ($_.LastAppliedAt) { $_.LastAppliedAt } else { $_.AppliedAt }) } -Descending)
+    foreach ($e in $entries) {
+        $id = [string]$e.Id
+        $title = [string]$e.Title
+        # Which DNS somebody chose can say more than they would like.
+        if ($id -eq 'red.dns') { $title = 'DNS' }
+        # The filter has its own record and is never here; if it ever were, it is nobody else's business.
+        if ($id -match 'protec|shield' -or $title -match 'adult') { continue }
+        if ($id -like 'fps:*') {
+            if ($gone -notcontains $id) { $r.Games += @{ Exe = $id.Substring(4); Fps = $(if ($title -match ' (\d+) FPS') { [int]$Matches[1] } else { 0 }) } }
+            continue
+        }
+        $r.Applied += @{ Date = (ConvertTo-JuicerSortDate $(if ($e.LastAppliedAt) { $e.LastAppliedAt } else { $e.AppliedAt })); Title = $title; Id = $id; Gone = ($gone -contains $id) }
+    }
+    $r
+}
+
+# Those changes as lines of the report.
+function Format-JuicerReportChanges {
+    param([Parameter(Mandatory)][hashtable]$Changes)
+    if ($Changes.Unread) { 'Lo que ha cambiado Win Juicer'; '  No se ha podido leer el diario de cambios.'; return }
+    $applied = @($Changes.Applied | Where-Object { $_ })
+    "Lo que ha cambiado Win Juicer ($($applied.Count))"
+    if ($applied.Count -eq 0) { '  Ahora no hay ningún ajuste de Win Juicer aplicado.' }
+    foreach ($a in $applied) {
+        $when = if ($a.Date -gt [datetime]::MinValue) { $a.Date.ToString('dd/MM/yyyy', [Globalization.CultureInfo]::InvariantCulture) } else { 'sin fecha' }
+        "  $when  $($a.Title) ($($a.Id))$(if ($a.Gone) { ', ya no está puesto' })"
+    }
+    $games = @($Changes.Games | Where-Object { $_ })
+    if ($games.Count -gt 0) {
+        ''
+        'Juegos con frame pacer'
+        foreach ($g in $games) { "  $($g.Exe)$(if ($g.Fps -gt 0) { ": $($g.Fps) FPS" })" }
+    }
+}
+
 # The diagnosis as a text file, to keep or to paste in a forum when asking
-# for help: the most important first, then everything by area.
+# for help: the most important first, then everything by area. Changes, if given, is Get-JuicerReportChanges's.
 function Format-JuicerAuditReport {
-    param([string[]]$Summary = @(), [object[]]$Findings = @(), [datetime]$When = (Get-Date))
+    param([string[]]$Summary = @(), [object[]]$Findings = @(), [datetime]$When = (Get-Date), [hashtable]$Changes)
     $labels = @{ Alto = 'ALTO'; Medio = 'MEDIO'; Bajo = 'BAJO'; Info = 'INFO'; Ok = 'OK' }
     $l = New-Object System.Collections.ArrayList
     [void]$l.Add(('Win Juicer — diagnóstico del {0}' -f $When.ToString('g')))
@@ -768,6 +968,10 @@ function Format-JuicerAuditReport {
     [void]$l.Add('')
     [void]$l.Add('Este equipo')
     foreach ($s in $Summary) { [void]$l.Add("  $s") }
+    if ($Changes) {
+        [void]$l.Add('')
+        foreach ($s in @(Format-JuicerReportChanges $Changes)) { [void]$l.Add([string]$s) }
+    }
     $top = @($Findings | Where-Object { $_.Severity -in 'Alto', 'Medio' } | Sort-Object { $script:SeverityOrder[$_.Severity] })
     if ($top.Count -gt 0) {
         [void]$l.Add('')
@@ -842,12 +1046,13 @@ function Get-JuicerReportNotice {
     "Revisa este informe antes de publicarlo: $(if ($user) { 'tu nombre de usuario' } else { 'el nombre de tu equipo' }) puede seguir en él, porque es muy corto o una palabra corriente."
 }
 
-# The report goes to a forum: without the names of the account and the PC. The screen keeps them.
+# The report goes to a forum: without the names of the account and the PC. The screen keeps them. Changes, if
+# given, is what Win Juicer has changed (Get-JuicerReportChanges).
 function Save-JuicerAuditReport {
-    param([string]$Path, [string[]]$Summary, [object[]]$Findings)
-    if (-not $Path) { $Path = Join-Path ([Environment]::GetFolderPath('Desktop')) ('WinJuicer-diagnostico-{0:yyyyMMdd-HHmm}.txt' -f (Get-Date)) }
+    param([string]$Path, [string[]]$Summary, [object[]]$Findings, [hashtable]$Changes)
+    if (-not $Path) { $Path = Join-Path (Get-JuicerDesktopFolder) ('WinJuicer-diagnostico-{0:yyyyMMdd-HHmm}.txt' -f (Get-Date)) }
     $who = Get-JuicerReportNames
-    $text = ConvertTo-JuicerShareText (Format-JuicerAuditReport $Summary $Findings) $who.Users $who.Computer
+    $text = ConvertTo-JuicerShareText (Format-JuicerAuditReport $Summary $Findings -Changes $Changes) $who.Users $who.Computer
     $text += [Environment]::NewLine + (Get-JuicerReportNotice $who) + [Environment]::NewLine
     # With BOM, so the Notepad of any Windows reads the accents right.
     [IO.File]::WriteAllText($Path, $text, (New-Object Text.UTF8Encoding $true))
@@ -899,17 +1104,88 @@ function Format-JuicerAuditTrend {
     "$first; $second"
 }
 
-# Notes down a finished review and returns how it compares with the one before (Format-JuicerAuditTrend).
+# What is worth knowing if it changes between two reviews, from the hardware profile: Windows
+# («26200.7462»), the driver of each dedicated card, the BIOS, and the speed and number of the memory modules.
+# What could not be read is left out: a bad day must not look like a change.
+function Get-JuicerPcFacts {
+    param([hashtable]$Hw = @{}, [string]$Bios = '')
+    $f = @{}
+    if ([int]$Hw.Build -gt 0 -and [int]$Hw.Ubr -gt 0) { $f.Windows = "$([int]$Hw.Build).$([int]$Hw.Ubr)" }
+    $drivers = @{}
+    foreach ($g in @($Hw.Gpus | Where-Object { $_ -and $_.Discrete -and $_.Name -and $_.DriverVersion })) {
+        $drivers[[string]$g.Name] = $(if ($g.Vendor -eq 'NVIDIA') { Format-JuicerGpuDriver ([string]$g.DriverVersion) } else { [string]$g.DriverVersion })
+    }
+    if ($drivers.Count -gt 0) { $f.Drivers = $drivers }
+    if ($Bios.Trim()) { $f.Bios = $Bios.Trim() }
+    $modules = @($Hw.Modules | Where-Object { $_ })
+    $speeds = @($modules | ForEach-Object { [int]$_.ConfiguredClockSpeed } | Where-Object { $_ -gt 0 })
+    if ($modules.Count -gt 0 -and $speeds.Count -eq $modules.Count) { $f.RamSpeed = [int]($speeds | Measure-Object -Minimum).Minimum; $f.RamModules = $modules.Count }
+    $f
+}
+
+# The same, of this PC, only if the review has just read its hardware: nothing is asked just for this. The
+# cards again, because the profile may be from when the window was opened.
+function Read-JuicerPcFacts {
+    if (-not $script:HardwareProfile) { return @{} }
+    try {
+        $hw = $script:HardwareProfile.Clone()
+        $bios = ''
+        if (Test-JuicerWindows) {
+            $hw.Gpus = @(Get-JuicerGpuInfo)
+            $bios = [string]@(Get-JuicerCimOnce 'Win32_BIOS' | ForEach-Object { $_.SMBIOSBIOSVersion })[0]
+        }
+        Get-JuicerPcFacts $hw $bios
+    } catch {
+        Write-JuicerLog "Diagnóstico: sin apuntar las versiones de este equipo: $_"
+        @{}
+    }
+}
+
+# What has changed in the PC between two reviews, in one sentence, or ''. Facts and no judgement: that a
+# driver is new does not make it the culprit. Only what is known of both reviews. The memory, only if it runs
+# slower than it did with the same modules: that one does have a usual reason.
+function Format-JuicerFactChanges {
+    param($Before, $After)
+    if (-not $Before -or -not $After -or $Before.Facts -isnot [System.Collections.IDictionary] -or $After.Facts -isnot [System.Collections.IDictionary]) { return '' }
+    $was = $Before.Facts
+    $now = $After.Facts
+    $list = @()
+    if ($was.Windows -and $now.Windows -and [string]$was.Windows -ne [string]$now.Windows) { $list += "Windows, $($was.Windows) → $($now.Windows)" }
+    if ($was.Drivers -is [System.Collections.IDictionary] -and $now.Drivers -is [System.Collections.IDictionary]) {
+        foreach ($name in @($now.Drivers.Keys | Sort-Object)) {
+            $old = [string]$was.Drivers[$name]
+            if ($old -and $old -ne [string]$now.Drivers[$name]) { $list += "driver de $name, $old → $($now.Drivers[$name])" }
+        }
+    }
+    if ($was.Bios -and $now.Bios -and [string]$was.Bios -ne [string]$now.Bios) { $list += "BIOS, $($was.Bios) → $($now.Bios)" }
+    $note = ''
+    if ([int]$was.RamModules -gt 0 -and [int]$was.RamModules -eq [int]$now.RamModules -and [int]$now.RamSpeed -gt 0 -and [int]$now.RamSpeed -lt [int]$was.RamSpeed) {
+        $list += "velocidad de la RAM, $([int]$was.RamSpeed) → $([int]$now.RamSpeed) MT/s"
+        $note = ' La RAM suele bajar así al actualizar la BIOS o borrar sus ajustes, que quita el XMP/EXPO.'
+    }
+    if ($list.Count -eq 0) { return '' }
+    "Desde la última revisión ($(Format-JuicerLongDate ([datetime]$Before.Date))) $(if ($list.Count -eq 1) { 'ha cambiado' } else { 'han cambiado' }): $($list -join '; ').$note"
+}
+
+# Notes down a finished review and returns how it compares with the one before (Format-JuicerAuditTrend),
+# followed by what has changed in the PC since then (Format-JuicerFactChanges). AsParts gives the two apart,
+# @{ Trend; Facts }: the first stops being true as soon as something is put right, the second does not.
 # A review with a part that failed is neither noted down nor compared: what it did not look at would
-# pass for solved. For the same reason, two reviews that could not look at the same things are not compared.
+# pass for solved. For the same reason, two reviews that could not look at the same things are not compared;
+# what has changed in the PC is told all the same. Facts is Get-JuicerPcFacts's (read here if not given).
 function Update-JuicerAuditState {
-    param([object[]]$Findings = @(), [datetime]$Now = (Get-Date))
+    param([object[]]$Findings = @(), [datetime]$Now = (Get-Date), [hashtable]$Facts, [switch]$AsParts)
     $all = @($Findings | Where-Object { $_ })
-    if ($all.Count -eq 0 -or @($all | Where-Object { $_.Area -eq 'Diagnóstico' }).Count -gt 0) { return '' }
+    if ($all.Count -eq 0 -or @($all | Where-Object { $_.Area -eq 'Diagnóstico' }).Count -gt 0) {
+        if ($AsParts) { return @{ Trend = ''; Facts = '' } }
+        return ''
+    }
+    if ($null -eq $Facts) { $Facts = Read-JuicerPcFacts }
     $entry = @{ Date = $Now.ToString('s') }
     foreach ($s in 'Alto', 'Medio', 'Bajo') { $entry[$s] = @($all | Where-Object { $_.Severity -eq $s }).Count }
     $entry.Ids = @($all | Where-Object { $_.Severity -in 'Alto', 'Medio' } | ForEach-Object { Get-JuicerFindingId $_ } | Select-Object -Unique)
     $entry.Unread = @($all | Where-Object { $_.Unread } | ForEach-Object { [string]$_.Title } | Sort-Object -Unique) -join '|'
+    if ($Facts.Count -gt 0) { $entry.Facts = $Facts }
     $before = $null
     $lock = $null
     try {
@@ -922,8 +1198,27 @@ function Update-JuicerAuditState {
     } finally {
         Exit-JuicerLock $lock
     }
-    if ($before -and [string]$before.Unread -ne $entry.Unread) { return '' }
-    Format-JuicerAuditTrend $before $entry
+    $trend = if ($before -and [string]$before.Unread -ne $entry.Unread) { '' } else { Format-JuicerAuditTrend $before $entry }
+    $moved = Format-JuicerFactChanges $before $entry
+    if ($AsParts) { return @{ Trend = $trend; Facts = $moved } }
+    "$trend $moved".Trim()
+}
+
+# The findings of the last review, with what «Listo para jugar» has just read again: one that carries
+# ReadyKey and whose line is fine now is «hecho», as Update-JuicerFindingsForState does with the ones that a
+# tweak solves. A line that is not there, or is still wrong, changes nothing; and one that goes wrong
+# does not bring a problem back: only a new review can tell. Lines are Get-JuicerReadyStatus's.
+function Update-JuicerFindingsForReady {
+    param([object[]]$Findings, [object[]]$Lines)
+    foreach ($f in @($Findings | Where-Object { $_ })) {
+        $line = $null
+        if ($f.ReadyKey -and $f.Severity -in 'Alto', 'Medio', 'Bajo') { $line = @($Lines | Where-Object { $_ -and $_.Key -eq $f.ReadyKey })[0] }
+        if (-not $line -or -not $line.Ok -or $line.Info) { $f; continue }
+        $done = $f.Clone()
+        $done.Severity = 'Ok'
+        $done.Title = "$($f.Title): hecho"
+        $done
+    }
 }
 
 # Undervolt and overclock: the recipe for this processor and card, and
@@ -935,6 +1230,22 @@ function Get-JuicerFineTuneAudit {
     $out
 }
 
+# The tabs of the window by the name the texts give them. Some are hidden until you ask for them, so a
+# text that sends to one needs the button that opens it.
+$script:FindingPlaces = @{ Arranque = 'TabInicio'; Mantenimiento = 'TabMantenimiento'; 'Ajuste fino' = 'TabAjusteFino'; 'Mi red' = 'TabRed' }
+
+# A finding that says «en la pestaña …» without saying where to go (its Go) gets it from its own words. Only
+# here: what a tab draws about itself has no use for a button that leads to it.
+function Add-JuicerFindingPlace {
+    param([Parameter(Mandatory)][hashtable]$Finding)
+    if (-not $Finding.Go) {
+        foreach ($name in $script:FindingPlaces.Keys) {
+            if ([string]$Finding.Detail -match "pestaña «?$([regex]::Escape($name))") { $Finding.Go = $script:FindingPlaces[$name]; break }
+        }
+    }
+    $Finding
+}
+
 # OnSection, if given, is told the name of each part as it starts: the
 # window shows it while the diagnosis runs.
 function Get-JuicerAudit {
@@ -944,7 +1255,7 @@ function Get-JuicerAudit {
         @('Overclock y BIOS', ${function:Get-JuicerTuningAudit}), @('Estabilidad', ${function:Get-JuicerStabilityAudit}),
         @('Gráfica', ${function:Get-JuicerGraphicsAudit}), @('Gráfica', ${function:Get-JuicerGpuTuningAudit}), @('Audio', ${function:Get-JuicerAudioAudit}), @('Combinaciones', ${function:Get-JuicerComboAudit}),
         @('Discos', ${function:Get-JuicerStorageAudit}), @('Red', ${function:Get-JuicerNetworkAudit}),
-        @('Seguridad', ${function:Get-JuicerSecurityAudit}), @('Arranque', ${function:Get-JuicerBootAudit}), @('Portátil', ${function:Get-JuicerLaptopAudit}),
+        @('Seguridad', ${function:Get-JuicerSecurityAudit}), @('Arranque seguro', ${function:Get-JuicerBootSecurityAudit}), @('Arranque', ${function:Get-JuicerBootAudit}), @('Portátil', ${function:Get-JuicerLaptopAudit}),
         @('Programas', ${function:Get-JuicerSoftwareAudit}), @('Ajuste fino', ${function:Get-JuicerFineTuneAudit}),
         @('Ajustes', ${function:Get-JuicerCatalogAudit})
     )
@@ -952,7 +1263,7 @@ function Get-JuicerAudit {
     foreach ($s in $sections) {
         if ($OnSection) { & $OnSection $s[0] }
         try {
-            $all += @(& $s[1])
+            $all += @(& $s[1] | ForEach-Object { if ($_ -is [hashtable]) { Add-JuicerFindingPlace $_ } else { $_ } })
         } catch {
             Write-JuicerLog "Diagnóstico: la parte «$($s[0])» falló: $_ $($_.InvocationInfo.PositionMessage)"
             $all += New-JuicerFinding 'Diagnóstico' 'Info' "Una parte del diagnóstico ($($s[0])) falló: $_"
@@ -991,8 +1302,8 @@ function Get-JuicerPlanKind {
 # Out: @{ Key; Ok; Info; Title; Reason } per thing known, always in the same order. Info lines
 # are context, not a verdict: they carry Ok = true so nothing counts them as «por mirar».
 # A line that is not Ok may say how to solve it: Fix, the tweak that does it, or Open, the page of
-# Settings where it is done; and Plain, the reason without naming the tweak, for a window that draws
-# a button instead.
+# Settings where it is done; and Plain, the reason without the id of the tweak, for a window that draws
+# a button instead or has nowhere to look an id up. «vbs» has Plain too, although it never has a button.
 function Get-JuicerReadyStatus {
     param([hashtable]$In)
     $out = New-Object System.Collections.ArrayList
@@ -1004,7 +1315,7 @@ function Get-JuicerReadyStatus {
     }
     if ($null -ne $In.GameMode) {
         if ($In.GameMode) { & $add 'modo' $true 'Modo juego activado' '' }
-        else { & $add 'modo' $false 'Modo juego desactivado' 'Windows no prioriza el juego en primer plano. Actívalo en Configuración > Juegos > Modo de juego, o con el ajuste «juegos.modo».' @{ Fix = 'juegos.modo'; Plain = 'Windows no prioriza el juego en primer plano.' } }
+        else { & $add 'modo' $false 'Modo juego desactivado' 'Windows no prioriza el juego en primer plano. Actívalo en Configuración > Juegos > Modo de juego, o con el ajuste «juegos.modo».' @{ Fix = 'juegos.modo'; Plain = 'Windows no prioriza el juego en primer plano. Está en Configuración > Juegos > Modo de juego.' } }
     }
     if ($null -ne $In.HagsConfigured) {
         if (-not $In.HagsConfigured) {
@@ -1089,9 +1400,9 @@ function Get-JuicerReadyStatus {
     # Information only, never a warning: it protects the kernel and costs some FPS, and what to do
     # about it is a decision about security (disabling it is Extremo). Not running: nothing to say.
     if ($In.Vbs -eq $true) {
-        $what = if ($In.Hvci -eq $true) { 'con integridad de memoria (HVCI)' } else { 'sin integridad de memoria' }
-        $which = if ($In.Hvci -eq $true) { 'quitar la integridad de memoria es del nivel Extremo («seguridad.integridad»)' } else { 'quitarla es del nivel Extremo («seguridad.hipervisor»)' }
-        [void]$out.Add(@{ Key = 'vbs'; Ok = $true; Info = $true; Title = "Seguridad basada en virtualización activa, $what"
+        $vbs = Get-JuicerVbsText ($In.Hvci -eq $true)
+        $which = "$(if ($In.Hvci -eq $true) { 'quitar la integridad de memoria' } else { 'quitarla' }) es del nivel Extremo («$($vbs.Tweak)»)"
+        [void]$out.Add(@{ Key = 'vbs'; Ok = $true; Info = $true; Title = $vbs.Title; Plain = $vbs.Plain
                 Reason = "Protege el núcleo de Windows a cambio de algo de rendimiento en juegos. Sólo informativo: $which y decides tú, sabiendo qué pierdes." })
     }
     $out.ToArray()

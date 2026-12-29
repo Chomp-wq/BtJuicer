@@ -90,6 +90,61 @@ function New-FakeMachine {
     @{ Backend = $backend; Fake = $fake }
 }
 
+# Two accounts of the fake PC: whose HKCU this is (Me: who Win Juicer runs as) and whose session. A is the
+# one the machine starts with. The registry of each goes with it, as in Windows: HKCU for Me, HKU\<sid> (and
+# HKU\<sid>_Classes) for the one with the session open, and out of reach for anybody else. SystemParametersInfo
+# too: each account has its own. Session '' = not known.
+$script:FakeSids = @{ A = 'S-1-5-21-1000-2000-3000-1001'; B = 'S-1-5-21-1000-2000-3000-1002' }
+$script:FakeNames = @{ A = 'PC\Ana'; B = 'PC\Jefe' }
+function Set-FakeAccount {
+    param([Parameter(Mandatory)][hashtable]$Machine, [Parameter(Mandatory)][string]$Me, [string]$Session)
+    $s = $Machine.Backend.State
+    if (-not $s.ContainsKey('Hives')) { $s.Hives = @{ Owner = 'A'; A = @{}; B = @{}; SpiA = @{}; SpiB = @{ [uint32]0x1042 = $true } } }
+    $h = $s.Hives
+    $reg = $s['Keys']
+    # Each one's keys, from wherever they are to a place of their own.
+    foreach ($k in @($reg.Keys)) {
+        $path = [string]$reg[$k].Path
+        $who = ''
+        $rest = ''
+        if ($k.StartsWith('hkcu\')) {
+            $who = $h.Owner
+            $rest = $path.Substring(5)
+        } else {
+            foreach ($n in 'A', 'B') {
+                $root = "hku\$($script:FakeSids[$n])".ToLowerInvariant()
+                if ($k -eq "${root}_classes" -or $k.StartsWith("${root}_classes\")) { $who = $n; $rest = ('Software\Classes' + $path.Substring($root.Length + 8)) }
+                elseif ($k -eq $root -or $k.StartsWith("$root\")) { $who = $n; $rest = $path.Substring($root.Length).TrimStart('\') }
+            }
+        }
+        if (-not $who) { continue }
+        if ($rest) { $h[$who][$rest.ToLowerInvariant()] = @{ Rest = $rest; Values = $reg[$k].Values } }
+        $reg.Remove($k)
+    }
+    $h["Spi$($h.Owner)"] = $s.Spi
+    # And back, where this account and this session see them.
+    foreach ($n in 'A', 'B') {
+        if ($n -ne $Me -and $n -ne $Session) { continue }
+        $sid = $script:FakeSids[$n]
+        if ($n -ne $Me) { foreach ($root in "HKU\$sid", "HKU\${sid}_Classes") { $reg[$root.ToLowerInvariant()] = @{ Path = $root; Values = @{} } } }
+        foreach ($k in @($h[$n].Keys)) {
+            $rest = [string]$h[$n][$k].Rest
+            $path = "HKCU\$rest"
+            if ($n -ne $Me) { $path = if ($k -eq 'software\classes' -or $k.StartsWith('software\classes\')) { "HKU\${sid}_Classes" + $rest.Substring(16) } else { "HKU\$sid\$rest" } }
+            $reg[$path.ToLowerInvariant()] = @{ Path = $path; Values = $h[$n][$k].Values }
+        }
+        $h[$n] = @{}
+    }
+    $h.Owner = $Me
+    $s.Spi = $h["Spi$Me"]
+    foreach ($n in 'A', 'B') {
+        $s.SidNames[$script:FakeSids[$n]] = $script:FakeNames[$n]
+        Write-JuicerReg "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($script:FakeSids[$n])" 'ProfileImagePath' 'ExpandString' ('C:\Users\' + ($script:FakeNames[$n] -split '\\')[-1])
+    }
+    $s.Account = @{ Me = $script:FakeNames[$Me]; MySid = $script:FakeSids[$Me]; Session = ''; SessionSid = '' }
+    if ($Session) { $s.Account.Session = $script:FakeNames[$Session]; $s.Account.SessionSid = $script:FakeSids[$Session] }
+}
+
 # Everything the in-memory machine holds, in a stable order, so two states can
 # be compared as strings.
 function Get-MachineSnapshot {
@@ -171,15 +226,17 @@ function Set-FakeNetwork {
 # counts as processor time, so the processor fills each frame; and the times go around the cap's, one
 # Spread ms over and the next as much under, so the average is exactly Fps. Gpu, the card's ms on each.
 # With a game that is really held by the processor it is the same picture away from the cap.
+# GpuPeak, the card's ms on one frame of every PeakEvery (a scene that fills it now and then).
 function New-FrontWaitRows {
-    param([double]$Fps = 171, [double]$Gpu = 3.0, [double]$Spread = 0.5, [int]$Count = 400, [string]$App = 'marvel-win64-shipping.exe', [int]$ProcessId = 100)
+    param([double]$Fps = 171, [double]$Gpu = 3.0, [double]$Spread = 0.5, [int]$Count = 400, [string]$App = 'marvel-win64-shipping.exe', [int]$ProcessId = 100, [double]$GpuPeak = 0, [int]$PeakEvery = 5)
     $inv = [Globalization.CultureInfo]::InvariantCulture
     for ($i = 0; $i -lt $Count; $i++) {
         $ms = 1000 / $Fps + $(if ($i % 2 -eq 0) { $Spread } else { -$Spread })
+        $card = if ($GpuPeak -gt 0 -and $i % $PeakEvery -eq 0) { $GpuPeak } else { $Gpu }
         [pscustomobject][ordered]@{
             Application = $App; ProcessID = [string]$ProcessId; SyncInterval = '0'; AllowsTearing = '1'; PresentMode = 'Hardware: Independent Flip'
-            FrameTime = $ms.ToString('F4', $inv); CPUBusy = ($ms - 0.25).ToString('F4', $inv); GPUBusy = $Gpu.ToString('F4', $inv)
-            GPULatency = ($ms + 1).ToString('F4', $inv); DisplayLatency = ($ms + $Gpu + 2).ToString('F4', $inv)
+            FrameTime = $ms.ToString('F4', $inv); CPUBusy = ($ms - 0.25).ToString('F4', $inv); GPUBusy = $card.ToString('F4', $inv)
+            GPULatency = ($ms + 1).ToString('F4', $inv); DisplayLatency = ($ms + $card + 2).ToString('F4', $inv)
         }
     }
 }

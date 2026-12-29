@@ -946,6 +946,95 @@ Describe 'Verificar una calibración' {
         (Get-JuicerPacerVerifyDecision $still $Down 171 'VRR' 48 @() 180).Action | Should -Be 'Repetir'
     }
 
+    It 'lo más bajo que se propone no se vende como que lo va a sostener' {
+        $slow = Measure-JuicerFrames @(New-PacedRows ([double[]](@(38.0) * 400)) 30.0)
+        $c = Get-JuicerPacerCalibration $slow 60 60 'Fijo'
+        $c.Action | Should -Be 'Bajar'
+        $c.Fps | Should -Be 30
+        $c.Short | Should -BeTrue
+        $c.Why | Should -BeLike 'Con 60 FPS no llega: el 5 % más lento iba a 26 FPS. 30 FPS es lo más bajo que propone Win Juicer:*tampoco los sostendrá siempre*Baja la calidad gráfica*'
+        $c.Why | Should -Not -BeLike '*debería sostenerlos*'
+        # With variable refresh, the lowest is the monitor's.
+        $part = Measure-JuicerFrames @(New-PacedRows ([double[]](@(25.0) * 400)) 20.0)
+        $c = Get-JuicerPacerCalibration $part 171 171 'VRR' 48
+        $c.Fps | Should -Be 51
+        $c.Why | Should -BeLike '*51 FPS es lo más bajo que propone Win Juicer (el mínimo de tu VRR más un margen)*'
+        # Already there: there is no other one to propose, and it is not that it holds.
+        $c = Get-JuicerPacerCalibration $slow 30 60 'Fijo'
+        $c.Action | Should -Be 'NoLlega'
+        $c.Fps | Should -Be 30
+        $c.Why | Should -Not -BeLike '*frecuencia variable*'
+        (Get-JuicerPacerCalibration $part 51 171 'VRR' 48).Why | Should -BeLike '*se sale del rango de frecuencia variable de tu pantalla*'
+        # A process in the way is a reason to measure again there too.
+        $busy = $slow.Clone(); $busy.Hogs = @(@{ Name = 'MsMpEng'; Pct = 14.0 })
+        (Get-JuicerCalibrationPlan $busy 30 60 'Fijo' 0 @() 60 'Fluidez' 'NVIDIA' $null).Action | Should -Be 'Repetir'
+    }
+
+    It 'un ritmo que no se sostiene nunca queda verificado, aunque no haya otro más bajo' {
+        $sig = Get-JuicerLimitSignature $Mon
+        $prop = @{ Exe = 'cs2.exe'; Old = 171; New = 51; Action = 'Bajar'; Why = 'baja'; Signature = $sig; Fingerprint = @{} }
+        [void](Add-JuicerFpsLimit 'cs2.exe' 0 $Mon)
+        [void](Save-JuicerPacerCalibration $prop $Mon)
+        $M.Backend.State.FpsLimits['cs2.exe'] | Should -Be 51
+        $still = Measure-JuicerFrames @(New-PacedRows ([double[]](@(25.0) * 400)) 20.0)
+        $still.Date = (Get-Date).ToString('s')
+        Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { New-JuicerFinding 'Juego: cs2.exe' 'Info' 'medida' }
+        Mock -ModuleName WinJuicer Get-JuicerPreviousFrameResult { $still }.GetNewClosure()
+        $v = Invoke-JuicerPacerVerify $prop -Monitor $Mon
+        $v.Decision.Action | Should -Be 'NoLlega'
+        $v.NextProposal | Should -BeNullOrEmpty
+        $v.Findings[-1].Severity | Should -Be 'Medio'
+        $v.Findings[-1].Title | Should -Be 'No sostiene 51 FPS, y más abajo no conviene: baja la calidad gráfica'
+        (Get-JuicerCalibrationEntry (Read-JuicerPacer) 'cs2.exe' $sig).Verified | Should -BeNullOrEmpty
+        # Still to be verified; and calibrating says the same.
+        (Get-JuicerPendingVerify 'cs2.exe' $Mon).New | Should -Be 51
+        $c = @(Invoke-JuicerPacerCalibration 'cs2.exe' -Monitor $Mon)
+        $c[-1].Severity | Should -Be 'Medio'
+        $c[-1].Title | Should -Be 'No sostiene 51 FPS, y más abajo no conviene: baja la calidad gráfica'
+        # With less graphics quality it does.
+        $held = Measure-JuicerFrames @(New-PacedRows ([double[]](@(19.6) * 400)) 15.0)
+        (Get-JuicerPacerVerifyDecision $held $prop 171 'VRR' 48 @() 180).Action | Should -Be 'Confirmado'
+    }
+
+    It 'una subida que falla fotogramas se deshace también donde no se baja nunca' {
+        # The average agrees with 171, and 8 % of the frames are late: with strobing that was confirmed.
+        $late = Measure-JuicerFrames @(New-PacedRows ([double[]](@(5.8) * 368 + @(7.0) * 32)) 4.0)
+        (Get-JuicerPacerCalibration $late 171 171 'Estrobo').Misses | Should -BeTrue
+        (Get-JuicerPacerVerifyDecision $late $Up 171 'Estrobo' 0 @() 180).Action | Should -Be 'Revertir'
+        $down = Get-JuicerPacerVerifyDecision $late @{ Exe = 'cs2.exe'; Old = 180; New = 171; Action = 'Bajar' } 171 'Estrobo' 0 @() 180
+        $down.Action | Should -Be 'Repetir'
+        $down.Title | Should -Be 'No sostiene 171 FPS'
+        # Under the floor there is no «this one yes» to stop at.
+        $far = Measure-JuicerFrames @(New-PacedRows ([double[]](@(25.0) * 400)) 20.0)
+        (Get-JuicerPacerVerifyDecision $far @{ Exe = 'cs2.exe'; Old = 40; New = 171; Action = 'Subir' } 171 'VRR' 48 @() 180).Action | Should -Be 'Revertir'
+    }
+
+    It 'avisa justo antes de cambiar nada, y sólo si va a cambiar algo' {
+        $sig = Get-JuicerLimitSignature $Mon
+        $prop = @{ Exe = 'cs2.exe'; Old = 130; New = 171; Action = 'Subir'; Why = 'sube'; Signature = $sig; Fingerprint = @{} }
+        Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { New-JuicerFinding 'Juego: cs2.exe' 'Info' 'medida' }
+        Mock -ModuleName WinJuicer Get-JuicerPreviousFrameResult { $script:LastRun }
+        # What was in force when it was called.
+        $script:WriteSeen = New-Object System.Collections.ArrayList
+        $write = { [void]$script:WriteSeen.Add([string](Get-JuicerCalibrationEntry (Read-JuicerPacer) 'cs2.exe' (Get-JuicerLimitSignature $script:Mon)).Verified + '|' + $script:M.Backend.State.FpsLimits['cs2.exe']) }
+        foreach ($t in @(
+                @{ Ms = 5.85; Work = 4.0; Action = 'Confirmado'; Calls = 1 }
+                @{ Ms = 10.0; Work = 8.0; Action = 'Revertir'; Calls = 1 }
+                @{ Ms = 6.25; Work = 4.0; Action = 'Bajar'; Calls = 0 }
+                @{ Ms = 5.85; Work = 1.0; Action = 'Repetir'; Calls = 0 })) {
+            [void](Add-JuicerFpsLimit 'cs2.exe' 0 $Mon)
+            [void](Save-JuicerPacerCalibration $prop.Clone() $Mon)
+            $script:LastRun = Measure-JuicerFrames @(New-PacedRows ([double[]](@($t.Ms) * 400)) $t.Work)
+            $script:LastRun.Date = (Get-Date).ToString('s')
+            $WriteSeen.Clear()
+            (Invoke-JuicerPacerVerify $prop.Clone() -Monitor $Mon -OnWrite $write).Decision.Action | Should -Be $t.Action
+            $WriteSeen.Count | Should -Be $t.Calls -Because $t.Action
+            if ($t.Calls -gt 0) { $WriteSeen[0] | Should -Be '|171' }
+        }
+        # Without it, as before.
+        (Invoke-JuicerPacerVerify $prop.Clone() -Monitor $Mon).Decision.Action | Should -Be 'Repetir'
+    }
+
     It 'no mide si el juego no tiene el ritmo nuevo puesto: pide cerrarlo y abrirlo' {
         [void](Add-JuicerFpsLimit 'cs2.exe' 0 $Mon)
         Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { throw 'no debería medir' }
@@ -1865,6 +1954,62 @@ Describe 'Un límite que espera al principio del fotograma (Reflex, el del propi
         ($t | ForEach-Object { $_.Detail }) -join ' ' | Should -Not -BeLike '*Ni el procesador ni la gráfica iban al límite*'
     }
 
+    It 'con la gráfica llena en uno de cada cinco fotogramas, Reflex en 171 sigue siendo Reflex, y se dice que va justa' {
+        [void](Set-JuicerPacerFps 'marvel-win64-shipping.exe' 178 $FrontMon)
+        $rows = @(New-FrontWaitRows -Gpu 4.4 -GpuPeak 5.4)
+        $r = New-FrontRun $rows 178
+        $r.GpuMs95 | Should -Be 5.4
+        $r.GpuBound | Should -Be 20
+        $r.LimiterWait | Should -Be 'Reflex'
+        $r.LimiterTight | Should -BeTrue
+        $r.Limit | Should -Be 'Ritmo'
+        $note = Get-JuicerLimiterWaitNote $r
+        $note.Title | Should -Be 'Limitado por Reflex a 171 FPS: la gráfica va justa en parte de los fotogramas'
+        $note.Detail | Should -BeLike '*le queda poco margen: en una escena más cargada puede bajar de ahí.*baja algo la calidad gráfica.'
+        Save-JuicerFrameResult $r
+        (Get-JuicerPaceEvidence 'marvel-win64-shipping.exe' (Get-JuicerLimitSignature $FrontMon) 180).Result | Should -BeNullOrEmpty
+        # With room, as always; and Win Juicer's own cap keeps its silence: there, less rate does give the card room.
+        (New-FrontRun @(New-FrontWaitRows) 178).LimiterTight | Should -BeFalse
+        $own = New-FrontRun $rows 171
+        $own.LimiterWait | Should -Be ''
+        $own.LimiterTight | Should -BeFalse
+        # Not known to have Reflex, or really not getting there: as before.
+        (New-FrontRun @(New-FrontWaitRows -Gpu 4.4 -GpuPeak 5.4 -App 'otro.exe') 178).LimiterWait | Should -Be ''
+        (New-FrontRun @(New-FrontWaitRows -Fps 166 -Gpu 4.4 -GpuPeak 5.6) 178).LimiterWait | Should -Be ''
+        # The limit the game has in its settings is the same case.
+        Mock -ModuleName WinJuicer Get-JuicerUnrealLimit { @{ Limit = 120.0; VSync = $false } }
+        $game = New-FrontRun @(New-FrontWaitRows -Fps 120 -Gpu 6.0 -GpuPeak 7.8 -App 'otro.exe') 171
+        $game.LimiterWait | Should -Be 'Juego'
+        (Get-JuicerLimiterWaitNote $game).Title | Should -Be 'Limitado por el propio juego, a 120 FPS: la gráfica va justa en parte de los fotogramas'
+        # With Win Juicer's cap in the same place, or just under, it is that one that holds it: no verdict, as with it alone.
+        foreach ($cap in 120, 119) {
+            (New-FrontRun @(New-FrontWaitRows -Fps $cap -Gpu 6.0 -GpuPeak 7.8 -App 'otro.exe') $cap).LimiterWait | Should -Be '' -Because $cap
+        }
+    }
+
+    It 'la frontera es la gráfica al límite en cuatro de cada cinco fotogramas: <Bound> %' -ForEach @(
+        @{ Bound = 0; Kind = 'Reflex' }, @{ Bound = 5; Kind = 'Reflex' }, @{ Bound = 25; Kind = 'Reflex' }, @{ Bound = 60; Kind = 'Reflex' }, @{ Bound = 79; Kind = 'Reflex' }
+        @{ Bound = 80; Kind = '' }, @{ Bound = 95; Kind = '' }, @{ Bound = $null; Kind = '' }
+    ) {
+        $tight = Measure-JuicerFrames @(New-FrontWaitRows -Gpu 4.4 -GpuPeak 5.4)
+        $tight.GpuBound = $Bound
+        [string](Get-JuicerLimiterWait $tight @(@{ Kind = 'Reflex'; Fps = 171 })).Kind | Should -Be $Kind
+        [string](Get-JuicerLimiterWait $tight @(@{ Kind = 'Juego'; Fps = 171 })).Kind | Should -Be $(if ($Kind) { 'Juego' } else { '' })
+        Get-JuicerLimiterWait $tight @(@{ Kind = 'Ritmo'; Fps = 171 }) | Should -BeNullOrEmpty
+    }
+
+    It 'con otro límite por debajo, la cola se dice sólo si se ha medido, y no manda a calibrar' {
+        $r = New-FrontRun @(New-FrontWaitRows -Gpu 4.4 -GpuPeak 5.4) 178
+        $r.QueueMs = 4.0
+        $f = @(Get-JuicerPacerFindings $r 178 0 'nvidia' -Hz 180 -Use 'VRR' -GpuVendor 'NVIDIA')
+        $q = @($f | Where-Object { $_.Title -eq 'Hay cola delante de la gráfica' })
+        $q.Count | Should -Be 1
+        $q[0].Detail | Should -Not -BeLike '*Calibrar*'
+        $r.QueueMs = $null
+        $f = @(Get-JuicerPacerFindings $r 178 0 'nvidia' -Hz 180 -Use 'VRR' -GpuVendor 'NVIDIA')
+        @($f | Where-Object { $_.Title -like '*cola*' }).Count | Should -Be 0
+    }
+
     It 'medido antes de tener ritmo, el tope de Reflex también se reconoce, y sin un «ritmo de 0 FPS»' {
         $r = New-FrontRun @(New-FrontWaitRows) 0
         $r.LimiterWait | Should -Be 'Reflex'
@@ -1945,6 +2090,30 @@ Describe 'Un límite que espera al principio del fotograma (Reflex, el del propi
             $all | Should -Not -BeLike '*No sostiene*'
         }
 
+        It 'con la gráfica justa y Reflex en 171, medir, calibrar y verificar dejan los 178 como están' {
+            (Set-JuicerPacerFps $Rivals 178 $FrontMon).Outcome | Should -Be 'Aplicado'
+            $run = New-FrontRun @(New-FrontWaitRows -Gpu 4.4 -GpuPeak 5.4) 178
+            $said = @(Get-JuicerPacerFindings $run 178 0 'nvidia' -Hz 180 -Use 'VRR' -GpuVendor 'NVIDIA')
+            $said[0].Severity | Should -Be 'Info'
+            $said[0].Title | Should -BeLike 'Se queda en 171 FPS con el ritmo en 178*'
+            $said[0].Detail | Should -BeLike '*Tu gráfica va justa*pero lo sostiene*'
+            $said += @(Get-JuicerFrameFindings $run $null 180 -Use 'VRR' -GpuVendor 'NVIDIA')
+            Save-FrontRun $run
+            $c = @(Invoke-JuicerPacerCalibration $Rivals -Monitor $FrontMon -Apply)
+            $c[-1].Title | Should -Be 'Lo limita Reflex a 171 FPS, no tu PC: el ritmo no se toca'
+            $c[-1].Detail | Should -BeLike '*tu gráfica llega, aunque justa*'
+            $said += $c
+            Save-FrontRun $run
+            $v = Invoke-JuicerPacerVerify @{ Exe = $Rivals; Old = 171; New = 178; Action = 'Subir'; Why = 'x'; Signature = $FrontSig } -Monitor $FrontMon
+            $v.Decision.Action | Should -Be 'Confirmado'
+            $said += @($v.Findings)
+            $M.Backend.State.FpsLimits[$Rivals] | Should -Be 178
+            Get-JuicerPacerFps $Rivals | Should -Be 178
+            (Read-JuicerPacer).Calibrated.Count | Should -Be 0
+            $all = ($said | ForEach-Object { "$($_.Title) $($_.Detail)" }) -join ' '
+            foreach ($wrong in '*No sostiene*', '*El procesador es el límite*', '*tiene margen*', '*sobrada*') { $all | Should -Not -BeLike $wrong }
+        }
+
         It 'sin Reflex, si llega a los 178 dice que los sostiene aunque los fotogramas varíen' {
             [void](Set-JuicerPacerFps $Rivals 178 $FrontMon)
             $run = New-FrontRun @(New-FrontWaitRows -Fps 178) 178
@@ -1981,9 +2150,28 @@ Describe 'Un límite que espera al principio del fotograma (Reflex, el del propi
             $p.ContainsKey('ShaderChange') | Should -BeFalse
             $M.Backend.State.FpsLimits[$Rivals] | Should -Be 178
             Get-JuicerPacerFps $Rivals | Should -Be 178
+            # Nobody there to say yes (-Si): the rate chosen by hand stays, and it is told how to order the other one.
+            Save-FrontRun $run
+            $auto = @(Invoke-JuicerPacerCalibration $Rivals -Monitor $FrontMon -Apply)
+            $auto[-1].Title | Should -Be 'Propuesta: de 178 a 136 FPS'
+            $auto[-1].Detail | Should -BeLike "*No se ha cambiado: los 178 FPS los elegiste tú. Para aplicarlo: -LimitarFps $Rivals -Fps 136"
+            $M.Backend.State.FpsLimits[$Rivals] | Should -Be 178
+            Get-JuicerPacerFps $Rivals | Should -Be 178
+            (Read-JuicerPacer).Calibrated.Count | Should -Be 0
+            # With their yes it is, and what was there is said.
+            @(Save-JuicerPacerCalibration $p $FrontMon)[0].Detail | Should -BeLike '*Antes tenías 178 FPS elegidos por ti.*'
+            $M.Backend.State.FpsLimits[$Rivals] | Should -Be 136
             # Real misses under the driver's limiter, whose frames are never faster than the cap: down too.
             $miss = New-FrontRun @(New-PacedRows ([double[]](@(5.8) * 368 + @(7.0) * 32)) 3.0) 171
             (Get-JuicerPacerCalibration $miss 171 171 'VRR' 48 @() 180 'Fluidez' 'NVIDIA').Action | Should -Be 'Bajar'
+        }
+
+        It 'antes de cambiar un ritmo elegido a mano, dice cuál es y cómo recuperarlo desde donde se pregunta' {
+            Get-JuicerManualRateNote 0 'juego.exe' 136 | Should -Be ''
+            Get-JuicerManualRateNote 178 'juego.exe' 136 | Should -Be 'Los 178 FPS de ahora los elegiste tú. Si aplicas la propuesta, este juego deja de usarlos y pasa al ritmo automático; puedes volver a ponerlos en «Elegido por mí».'
+            Get-JuicerManualRateNote 178 'juego.exe' 136 -Console | Should -BeLike '*volver a ponerlos con «Añadir un juego» y 178.'
+            Get-JuicerManualRateNote 178 'juego.exe' 136 -Cli | Should -BeLike '*volver a ponerlos con -LimitarFps juego.exe -Fps 178.'
+            Get-JuicerManualRateNote 178 'juego.exe' 136 -Kept | Should -Be 'No se ha cambiado: los 178 FPS los elegiste tú. Para aplicarlo: -LimitarFps juego.exe -Fps 136'
         }
 
         It 'calibrar en 171 no baja escalón a escalón un juego que sostiene su ritmo' {
@@ -2265,8 +2453,15 @@ Describe 'Lo que da un PC, sacado de una medida sin límite' {
         $low.Fps | Should -Be 145
         # A hair under is not worth a change: a free run is on the pessimistic side.
         (Get-JuicerUnpacedPlan (New-FreeRun @{ AvgFps = 200.0; Fps95 = 169.0 }) 171 51 'VRR').Action | Should -Be 'Listo'
-        # Never under the VRR range.
-        (Get-JuicerUnpacedPlan (New-FreeRun @{ AvgFps = 180.0; Fps95 = 45.0 }) 171 51 'VRR').Fps | Should -Be 51
+        # Never under the VRR range, and then without promising that it will hold it.
+        $far = Get-JuicerUnpacedPlan (New-FreeRun @{ AvgFps = 180.0; Fps95 = 45.0 }) 171 51 'VRR'
+        $far.Fps | Should -Be 51
+        $far.Why | Should -BeLike '*tampoco los sostendrá siempre*'
+        $far.Why | Should -Not -BeLike '*y 51 debería*'
+        # And with that one already waiting, it is not «your PC can do it».
+        $stuck = Get-JuicerUnpacedPlan (New-FreeRun @{ AvgFps = 60.0; Fps95 = 45.0; MedianMs = 17.0; WorkMs95 = 20.0; GpuMs95 = 20.0 }) 51 51 'VRR'
+        $stuck.Action | Should -Be 'NoLlega'
+        $stuck.Why | Should -BeLike 'Ni sin límite llega*45 FPS*Baja la calidad gráfica o la resolución.'
     }
 
     It 'la gráfica sólo cuenta si no iba al límite: al límite, su tiempo es el del fotograma' {
@@ -2281,6 +2476,8 @@ Describe 'Lo que da un PC, sacado de una medida sin límite' {
     It 'frenado por Reflex o por el juego, cuenta la cifra de ese límite y no lo que varían los fotogramas' {
         (Get-JuicerUnpacedPlan (New-FreeRun @{ AvgFps = 171.0; Fps95 = 157.0; LimiterWait = 'Reflex'; LimiterFps = 171.0; GpuBound = 0; GpuMs95 = 3.0 }) 163 51 'VRR').Action | Should -Be 'Listo'
         (Get-JuicerUnpacedPlan (New-FreeRun @{ AvgFps = 171.0; Fps95 = 157.0; GpuBound = 0; GpuMs95 = 3.0 }) 163 51 'VRR').Action | Should -Be 'Bajar'
+        # Also with a card that is full now and then: it held that rate like that.
+        (Get-JuicerUnpacedPlan (New-FreeRun @{ AvgFps = 171.0; Fps95 = 157.0; LimiterWait = 'Reflex'; LimiterFps = 171.0; LimiterTight = $true; GpuBound = 20; GpuMs95 = 5.4 }) 178 51 'VRR').Action | Should -Be 'Listo'
     }
 
     It 'un menú, el equipo ocupado o salir del juego piden repetir; con estrobo o fotogramas generados no se sabe' {

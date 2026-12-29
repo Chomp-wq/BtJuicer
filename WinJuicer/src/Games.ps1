@@ -85,25 +85,44 @@ function Get-JuicerXboxFolders {
     $out
 }
 
-function Get-JuicerGameLibraries {
-    $libs = New-Object System.Collections.ArrayList
-    $add = {
-        param($Launcher, $Path)
-        if (-not $Path) { return }
-        $p = $Path.TrimEnd('\', '/')
-        if (-not (Test-Path -LiteralPath $p)) { return }
-        foreach ($l in $libs) { if ($l.Path -eq $p) { return } }
-        [void]$libs.Add(@{ Launcher = $Launcher; Path = $p })
-    }
+# One more folder of games, if it is there and is not in the list yet.
+function Add-JuicerGameLibrary {
+    param([System.Collections.ArrayList]$List, [string]$Launcher, [string]$Path)
+    if (-not $Path) { return }
+    $p = $Path.TrimEnd('\', '/')
+    if (-not (Test-Path -LiteralPath $p)) { return }
+    foreach ($l in $List) { if ($l.Path -eq $p) { return } }
+    [void]$List.Add(@{ Launcher = $Launcher; Path = $p })
+}
 
+# Where each launcher keeps its games, @{ Launcher; Path }. Steam and Xbox apart: their games are looked for in these folders
+# (Library.ps1), and asking for all of them there would read every installed program again for each.
+function Get-JuicerSteamLibraries {
+    $libs = New-Object System.Collections.ArrayList
     $steam = Read-JuicerReg 'HKCU\Software\Valve\Steam' 'SteamPath'
     if ($steam) {
         $root = ([string]$steam.Value) -replace '/', '\'
         $vdf = Join-Path $root 'steamapps\libraryfolders.vdf'
         $folders = @($root)
         if (Test-Path -LiteralPath $vdf) { $folders = @(ConvertFrom-JuicerSteamLibraries ([IO.File]::ReadAllText($vdf))) + $folders }
-        foreach ($f in $folders) { & $add 'Steam' (Join-Path $f 'steamapps') }
+        foreach ($f in $folders) { Add-JuicerGameLibrary $libs 'Steam' (Join-Path $f 'steamapps') }
     }
+    $libs.ToArray()
+}
+
+function Get-JuicerXboxLibraries {
+    $libs = New-Object System.Collections.ArrayList
+    if (Test-JuicerWindows) {
+        foreach ($d in [IO.DriveInfo]::GetDrives()) {
+            if ($d.DriveType -eq 'Fixed') { foreach ($folder in @(Get-JuicerXboxFolders $d.RootDirectory.FullName)) { Add-JuicerGameLibrary $libs 'Xbox / Game Pass' $folder } }
+        }
+    }
+    $libs.ToArray()
+}
+
+function Get-JuicerGameLibraries {
+    $libs = New-Object System.Collections.ArrayList
+    foreach ($l in @(Get-JuicerSteamLibraries)) { Add-JuicerGameLibrary $libs $l.Launcher $l.Path }
 
     if ($env:ProgramData) {
         $manifests = Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'
@@ -111,7 +130,7 @@ function Get-JuicerGameLibraries {
             foreach ($item in (Get-ChildItem -LiteralPath $manifests -Filter '*.item' -ErrorAction SilentlyContinue)) {
                 try {
                     $loc = ([IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json).InstallLocation
-                    if ($loc) { & $add 'Epic Games' (Get-JuicerGameLibraryFolder $loc) }
+                    if ($loc) { Add-JuicerGameLibrary $libs 'Epic Games' (Get-JuicerGameLibraryFolder $loc) }
                 } catch {
                     Write-Verbose "Manifiesto de Epic ilegible: $($item.FullName)"
                 }
@@ -122,7 +141,7 @@ function Get-JuicerGameLibraries {
     $gog = 'HKLM\SOFTWARE\WOW6432Node\GOG.com\Games'
     foreach ($id in (Get-JuicerRegChildren $gog)) {
         $p = Read-JuicerReg "$gog\$id" 'path'
-        if ($p) { & $add 'GOG' (Get-JuicerGameLibraryFolder ([string]$p.Value)) }
+        if ($p) { Add-JuicerGameLibrary $libs 'GOG' (Get-JuicerGameLibraryFolder ([string]$p.Value)) }
     }
 
     # EA, Ubisoft, Battle.net, Riot...: their games are only in the registry's uninstall list.
@@ -130,17 +149,13 @@ function Get-JuicerGameLibraries {
     try {
         foreach ($g in @(Get-JuicerPublisherGames)) {
             $folder = Get-JuicerGameLibraryFolder ([string]$g.Dir)
-            if ($folder -and -not (Test-JuicerBroadFolder $folder)) { & $add $g.Launcher $folder }
+            if ($folder -and -not (Test-JuicerBroadFolder $folder)) { Add-JuicerGameLibrary $libs $g.Launcher $folder }
         }
     } catch {
         Write-Verbose "Juegos de EA, Ubisoft y otros ilegibles: $_"
     }
 
-    if (Test-JuicerWindows) {
-        foreach ($d in [IO.DriveInfo]::GetDrives()) {
-            if ($d.DriveType -eq 'Fixed') { foreach ($folder in @(Get-JuicerXboxFolders $d.RootDirectory.FullName)) { & $add 'Xbox / Game Pass' $folder } }
-        }
-    }
+    foreach ($l in @(Get-JuicerXboxLibraries)) { Add-JuicerGameLibrary $libs $l.Launcher $l.Path }
     $libs.ToArray()
 }
 

@@ -15,6 +15,10 @@ on:
     paths:
       - 'WinJuicer/**'
       - '.github/workflows/winjuicer.yml'
+  # Una vez por semana, aunque nadie toque nada: los navegadores se actualizan solos, y una regla
+  # retirada se vería aquí. No publica: publicar pide un push a main.
+  schedule:
+    - cron: '23 5 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -89,7 +93,7 @@ jobs:
   # código 3 y lo dice: basta con volver a lanzar el trabajo.
   brave:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -115,6 +119,21 @@ jobs:
       - name: La protección, en Brave
         shell: pwsh
         run: ./WinJuicer/tests/Brave/Test-Brave.ps1 -Desde ${{ matrix.desde }}
+
+      # Después de Brave, que deja puesta la estricta, y sólo si ha ido bien. Falla si Chrome o Edge rechazan
+      # una regla o abren un sitio bloqueado entero; lo de Firefox, por ahora, sólo avisa.
+      - name: La protección, en Chrome, Edge y Firefox
+        if: matrix.desde == 'cero'
+        shell: pwsh
+        run: ./WinJuicer/tests/Navegadores/Test-Navegadores.ps1
+
+      # Lo último: dos preguntas sobre el DNS de Windows, para leer la respuesta en el registro. Nunca falla.
+      - name: Preguntas sobre el DNS de Windows
+        if: matrix.desde == 'cero'
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./WinJuicer/tests/Navegadores/Show-DnsProbes.ps1
 
   # Capturas de cada pestaña de la ventana, dibujada con el hardware real del
   # runner, para revisar cómo se ve sin tener Windows a mano. No bloquea nada.

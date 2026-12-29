@@ -757,3 +757,86 @@ Describe 'La protección: DNS cifrados sin filtro y navegadores sin reglas' {
         (Read-JuicerJournal).Count | Should -Be 0
     }
 }
+
+# Get-Service gives a real object that Windows answers for: here, one that does what the test says.
+Describe 'Detener y arrancar servicios sin esperar para siempre' -Skip:([Environment]::OSVersion.Platform -ne 'Win32NT') {
+    BeforeAll {
+        # After: the state it goes to when told, and how many looks later.
+        function New-FakeSvc {
+            param([string]$Status, [string]$Through, [string]$After, [int]$Looks = 0, [string]$Fails)
+            $svc = [pscustomobject]@{ Status = $Status; Through = $Through; After = $After; Looks = $Looks; Told = 0; Gone = $false; Fails = $Fails }
+            $tell = { $this.Told++; if ($this.Fails) { throw $this.Fails }; $this.Status = $this.Through }
+            $svc | Add-Member -MemberType ScriptMethod -Name Stop -Value $tell
+            $svc | Add-Member -MemberType ScriptMethod -Name Start -Value $tell
+            $svc | Add-Member -MemberType ScriptMethod -Name Refresh -Value { if ($this.Status -eq $this.Through) { if ($this.Looks -le 0) { $this.Status = $this.After } else { $this.Looks-- } } }
+            $svc | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Gone = $true }
+            $svc
+        }
+    }
+    BeforeEach {
+        $script:Svc = $null
+        Mock -ModuleName WinJuicer Get-Service { $script:Svc }
+        Mock -ModuleName WinJuicer Start-Sleep { return }
+        # What it used before, which waits for as long as it takes.
+        Mock -ModuleName WinJuicer Stop-Service { throw 'sin límite' }
+        Mock -ModuleName WinJuicer Start-Service { throw 'sin límite' }
+    }
+
+    It 'uno que se detiene, aunque tarde un poco' {
+        $script:Svc = New-FakeSvc 'Running' 'StopPending' 'Stopped' -Looks 3
+        & (Get-Module WinJuicer) { Stop-WinService 'uno' }
+        $Svc.Status | Should -Be 'Stopped'
+        $Svc.Told | Should -Be 1
+        $Svc.Gone | Should -BeTrue
+    }
+
+    It 'uno atascado: se deja de esperar y se dice' {
+        $script:Svc = New-FakeSvc 'Running' 'StopPending' 'StopPending'
+        { & (Get-Module WinJuicer) { Stop-WinService 'uno' -TimeoutSec 0 } } | Should -Throw 'no se ha detenido en 0 segundos.'
+        $script:Svc = New-FakeSvc 'Stopped' 'StartPending' 'StartPending'
+        { & (Get-Module WinJuicer) { Start-WinService 'uno' -TimeoutSec 0 } } | Should -Throw 'no ha arrancado en 0 segundos.'
+        $script:Svc = New-FakeSvc 'Stopped' 'StartPending' 'Stopped'
+        { & (Get-Module WinJuicer) { Start-WinService 'uno' } } | Should -Throw 'no ha arrancado.'
+        $Svc.Gone | Should -BeTrue
+    }
+
+    It 'lo que ya está como se pide no se toca, y el motivo de Windows se conserva' {
+        $script:Svc = New-FakeSvc 'Stopped' 'x' 'x'
+        & (Get-Module WinJuicer) { Stop-WinService 'uno' }
+        $Svc.Told | Should -Be 0
+        $script:Svc = New-FakeSvc 'Running' 'x' 'x'
+        & (Get-Module WinJuicer) { Start-WinService 'uno' }
+        $Svc.Told | Should -Be 0
+        $script:Svc = New-FakeSvc 'Stopped' 'StartPending' 'Running' -Fails 'Acceso denegado'
+        { & (Get-Module WinJuicer) { Start-WinService 'uno' } } | Should -Throw '*Acceso denegado*'
+    }
+
+    It 'la limpieza no vacía la carpeta de un servicio que no se ha detenido, y vuelve a arrancar el otro' {
+        $dir = Join-Path $TestDrive 'descargas'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.cab'), 'x')
+        Mock -ModuleName WinJuicer Test-JuicerRebootPending { $false }
+        Mock -ModuleName WinJuicer Get-JuicerCleanupTargets { @{ Name = 'Descargas'; Path = $dir; Hours = 0; Services = @('uno', 'dos') } }.GetNewClosure()
+        Mock -ModuleName WinJuicer Get-Service { [pscustomobject]@{ Status = 'Running' } }
+        Mock -ModuleName WinJuicer Stop-WinService { if ($Name -eq 'dos') { throw 'no se ha detenido en 30 segundos.' } }
+        Mock -ModuleName WinJuicer Start-WinService { return }
+        $r = @(Invoke-JuicerCleanup -DeliveryCache $false)
+        $r[0].Note | Should -BeLike 'sin tocar: el servicio*no se ha detenido'
+        $r[0].Freed | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $dir 'a.cab') | Should -BeTrue
+        Should -Invoke -ModuleName WinJuicer Start-WinService -Times 1 -Exactly -ParameterFilter { $Name -eq 'uno' }
+        Should -Invoke -ModuleName WinJuicer Start-WinService -Times 1 -Exactly
+    }
+}
+
+Describe 'Lo que dice y toca la telemetría' {
+    It 'conoce también el otro nombre de la tarea de compatibilidad, y sólo ésa puede fallar sin deshacer lo demás' {
+        $t = Find-JuicerTweak 'privacidad.telemetria'
+        $actions = Resolve-JuicerActions $t
+        $exp = @($actions | Where-Object { $_.Optional })
+        $exp.Count | Should -Be 1
+        $exp[0].Name | Should -Be 'Microsoft Compatibility Appraiser Exp'
+        $exp[0].Path | Should -Be '\Microsoft\Windows\Application Experience\'
+        $t.Gain | Should -BeLike '*lo normal es que esos picos desaparezcan*' -Because 'Windows puede usar otra tarea: no se promete'
+    }
+}

@@ -1,6 +1,7 @@
 // Opens real pages in a real Brave, the way a person would, and says what
 // came back. Run by Test-Brave.ps1, before and after turning the protection on,
-// with a site blocked, and at the strict level.
+// with a site blocked, and at the strict level; and by tests/Navegadores, with
+// the other browsers.
 // A visible window: Brave Search answers headless browsers with a captcha.
 import { execFile } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { chromium } from 'playwright-core';
 const [exe, phase, extra] = process.argv.slice(2);
 // The strict level allows no private windows, which is what Playwright's pages
 // are: for it, and for the rule that closes a whole site, a profile of its own.
-const own = phase === 'sitio' || phase === 'estricta';
+const own = phase === 'sitio' || phase === 'estricta' || phase === 'navegador';
 const browser = own
   ? await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'brave-')), { executablePath: exe, headless: false })
   : await chromium.launch({ executablePath: exe, headless: false });
@@ -76,7 +77,7 @@ if (phase === 'actualizar') {
 async function policies(name) {
   try {
     const p = await browser.newPage();
-    await p.goto('chrome://policy', { timeout: 15000 });
+    await p.goto(/msedge/i.test(exe) ? 'edge://policy' : 'chrome://policy', { timeout: 15000 });
     // Its text lives inside shadow roots, which innerText does not reach.
     const deepText = () => {
       const walk = (n) => {
@@ -100,6 +101,15 @@ async function policies(name) {
 // so the address does not even have to exist.
 if (phase === 'sitio') {
   const out = { subdominio: await open(extra), control: await open('https://example.com/'), policy: await policies('URLBlocklist') };
+  await browser.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+}
+
+// Chrome and Edge, with the protection already strict: what they say of each
+// rule, and an address of a site that is blocked whole.
+if (phase === 'navegador') {
+  const out = { subdominio: await open(extra), policy: await policies('URLBlocklist') };
   await browser.close();
   console.log(JSON.stringify(out));
   process.exit(0);

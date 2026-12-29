@@ -261,15 +261,17 @@ function Get-JuicerStabilityFindings {
             $out += New-JuicerFinding $area 'Medio' "La gráfica se reinició $Tdr veces en 30 días$(if ($when) { " (la última, $when)" })" "$why Prueba sin overclock ni undervolt y, si sigue, reinstala el driver limpio con DDU."
         }
     }
-    # Without a figure: Windows writes one entry per core each time, so their number says nothing.
-    if ($Throttle -gt 0) {
-        $out += New-JuicerFinding $area 'Medio' 'El firmware ha frenado el procesador en los últimos 7 días' 'Windows apunta cuando la BIOS limita la velocidad del procesador: por temperatura o por límites de potencia. Revisa la refrigeración (polvo, pasta térmica, curva de ventiladores); en portátiles, el modo de rendimiento del programa del fabricante.'
-    }
     if ($out.Count -eq 0 -and $Incomplete) {
         $out += New-JuicerFinding $area 'Info' 'No se pudo leer todo el registro de errores' 'En la parte que sí se pudo leer no hay errores de hardware, pantallazos ni cuelgues de la gráfica en 30 días, pero falta el resto.'
     } elseif ($out.Count -eq 0) {
         $detail = if ($MemoryOc) { 'Tu XMP/EXPO y cualquier overclock que tengas parecen estables.' } else { '' }
         $out += New-JuicerFinding $area 'Ok' 'Sin errores de hardware, pantallazos ni cuelgues de la gráfica en 30 días' $detail
+    }
+    # Last, because it is not an error and does not take the good news away: the platform lowers the
+    # processor's speed as part of its normal power management. Without a figure: Windows writes one entry
+    # per core each time, so their number says nothing.
+    if ($Throttle -gt 0) {
+        $out += New-JuicerFinding $area 'Info' 'El firmware ha limitado el procesador en los últimos 7 días' 'Suele ser normal, sobre todo en portátiles y con batería: la BIOS baja la velocidad por potencia o temperatura y Windows lo apunta. Si jugando enchufado va lento o muy caliente, revisa la ventilación.'
     }
     $out
 }
@@ -376,18 +378,31 @@ function Get-JuicerGpuTuningFindings {
     $out
 }
 
+# The FPS limit to go with variable refresh, in words, with the very figure the frame pacer sets
+# (Get-JuicerVrrPacerCap): two from the same program would make both look made up. Hz is the rate the screen
+# is at now; VrrMax, how far its variable refresh reaches, if it is known. Without Hz, no figure.
+function Format-JuicerVrrAdvice {
+    param([int]$Hz, [int]$VrrMax)
+    $what = 'un límite de FPS algo por debajo de los Hz'
+    $short = $VrrMax -gt 0 -and $VrrMax -lt $Hz
+    $cap = Get-JuicerVrrPacerCap $(if ($short) { $VrrMax } else { $Hz })
+    if ($cap -le 0) { return "$what (Win Juicer lo calcula en Juegos)" }
+    $screen = if ($short) { "tu pantalla, cuya frecuencia variable llega a $VrrMax Hz" } else { "tu pantalla de $Hz Hz" }
+    "$what (en $screen, ${cap}: lo que pone el frame pacer de Win Juicer si no eliges tú otro)"
+}
+
 # What the vendor panels have that is worth touching. Advice, not changes:
-# their settings live in each driver's own database.
+# their settings live in each driver's own database. Hz and VrrMax, as in Format-JuicerVrrAdvice.
 function Get-JuicerDriverAdvice {
-    param([object[]]$Gpus = @())
+    param([object[]]$Gpus = @(), [int]$Hz, [int]$VrrMax)
     $area = 'Gráfica'
     $vendors = @($Gpus | Where-Object { $_.Discrete } | ForEach-Object { $_.Vendor } | Select-Object -Unique)
     $out = @()
     if ($vendors -contains 'NVIDIA') {
-        $out += New-JuicerFinding $area 'Info' 'En el Panel de control de NVIDIA, lo que sí merece la pena' 'Tamaño de la caché de sombreadores: 10 GB o Ilimitado (menos tirones tras cada actualización). Modo de baja latencia: Activado, o mejor NVIDIA Reflex en los juegos que lo traen. Con G-SYNC: activado, V-Sync activado en el panel y apagado en el juego, y un límite de FPS unos 3 por debajo de los Hz del monitor.'
+        $out += New-JuicerFinding $area 'Info' 'En el Panel de control de NVIDIA, lo que sí merece la pena' "Tamaño de la caché de sombreadores: 10 GB o Ilimitado (menos tirones tras cada actualización). Modo de baja latencia: Activado, o mejor NVIDIA Reflex en los juegos que lo traen. Con G-SYNC: activado, V-Sync activado en el panel y apagado en el juego, y $(Format-JuicerVrrAdvice $Hz $VrrMax)."
     }
     if ($vendors -contains 'AMD') {
-        $out += New-JuicerFinding $area 'Info' 'En AMD Software (Adrenalin), lo que sí merece la pena' 'Radeon Anti-Lag en juegos competitivos; FreeSync activado; Enhanced Sync y Radeon Chill desactivados si buscas la menor latencia. Con FreeSync, limita los FPS unos 3 por debajo de los Hz del monitor.'
+        $out += New-JuicerFinding $area 'Info' 'En AMD Software (Adrenalin), lo que sí merece la pena' "Radeon Anti-Lag en juegos competitivos; FreeSync activado; Enhanced Sync y Radeon Chill desactivados si buscas la menor latencia. Con FreeSync, $(Format-JuicerVrrAdvice $Hz $VrrMax)."
     }
     if ($vendors -contains 'Intel') {
         $out += New-JuicerFinding $area 'Info' 'Con una Intel Arc, el driver al día importa más que en ninguna otra' 'Cada versión trae mejoras grandes en juegos concretos, sobre todo DirectX 11 y anteriores. Actualiza desde Intel Graphics Software.'
@@ -399,7 +414,7 @@ function Get-JuicerDriverAdvice {
 # on the system. Matched against the names in Programs and Features.
 $script:KnownSoftware = @(
     @{ P = 'MSI Afterburner'; Sev = 'Info'; T = 'MSI Afterburner (overclock de GPU)'; D = 'Si tiene un perfil con «Aplicar al iniciar», tu gráfica arranca con overclock. Si ves cuelgues del driver, prueba sin él.' }
-    @{ P = 'RivaTuner Statistics Server'; Sev = 'Info'; T = 'RivaTuner (limitador de FPS)'; D = 'Bien usado: limitar los FPS unos 3 por debajo de los Hz con G-SYNC/FreeSync da la mejor latencia sin tearing.' }
+    @{ P = 'RivaTuner Statistics Server'; Sev = 'Info'; T = 'RivaTuner (limitador de FPS)'; D = 'Bien usado, con G-SYNC o FreeSync y un límite de FPS algo por debajo de los Hz evita cortes en la imagen sin añadir apenas espera. Win Juicer calcula ese límite en Juegos.' }
     @{ P = 'Ryzen Master'; Sev = 'Info'; T = 'AMD Ryzen Master (overclock de CPU)'; D = 'Lo que aplica se pierde al reiniciar salvo que lo guardes en la BIOS. Un Curve Optimizer demasiado agresivo se ve como errores WHEA 19.' }
     @{ P = 'Extreme Tuning Utility'; Sev = 'Info'; T = 'Intel XTU (overclock y undervolt)'; D = 'Su servicio reaplica el perfil en cada arranque. En equipos con la protección de undervolt de Intel, el undervolt no se aplica.' }
     @{ P = 'ThrottleStop'; Sev = 'Info'; T = 'ThrottleStop (límites y undervolt)'; D = 'Si arranca con Windows, sus límites mandan sobre los de la BIOS.' }
@@ -514,7 +529,7 @@ function Get-JuicerTuningAudit {
     } catch {
         $out += New-JuicerUnreadFinding 'Overclock y BIOS' 'No se ha podido leer la BIOS ni el modelo de la placa' $_
     }
-    try { $tpm = [string](Get-CimInstance -Namespace root/cimv2/Security/MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop).ManufacturerIdTxt } catch { Write-Verbose "Sin TPM: $_" }
+    try { $tpm = [string]@(Get-JuicerTpm | ForEach-Object { $_.ManufacturerIdTxt })[0] } catch { Write-Verbose "Sin TPM: $_" }
     $out += Get-JuicerFirmwareFindings -Cpu $cpu -BiosDate $(if ($bios) { $bios.Date }) -BiosVersion $(if ($bios) { $bios.Version } else { '' }) -Board $board -TpmVendor $tpm -Laptop $hw.Laptop
 
     $plan = ''
@@ -573,7 +588,17 @@ function Get-JuicerGpuTuningAudit {
     $rebar = @(foreach ($g in @($hw.Gpus | Where-Object { $_.Discrete -and $_.Vendor -ne 'NVIDIA' })) {
             @{ Name = $g.Name; Arc = $g.Arc; On = (Test-JuicerRebarRanges (Get-JuicerGpuMemoryRanges $g.PnpId)) }
         })
-    @(Get-JuicerGpuTuningFindings -Nvidia $nv -Rebar $rebar -Laptop $hw.Laptop) + @(Get-JuicerDriverAdvice $hw.Gpus)
+    # The screen as it is now, not the most it can do: that is what the frame pacer works with.
+    $hz = 0
+    $vrrMax = 0
+    try {
+        $m = Get-JuicerPrimaryMonitor
+        if ($m) {
+            $hz = [int]$m.Display.Hz
+            if ($m.Vrr) { $vrrMax = [int]$m.Vrr.Max }
+        }
+    } catch { Write-Verbose "Sin monitor: $_" }
+    @(Get-JuicerGpuTuningFindings -Nvidia $nv -Rebar $rebar -Laptop $hw.Laptop) + @(Get-JuicerDriverAdvice $hw.Gpus -Hz $hz -VrrMax $vrrMax)
 }
 
 # How many, or -1 when the log cannot be read: that is not «none».
@@ -651,10 +676,13 @@ function Get-JuicerNetworkAudit {
     $links = @($links | Where-Object { $_ })
     # The profile knows less about each adapter, but enough for the main thing.
     if ($links.Count -eq 0) { $links = @((Get-JuicerHardwareProfile).Adapters | Where-Object { $_ }) }
-    Get-JuicerNetworkFindings -Adapters $links -Route $route -Setup (Get-JuicerSavedSetup $route $links)
+    $setup = Get-JuicerSavedSetup $route $links
+    Get-JuicerNetworkFindings -Adapters $links -Route $route -Setup $setup
     if (@($links | Where-Object { -not $_.Wireless -and -not $_.Mobile }).Count -gt 0) {
         $drops = Read-JuicerLinkDrops
-        Get-JuicerLinkDropFindings $drops $links
+        $way = Get-JuicerRouteLink $route $links
+        # What was said while going by the wifi is not what the cable goes to.
+        Get-JuicerLinkDropFindings $drops $links -Setup $(if ($way -and -not $way.Wireless) { $setup } else { '' })
     }
     Get-JuicerEeeFollowUp
 }
@@ -909,12 +937,13 @@ function Invoke-JuicerConnectionTest {
     }
     $windows = $null
     if ($m.Use -and $m.Use.Busy -and (Get-JuicerCalmVerdict $m.Router $m.Internet $m.Pairs).Id -ne 'Bien') { $windows = & $b.Downloading }
+    $setup = Get-JuicerSavedSetup $route $links
     $say = @{
         Router = $m.Router; Internet = $m.Internet; Route = $route; Wireless = $wireless; Pairs = $m.Pairs; Use = $m.Use; Windows = $windows
-        Setup = Get-JuicerSavedSetup $route $links; Band = $(if ($wlan) { [string]$wlan.Band } else { '' })
+        Setup = $setup; Band = $(if ($wlan) { [string]$wlan.Band } else { '' })
     }
     $f = @(Get-JuicerConnectionFindings @say)
-    if ($wireless) { $f += @(Get-JuicerWifiFindings $wlan -Usb ([bool]($link -and $link.Usb)) -Drivers (Get-JuicerPnpDrivers)) }
+    if ($wireless) { $f += @(Get-JuicerWifiFindings $wlan -Usb ([bool]($link -and $link.Usb)) -Drivers (Get-JuicerPnpDrivers) -Setup $setup) }
     elseif ($link) { $f += @(Get-JuicerCableErrorFindings $m.Before $m.After) }
     $f += @(Get-JuicerNetworkSuiteFindings (Get-JuicerInstalledPrograms))
     @{ Route = $route; Router = $m.Router; Internet = $m.Internet; Pairs = $m.Pairs; Use = $m.Use; Findings = @($f | Where-Object { $_ }) }

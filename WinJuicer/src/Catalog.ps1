@@ -34,10 +34,35 @@ function Get-JuicerActivePlan {
 function Get-JuicerPowerMode { & (Get-JuicerBackend).PowerModeGet }
 function Set-JuicerPowerMode { param([string]$Scheme) & (Get-JuicerBackend).PowerModeSet $Scheme }
 
+# Throws when the plans cannot be read: that is not the same as the plan being gone.
 function Test-JuicerPlanExists {
     param([string]$Guid)
     $r = Invoke-JuicerNative 'powercfg.exe' @('/list')
+    if ($r.Code -ne 0) { throw "powercfg no pudo leer los planes de energía: $($r.Output)" }
     $r.Output -match [regex]::Escape($Guid)
+}
+
+# Windows keeps one power mode for the charger and another for the battery, and only lets the one in use
+# be read and changed. So the tweak is judged, and undone, on the one it was applied to.
+function Test-JuicerPowerModeSet {
+    $entry = Get-JuicerNetEntry 'energia.modo'
+    $source = if ($entry) { [string]@($entry.Actions)[0].State.Source } else { '' }
+    if ($source -and $source -ne (Get-JuicerPowerSource)) { return $true }
+    (Get-JuicerPowerMode) -eq $script:BestPerformanceMode
+}
+
+function Restore-JuicerPowerMode {
+    param([Parameter(Mandatory)]$State)
+    $now = Get-JuicerPowerSource
+    if ($State.Source -and $State.Source -ne $now) {
+        if ($State.Source -eq 'AC') { throw 'Este cambio es del modo de energía con el cargador puesto. Conecta el cargador y vuelve a deshacerlo.' }
+        throw 'Este cambio es del modo de energía con batería. Quita el cargador un momento y vuelve a deshacerlo.'
+    }
+    # From before the side was kept: most likely the charger's, which is what the text asks for.
+    if (-not $State.Source -and $now -eq 'DC') {
+        throw 'Windows guarda un modo de energía para el cargador y otro para la batería, y lo normal es que este cambio sea el del cargador. Conéctalo y vuelve a deshacerlo. Si lo aplicaste con batería, enchúfalo y deshazlo igualmente, y cambia tú el de la batería en el control «Modo de energía».'
+    }
+    Set-JuicerPowerMode $State.Mode
 }
 
 function New-JuicerPlan {
@@ -308,7 +333,8 @@ function Get-JuicerKeyFlagsBefore {
     $id = Get-JuicerActionId $Action
     try { $entry = Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.teclas' } catch { Write-Verbose "Diario ilegible: $_"; return $null }
     if ($null -eq $entry -or @($entry.Recipe) -contains (Get-JuicerRecipeId $Action)) { return $null }
-    $c = @($entry.Actions | Where-Object { $_.Id -eq $id }) | Select-Object -First 1
+    # (Not the one of another account of this PC: those are its keys.)
+    $c = @($entry.Actions | Where-Object { (Get-JuicerPlainCaptureId $_.Id) -eq $id -and -not (Test-JuicerOtherAccount $_) }) | Select-Object -First 1
     if ($null -eq $c) { return $null }
     Get-JuicerKeyFlags $c.Old
 }
@@ -646,10 +672,19 @@ function New-JuicerCatalog {
                 }
                 Restore = {
                     param($s)
-                    $r = Invoke-JuicerNative 'powercfg.exe' @('/setactive', $s.Previous)
+                    $back = [string]$s.Previous
+                    # The plan of a program that has been uninstalled since (a maker's, an imported one) is
+                    # gone, and asking for it would fail for ever.
+                    $gone = -not (Test-JuicerPlanExists $back) -and (Test-JuicerPlanExists $script:BalancedPlan)
+                    if ($gone) { $back = $script:BalancedPlan }
+                    $r = Invoke-JuicerNative 'powercfg.exe' @('/setactive', $back)
                     if ($r.Code -ne 0) { throw "powercfg no pudo volver al plan anterior: $($r.Output)" }
-                    if (-not $s.Existed -and $s.Previous -ne $script:JuicerPlan) {
+                    if (-not $s.Existed -and $back -ne $script:JuicerPlan) {
                         [void](Invoke-JuicerNative 'powercfg.exe' @('/delete', $script:JuicerPlan))
+                    }
+                    if ($gone) {
+                        Write-JuicerLog "El plan de energía de antes ($($s.Previous)) ya no existe: se activa el Equilibrado de Windows"
+                        @{ Note = 'El plan de energía que tenías ya no existe: se ha puesto el Equilibrado de Windows.' }
                     }
                 }
             }
@@ -669,10 +704,10 @@ function New-JuicerCatalog {
         Actions = @(
             @{
                 Type = 'Custom'; Key = 'overlay'; Label = 'Modo de energía: mejor rendimiento'
-                Test = { (Get-JuicerPowerMode) -eq $script:BestPerformanceMode }
-                Capture = { @{ Mode = (Get-JuicerPowerMode) } }
+                Test = { Test-JuicerPowerModeSet }
+                Capture = { @{ Mode = (Get-JuicerPowerMode); Source = (Get-JuicerPowerSource) } }
                 Apply = { Set-JuicerPowerMode $script:BestPerformanceMode }
-                Restore = { param($s) Set-JuicerPowerMode $s.Mode }
+                Restore = { param($s) Restore-JuicerPowerMode $s }
             }
         )
     }
@@ -1009,13 +1044,15 @@ function New-JuicerCatalog {
         Id = 'privacidad.telemetria'; Category = 'Privacidad'; Level = 2; Impact = 'Bajo'; Reboot = 'Reinicio'
         Title = 'Telemetría al mínimo y sin sus tareas programadas'
         What = 'Pone por directiva los datos de diagnóstico al mínimo y desactiva las tareas que los recogen: el evaluador de compatibilidad (CompatTelRunner), el programa de mejora de la experiencia y el recolector de diagnóstico de disco.'
-        Gain = 'CompatTelRunner.exe es el que, de vez en cuando, se come el disco y la CPU durante minutos. Sin él, desaparecen esos picos. Si una actualización vuelve a activar su tarea, Win Juicer te lo dirá.'
+        Gain = 'CompatTelRunner.exe es el que, de vez en cuando, se come el disco y la CPU durante minutos. Sin sus tareas programadas, lo normal es que esos picos desaparezcan. Si una actualización vuelve a activar su tarea, Win Juicer te lo dirá.'
         Cost = 'Configuración dirá «Tu organización administra algunas opciones». En Home y Pro Windows sube el mínimo a «Obligatorio». Windows Update usa ese evaluador para avisar de incompatibilidades antes de una actualización grande.'
         Skip = { if (Test-JuicerInsider) { 'Estás en Windows Insider, que necesita los datos de diagnóstico.' } }
         Actions = @(
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'AllowTelemetry'; Value = 0 }
             @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'DoNotShowFeedbackNotifications'; Value = 1 }
             @{ Type = 'Task'; Path = '\Microsoft\Windows\Application Experience\'; Name = 'Microsoft Compatibility Appraiser'; Enabled = $false }
+            # Its name in some recent Windows 11. Whether Windows lets it be turned off there is not certain.
+            @{ Type = 'Task'; Path = '\Microsoft\Windows\Application Experience\'; Name = 'Microsoft Compatibility Appraiser Exp'; Enabled = $false; Optional = $true }
             @{ Type = 'Task'; Path = '\Microsoft\Windows\Application Experience\'; Name = 'ProgramDataUpdater'; Enabled = $false }
             @{ Type = 'Task'; Path = '\Microsoft\Windows\Customer Experience Improvement Program\'; Name = 'Consolidator'; Enabled = $false }
             @{ Type = 'Task'; Path = '\Microsoft\Windows\Customer Experience Improvement Program\'; Name = 'UsbCeip'; Enabled = $false }
@@ -1320,7 +1357,7 @@ function New-JuicerCatalog {
         Title = 'Desactivar la integridad de memoria (HVCI)'
         What = 'Apaga la integridad de memoria de «Aislamiento del núcleo», que verifica cada driver dentro de una máquina virtual protegida.'
         Gain = 'Microsoft reconoce que cuesta rendimiento en juegos y propone desactivarla a quien priorice jugar. En pruebas publicadas, de casi nada a más de un 10 % según juego y procesador.'
-        Cost = 'Un driver malicioso o vulnerable lo tiene más fácil para hacerse con el núcleo de Windows. Si algún juego o anti-trampas deja de abrir, deshazlo.'
+        Cost = 'Un driver malicioso o vulnerable lo tiene más fácil para hacerse con el núcleo de Windows. Si algún juego o anti-trampas deja de abrir, deshazlo. Riot Vanguard la pide para su modo bajo demanda.'
         Skip = {
             $p = Read-JuicerReg 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard' 'HypervisorEnforcedCodeIntegrity'
             if ($p -and $p.Value -ne 0) { 'La impone una directiva de grupo; Win Juicer no toca directivas de empresa.' }
@@ -1337,7 +1374,7 @@ function New-JuicerCatalog {
         Title = 'No arrancar el hipervisor de Windows'
         What = 'Impide que el hipervisor se cargue al arrancar, y con él la seguridad basada en virtualización (VBS).'
         Gain = 'Quita la capa de virtualización que se interpone entre Windows y el hardware, y con ella el coste de VBS que apagar la integridad de memoria no quita. En algunos equipos con Windows 11 24H2 o posterior VBS sigue activo: míralo en el diagnóstico después de reiniciar.'
-        Cost = 'Dejan de funcionar WSL 2, Hyper-V, Windows Sandbox, Docker Desktop y Credential Guard. Si BitLocker está activo, se suspende durante un reinicio para que no pida la clave de recuperación.'
+        Cost = 'Dejan de funcionar WSL 2, Hyper-V, Windows Sandbox, Docker Desktop y Credential Guard, y el modo bajo demanda de Riot Vanguard, que pide VBS. Si BitLocker está activo, se suspende durante un reinicio para que no pida la clave de recuperación.'
         Actions = @(
             @{
                 Type = 'Custom'; Key = 'hypervisorlaunchtype'; Label = 'Arranque: hypervisorlaunchtype off'

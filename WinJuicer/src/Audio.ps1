@@ -626,7 +626,8 @@ function New-JuicerAudioTweak {
 
 # --- The helper script and its task -------------------------------------------------------
 
-function Get-JuicerAudioHelperDir { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'WinJuicer' }
+# Of the person at the screen, even if Win Juicer has the permissions of another account.
+function Get-JuicerAudioHelperDir { Join-Path (Get-JuicerPersonalFolder) 'WinJuicer' }
 
 # The script the task runs: self-contained (the interop is inside it), because it
 # lives in the user's profile and cannot depend on where Win Juicer was started from.
@@ -654,19 +655,19 @@ try {
     $head + "`n    Add-Type -TypeDefinition @'`n" + $script:AudioCSharp + "`n'@`n" + $tail
 }
 
+# The file first: without it there is no need to ask for the task, which is slower.
 function Get-WinAudioHelperState {
     if (-not (Test-JuicerWindows)) { return @{ Installed = $false; Running = $false } }
+    $file = Join-Path (Get-JuicerAudioHelperDir) $script:AudioHelperFile
+    if (-not (Test-Path -LiteralPath $file)) { return @{ Installed = $false; Running = $false } }
     $task = $null
     try { $task = Get-ScheduledTask -TaskName $script:AudioTask -ErrorAction SilentlyContinue } catch { Write-Verbose "Sin tareas programadas: $_" }
-    $file = Join-Path (Get-JuicerAudioHelperDir) $script:AudioHelperFile
-    @{
-        Installed = [bool]($null -ne $task -and (Test-Path -LiteralPath $file))
-        Running = [bool]($null -ne $task -and [string]$task.State -eq 'Running')
-    }
+    @{ Installed = $null -ne $task; Running = [bool]($null -ne $task -and [string]$task.State -eq 'Running') }
 }
 
 function Install-WinAudioHelper {
     if (-not (Test-JuicerWindows)) { return }
+    $user = Get-JuicerTaskUser
     $dir = Get-JuicerAudioHelperDir
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $file = Join-Path $dir $script:AudioHelperFile
@@ -674,7 +675,6 @@ function Install-WinAudioHelper {
     [IO.File]::WriteAllText($file, (Get-JuicerAudioHelperScript), (New-Object Text.UTF8Encoding $true))
     # Windows PowerShell 5.1 compiles the interop with its own compiler and is on every Windows 11.
     # Not powershell.exe directly: Windows Terminal would show its window (see New-JuicerHiddenTaskAction).
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-JuicerHiddenTaskAction -Script $file
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $trigger.Delay = 'PT30S'
@@ -692,7 +692,9 @@ function Install-WinAudioHelper {
 function Remove-WinAudioHelper {
     if (-not (Test-JuicerWindows)) { return }
     $file = Join-Path (Get-JuicerAudioHelperDir) $script:AudioHelperFile
-    if ($null -ne (Get-ScheduledTask -TaskName $script:AudioTask -ErrorAction SilentlyContinue)) {
+    $task = Get-ScheduledTask -TaskName $script:AudioTask -ErrorAction SilentlyContinue
+    if ($null -ne $task) {
+        $file = Get-JuicerTaskScript $task $file
         Stop-ScheduledTask -TaskName $script:AudioTask -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $script:AudioTask -Confirm:$false
     }

@@ -140,6 +140,37 @@ Describe 'Mi red: de cómo estás conectado a qué hacer' {
         $r.Verdict.Title | Should -Be 'Tu conexión va bien, en calma y ocupada'
         $r.Advice.Count | Should -Be 0
         $r.LoadNote | Should -Be ''
+        # But there is a way by air behind that cable, and ten seconds do not see everything.
+        $r.Verdict.Detail | Should -BeLike 'No hace falta tocar nada.*usa «Vigilar mientras juego»*'
+    }
+
+    It 'una línea que tarda ocho segundos en arrancar se mide igual' {
+        $m = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
+        $m.Backend.State.PingLoad['Down'] = @{ $NetRouter = @(1..10 | ForEach-Object { 2 }); $NetFar = @(1..10 | ForEach-Object { 44 }) }
+        $m.Backend.State.Load['Down'] = @{ Bytes = @(0); Source = 'Cloudflare'; Error = '' }
+        # A tenth of a second each time it is asked: the first data come at the eightieth.
+        $state = @{ Asked = 0 }
+        $m.Backend['LineLoadStatus'] = {
+            $state.Asked++
+            @{ Running = $true; Bytes = [int64][Math]::Max(0, $state.Asked - 79) * 12500000; Source = 'Cloudflare'; Error = '' }
+        }.GetNewClosure()
+        $p = & (Get-Module WinJuicer) { Measure-JuicerLoad 'Down' (Measure-JuicerCalm '192.168.1.1' '') '192.168.1.1' }
+        $p.Error | Should -Be ''
+        $p.Valid | Should -BeTrue
+        $p.Added | Should -Be 30
+        $p.Mbps | Should -Be 100
+    }
+
+    It 'por cable a un repetidor que falla en calma: arreglarlo, y además vigilar jugando' {
+        $lost = @{ 5 = $null; 6 = $null; 18 = $null; 30 = $null }
+        $null = New-NetHome @(New-FakeLink) (New-NetSeries 4 $lost) (New-NetSeries 18 $lost)
+        [void](Set-JuicerHomeNetSetup -Setup 'Repetidor')
+        $r = Invoke-JuicerHomeNet -Now $NetDay
+        $r.Verdict.Id | Should -Be 'reposo-casa'
+        Get-NetFirst $r 4 | Should -Be 'repetidor-sitio repetidor-5ghz repetidor-cable vigilar'
+        # A cable straight to the router does not come and go.
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        @((Invoke-JuicerHomeNet -Now $NetDay).Advice | Where-Object { $_.Id -eq 'vigilar' }).Count | Should -Be 0
     }
 
     It 'portátil por wifi de 2,4 GHz con poca señal: acercarse, 5 GHz y un cable' {
@@ -228,11 +259,42 @@ Describe 'Mi red: de cómo estás conectado a qué hacer' {
         $r.Verdict.Id | Should -Be 'reposo-fuera'
         Get-NetFirst $r | Should -Be 'movil-ventana movil-solo movil-varia'
         @($r.Advice | Where-Object { $_.Id -in 'operador', 'sqm', 'movil-usb' }).Count | Should -Be 0
-        (Get-JuicerHomeNetState).Question.Preselect | Should -Be 'Movil'
+        $s = Get-JuicerHomeNetState
+        $s.Question.Preselect | Should -Be 'Movil'
+        $s.Paid | Should -Be 'Medida'
         # Asked for, knowing what it costs, it does measure.
         $r = Invoke-JuicerHomeNet -Load -AllowMetered -Now $NetDay
         (Get-NetCalls $m 'load Down*').Count | Should -Be 1
         $r.Verdict.Title | Should -Be 'El atasco se forma en la red del móvil'
+    }
+
+    It 'por un móvil sin marcar de uso medido tampoco gasta sus datos sin preguntar: <Name>' -ForEach @(
+        @{ Name = 'por USB'; Mobile = $true; Gateway = '192.168.1.1'; Said = '' }
+        @{ Name = 'por el wifi de un iPhone'; Mobile = $false; Gateway = '172.20.10.1'; Said = '' }
+        @{ Name = 'porque lo dijo'; Mobile = $false; Gateway = '192.168.1.1'; Said = 'Movil' }
+    ) {
+        $link = if ($Mobile) { New-FakeLink -Over @{ Mobile = $true; Usb = $true } } else { New-FakeLink -Wireless }
+        $m = New-NetHome @($link) (New-NetSeries 3) (New-NetSeries 45)
+        $m.Backend.State.Route.Gateway = $Gateway
+        $m.Backend.State.GatewayMacs[$Gateway] = $NetMac
+        $m.Backend.State.Ping[$Gateway] = New-NetSeries 3
+        if ($Said) { [void](Set-JuicerHomeNetSetup -Setup $Said) }
+        Set-NetLoad $m 'Down' 4 50
+        foreach ($cost in $null, $false) {
+            $m.Backend.State.Metered = $cost
+            (Get-JuicerHomeNetState).Paid | Should -Be 'Movil'
+            $r = Invoke-JuicerHomeNet -Load -Now $NetDay
+            (Get-NetCalls $m 'load*').Count | Should -Be 0
+            $r.LoadNote | Should -Be 'Sales a internet por un móvil: no se ha ocupado la línea, para no gastar sus datos.'
+            $r.OfferOwn | Should -BeTrue
+        }
+        [void](Invoke-JuicerHomeNet -Load -AllowMetered -Now $NetDay)
+        (Get-NetCalls $m 'load Down*').Count | Should -Be 1
+        # Said in this same call, before anything is kept.
+        $m = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
+        (Get-JuicerHomeNetState).Paid | Should -Be ''
+        (Invoke-JuicerHomeNet -Load -Setup 'Movil' -Now $NetDay).LoadNote | Should -BeLike 'Sales a internet por un móvil*'
+        (Get-NetCalls $m 'load*').Count | Should -Be 0
     }
 
     It 'por una VPN: quitarla y medir, sin ocupar la línea ni guardar nada' {
@@ -375,6 +437,15 @@ Describe 'Mi red: dónde falla' {
         (Get-NetTestVerdict -Down (New-NetPhase) -Up (New-NetPhase 'Up') -CityMs 60).Detail | Should -BeLike '*es distancia, y eso no lo baja ningún ajuste.'
         (Get-NetTestVerdict -Down (New-NetPhase) -Up (New-NetPhase 'Up') -CityMs 59).Detail | Should -Be 'No hace falta tocar nada.'
     }
+
+    It 'si todo va bien, manda a vigilar sólo donde los tirones van y vienen' {
+        $hint = '*usa «Vigilar mientras juego»*'
+        (Get-NetTestVerdict -Link (New-FakeLink -Wireless) -Setup 'Router').Detail | Should -BeLike $hint
+        foreach ($s in 'Repetidor', 'Mesh', 'Plc') { (Get-NetTestVerdict -Down (New-NetPhase) -Up (New-NetPhase 'Up') -Setup $s).Detail | Should -BeLike $hint -Because $s }
+        foreach ($s in 'Router', 'NoSe', '') { (Get-NetTestVerdict -Setup $s).Detail | Should -Not -BeLike $hint -Because "«$s»" }
+        # Where something fails there is already what to do.
+        (Get-NetTestVerdict -Down (New-NetPhase -Added 100) -Link (New-FakeLink -Wireless) -Setup 'Router').Detail | Should -Not -BeLike $hint
+    }
 }
 
 Describe 'Mi red: qué hacer' {
@@ -406,9 +477,50 @@ Describe 'Mi red: qué hacer' {
 
     It 'los números para el router salen sólo si la línea la ocupó Win Juicer en los dos sentidos' {
         $how = { param($Down, $Up) @(Get-JuicerNetAdvice -Verdict @{ Id = 'linea' } -Setup 'Router' -Link (New-FakeLink) -Down $Down -Up $Up | Where-Object { $_.Id -eq 'sqm' })[0].How }
-        & $how (New-NetPhase -Mbps 94.6) (New-NetPhase 'Up' -Mbps 11) | Should -BeLike 'Ponle 85 Mb/s de bajada y 10 Mb/s de subida*'
+        & $how (New-NetPhase -Mbps 94.6) (New-NetPhase 'Up' -Mbps 11) | Should -BeLike 'Ponle 85 Mb/s de bajada y 9,9 Mb/s de subida, un poco menos de lo que da tu línea. Si te los pide en kb/s, son 85000 y 9900.*'
+        # From 10 up, whole numbers and nothing to multiply.
+        & $how (New-NetPhase -Mbps 300) (New-NetPhase 'Up' -Mbps 20) | Should -BeLike 'Ponle 270 Mb/s de bajada y 18 Mb/s de subida, un poco menos de lo que da tu línea. Si el ping*'
+        # An upload of 1 Mb/s: a limit of 1 would not be one.
+        & $how (New-NetPhase -Mbps 9) (New-NetPhase 'Up' -Mbps 1) | Should -BeLike 'Ponle 8,1 Mb/s de bajada y 0,9 Mb/s de subida*8100 y 900.*'
         & $how (New-NetPhase -Mbps 94.6) $null | Should -Not -Match '\d+ Mb/s'
         & $how (New-NetPhase -Mbps 94.6 -Own $true) (New-NetPhase 'Up' -Mbps 11) | Should -Not -Match '\d+ Mb/s'
+    }
+
+    It 'el límite siempre queda por debajo de lo que da la línea, y nunca en nada: <_> Mb/s' -ForEach @(0.2, 0.5, 1, 1.1, 3, 4.9, 5, 7.7, 9.9, 11, 11.2, 50, 94.6, 300, 1000) {
+        foreach ($share in 0.8, 0.9) {
+            $to = Get-JuicerShareMbps $_ $share
+            $to | Should -BeGreaterThan 0
+            $to | Should -BeLessOrEqual ($_ * $share + 1e-9)
+            # Nor far under it: a tenth in a slow line, one in a fast one.
+            $to | Should -BeGreaterThan ($_ * $share - $(if ($_ * $share -lt 10) { 0.1 } else { 1 }) - 1e-9)
+        }
+    }
+
+    It 'después de vigilar no se manda a vigilar ni a medir: se arregla algo y se vigila otra vez' {
+        $seen = @{ HomePauses = 3; OutPauses = 0; UnknownPauses = 0; PcPauses = 0 }
+        foreach ($setup in '', 'Router', 'Repetidor', 'Mesh', 'Plc', 'Movil', 'NoSe') {
+            foreach ($link in (New-FakeLink), (New-FakeLink -Wireless)) {
+                foreach ($id in 'reposo-casa', 'reposo-fuera', 'reposo-no-se-sabe', 'pc-ocupado') {
+                    $why = "$setup $($link.Name) $id"
+                    $a = @(Get-JuicerNetAdvice -Verdict @{ Id = $id } -Setup $setup -Link $link -Wlan @{ Band = '5 GHz'; Dbm = -60 } -Watched $seen)
+                    $a.Count | Should -BeGreaterThan 0 -Because $why
+                    @($a | Where-Object { $_.Id -in 'vigilar', 'repetidor-comparar', 'plc-comparar', 'medir-solo' }).Count | Should -Be 0 -Because $why
+                    @($a | Where-Object { $_.How -like '*mide otra vez y te digo*' }).Count | Should -Be 0 -Because $why
+                }
+            }
+        }
+        $a = @(Get-JuicerNetAdvice -Verdict @{ Id = 'reposo-casa' } -Setup 'Repetidor' -Link (New-FakeLink) -Watched $seen)
+        $a[0].How | Should -BeLike 'Muévelo hacia el router.*Cuando lo hayas hecho, vuelve a vigilar una partida y compara.'
+        # The tweak that the watch itself justifies is among the three that are shown.
+        $offers = @(@{ Id = 'red.wifiescaneo'; Skip = '' })
+        $wlan = @{ Band = '2,4 GHz'; Dbm = -79 }
+        $a = @(Get-JuicerNetAdvice -Verdict @{ Id = 'reposo-casa' } -Setup 'Repetidor' -Link (New-FakeLink -Wireless) -Wlan $wlan -Offers $offers -Watched $seen)
+        @($a | Select-Object -First 3 | ForEach-Object { $_.Id }) | Should -Be @('acercar', 'wifi-parones', 'cable-al-router')
+        @($a | Where-Object { $_.Id -eq 'wifi-parones' }).Count | Should -Be 1
+        # Without pauses at home, each one in its place.
+        $seen.HomePauses = 1
+        $a = @(Get-JuicerNetAdvice -Verdict @{ Id = 'reposo-casa' } -Setup 'Repetidor' -Link (New-FakeLink -Wireless) -Wlan $wlan -Offers $offers -Watched $seen)
+        @($a | Select-Object -First 2 | ForEach-Object { $_.Id }) | Should -Be @('acercar', 'wifi-del-router')
     }
 
     It 'un ajuste sale en los consejos sólo mientras se puede probar' {
@@ -526,6 +638,9 @@ Describe 'Mi red: medir con la línea ocupada' {
         $m = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
         Get-JuicerHomeNetNotice -Load | Should -BeLike '*75 MB*100 Mb/s*Nunca más de 1 GB*tu router, Cloudflare y, si hace falta, OVHcloud. No envía datos tuyos.'
         Get-JuicerHomeNetNotice -Load -Metered $true | Should -BeLike '*uso medido: esto gasta de tus datos.'
+        Get-JuicerHomeNetNotice -Load -Paid 'Medida' | Should -BeLike '*uso medido: esto gasta de tus datos.'
+        Get-JuicerHomeNetNotice -Load -Paid 'Movil' | Should -BeLike '*por un móvil: esto gasta de sus datos, y con buena cobertura pueden ser cientos de MB.'
+        Get-JuicerHomeNetNotice -Load | Should -Not -BeLike '*gasta de*'
         Get-JuicerHomeNetNotice | Should -BeLike '*No ocupa la línea ni envía datos tuyos.'
         Get-JuicerHomeNetNotice -OwnLoad | Should -Not -BeLike '*OVH*'
         (Get-NetCalls $m '*').Count | Should -Be 0
@@ -550,6 +665,13 @@ Describe 'Mi red: medir con la línea ocupada' {
         $r.LoadNote | Should -BeLike 'No se ha podido medir con una subida:*'
         $r.Verdict.Title | Should -Be 'Tu conexión va bien, en calma y con una descarga'
         (Get-NetCalls $m 'load stop').Count | Should -Be 4
+    }
+
+    It 'si no ha llegado nada a tiempo, pide repetir antes de culpar a nadie' {
+        $null = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
+        $r = Invoke-JuicerHomeNet -Load -Now $NetDay
+        $r.Down.Error | Should -Be 'sin respuesta'
+        $r.LoadNote | Should -BeLike 'No se ha podido ocupar la línea: el servidor de la prueba no ha respondido a tiempo.*Vuelve a medir; si se repite, puede que tu operador o un antivirus lo bloquee.*'
     }
 
     It 'un servidor que rechaza la subida no la da por hecha, aunque algo saliera, ni culpa a la línea' {
@@ -618,18 +740,19 @@ Describe 'Mi red: medir con la línea ocupada' {
         $r.Lines[0] | Should -BeLike '*Con una descarga: más de 1000 ms (se estropea).*'
     }
 
-    It 'con tu propia descarga no usa ningún servidor, y vale desde 5 Mb/s' {
+    It 'con tu propia descarga no usa ningún servidor, y espera a que coja velocidad' {
         $m = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
         $guid = (New-FakeLink).Guid
         $far = { param($Ms) @(1..40 | ForEach-Object { $Ms }) }
         $m.Backend.State.PingNext[$NetFar] = @((& $far 14), (& $far 90))
-        # Quiet during the calm (two readings), then nothing for a second, and then a download of 48 Mb/s: 6 MB a second,
-        # 24 MB in the four of the measurement.
-        $m.Backend.State.NetBytes[$guid] = @(0, 100, 100, 200, 6000200, 30000200 | ForEach-Object { @{ In = [int64]$_; Out = [int64]0; InErrors = 0 } })
+        # Quiet during the calm (two readings) and for a second; a page that opens, and quiet again; and then a download that
+        # climbs to 48 Mb/s: 6 MB a second, 24 MB in the four of the measurement.
+        $m.Backend.State.NetBytes[$guid] = @(0, 100, 100, 200, 1250200, 1250300, 2250300, 5250300, 11250300, 17250300, 23250300, 47250300 | ForEach-Object { @{ In = [int64]$_; Out = [int64]0; InErrors = 0 } })
         $script:NetSaid = @()
         $r = Invoke-JuicerHomeNet -OwnLoad -Setup 'Router' -Now $NetDay -OnStatus { param($Text) $script:NetSaid += $Text }
         (Get-NetCalls $m 'load*').Count | Should -Be 0
         @($NetSaid | Where-Object { $_ -like 'Empieza ahora una descarga grande*' }).Count | Should -Be 1
+        @($NetSaid | Where-Object { $_ -like 'Ya la veo: esperando a que coja velocidad*' }).Count | Should -Be 2
         $r.Down.Own | Should -BeTrue
         $r.Down.Mbps | Should -Be 48
         $r.Verdict.Id | Should -Be 'linea'
@@ -640,8 +763,50 @@ Describe 'Mi red: medir con la línea ocupada' {
         $m.Backend.State.Turns.Clear()
         $m.Backend.State.NetBytes[$guid] = @(@{ In = [int64]0; Out = [int64]0; InErrors = 0 })
         $r = Invoke-JuicerHomeNet -OwnLoad -Setup 'Router' -Now $NetDay
-        $r.LoadNote | Should -BeLike 'No ha valido: no se ha visto ninguna descarga ni subida de 5 Mb/s o más*en calma sí vale.'
+        $r.LoadNote | Should -BeLike 'No ha valido: no se ha visto ninguna descarga de 2 Mb/s o más, ni subida de 0,8.*en calma sí vale.'
         $r.Verdict.Id | Should -Be 'sin-carga'
+    }
+
+    It 'una línea que sube a 1 Mb/s se puede medir subiendo, y las respuestas de una descarga no son una subida' {
+        $m = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
+        $guid = (New-FakeLink).Guid
+        # What goes in and out by the second, in kb/s, and four seconds of the last one while it is measured.
+        $turns = {
+            param([double]$In, [double]$Out)
+            foreach ($s in 0, 0, 0, 1, 2, 3, 7) { @{ In = [int64]($s * $In * 125); Out = [int64]($s * $Out * 125); InErrors = 0 } }
+        }
+        $m.Backend.State.NetBytes[$guid] = @(& $turns 100 1000)
+        $r = Invoke-JuicerHomeNet -OwnLoad -Setup 'Router' -Now $NetDay
+        $r.Up.Own | Should -BeTrue
+        $r.Up.Mbps | Should -Be 1
+        $r.Down | Should -BeNullOrEmpty
+        $m.Backend.State.Turns.Clear()
+        $m.Backend.State.NetBytes[$guid] = @(& $turns 40000 900)
+        $r = Invoke-JuicerHomeNet -OwnLoad -Setup 'Router' -Now $NetDay
+        $r.Down.Mbps | Should -Be 40
+        $r.Up | Should -BeNullOrEmpty
+    }
+
+    It 'si la descarga se para mientras se mide, dice cuál y de cuánto ha bajado' {
+        $m = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
+        $m.Backend.State.NetBytes[(New-FakeLink).Guid] = @(0, 0, 0, 1, 2, 3, 3 | ForEach-Object { @{ In = [int64]$_ * 1000000; Out = [int64]0; InErrors = 0 } })
+        $r = Invoke-JuicerHomeNet -OwnLoad -Setup 'Router' -Now $NetDay
+        $r.LoadNote | Should -Be 'No ha valido: tu descarga ha bajado de 2 Mb/s mientras se medía. Lo medido en calma sí vale.'
+        $r.OfferOwn | Should -BeTrue
+    }
+
+    It 'una descarga propia que no llega ni a la mitad de lo que dio la prueba avisa de que quizá no llenó la línea' {
+        $m = New-NetHome @(New-FakeLink) (New-NetSeries 1) (New-NetSeries 14)
+        Set-NetLoad $m 'Down' 2 20 100
+        Set-NetLoad $m 'Up' 2 20 20
+        (Invoke-JuicerHomeNet -Load -Setup 'Router' -Now $NetDay).LoadNote | Should -Be ''
+        foreach ($case in @(@{ Mbps = 40; Setup = 'Router'; Note = 'Tu descarga sólo ha llegado a 40 Mb/s, y la última prueba dio 100 Mb/s: puede que no haya llenado la línea.' }, @{ Mbps = 60; Setup = 'Router'; Note = '' }, @{ Mbps = 40; Setup = 'Repetidor'; Note = '' })) {
+            $m.Backend.State.Turns.Clear()
+            $m.Backend.State.NetBytes[(New-FakeLink).Guid] = @(0, 0, 0, 1, 2, 3, 7 | ForEach-Object { @{ In = [int64]$_ * $case.Mbps * 125000; Out = [int64]0; InErrors = 0 } })
+            $r = Invoke-JuicerHomeNet -OwnLoad -Setup $case.Setup -Now $NetDay.AddDays(1)
+            $r.Down.Mbps | Should -Be $case.Mbps
+            $r.LoadNote | Should -Be $case.Note
+        }
     }
 
     It 'al cancelar deja libre la línea y no guarda nada' {
@@ -690,9 +855,9 @@ Describe 'Mi red: antes y ahora' {
     BeforeAll {
         # A kept measurement: how much the answers vary in calm, and what each direction adds.
         function New-NetRun {
-            param([double]$Jitter = 1, [int]$Lost = 0, $Down = $null, $Up = $null, [double]$Mbps = 100, [string]$Medium = 'Cable', [string]$At = '2026-03-10T20:00:00', [string[]]$Changes = @())
-            $load = { param($Added) if ($null -ne $Added) { @{ Median = 14 + $Added; Added = $Added; Mbps = $Mbps; Valid = $true } } }
-            @{ At = $At; Medium = $Medium; Setup = 'Repetidor'; Rest = @{ Median = 14; Jitter = $Jitter; Lost = $Lost; Sent = 40; Valid = $true }; Down = (& $load $Down); Up = (& $load $Up); VerdictId = 'casa'; Changes = $Changes }
+            param([double]$Jitter = 1, [int]$Lost = 0, $Down = $null, $Up = $null, [double]$Mbps = 100, [string]$Medium = 'Cable', [string]$At = '2026-03-10T20:00:00', [string[]]$Changes = @(), [double]$Calm = 14, [string]$Setup = 'Repetidor')
+            $load = { param($Added) if ($null -ne $Added) { @{ Median = $Calm + $Added; Added = $Added; Mbps = $Mbps; Valid = $true } } }
+            @{ At = $At; Medium = $Medium; Setup = $Setup; Rest = @{ Median = $Calm; Jitter = $Jitter; Lost = $Lost; Sent = 40; Valid = $true }; Down = (& $load $Down); Up = (& $load $Up); VerdictId = 'casa'; Changes = $Changes }
         }
         function Get-NetResult {
             param([hashtable]$Before, [hashtable]$Now)
@@ -719,6 +884,31 @@ Describe 'Mi red: antes y ahora' {
         Get-NetResult (New-NetRun -Down 100 -Up 10) (New-NetRun -Down 20 -Up 90) | Should -Be 'Mixto'
         Get-NetResult $null (New-NetRun) | Should -Be 'Nada'
         (Compare-JuicerNetRuns (New-NetRun) (New-NetRun)).Text | Should -Be 'Igual: la diferencia es menor de lo que varía de una vez a otra.'
+    }
+
+    It 'el ping en calma también cuenta: desde 5 ms y una quinta parte' {
+        $c = Compare-JuicerNetRuns (New-NetRun -Calm 22) (New-NetRun -Calm 14)
+        $c.Result | Should -Be 'Mejor'
+        $c.Text | Should -Be 'Va mejor. En calma ha pasado de 22 a 14 ms.'
+        Get-NetResult (New-NetRun -Calm 14) (New-NetRun -Calm 30) | Should -Be 'Peor'
+        Get-NetResult (New-NetRun -Calm 14) (New-NetRun -Calm 18) | Should -Be 'Igual'
+        Get-NetResult (New-NetRun -Calm 60) (New-NetRun -Calm 53) | Should -Be 'Igual'
+        # What is lost matters more, and is what gets told.
+        (Compare-JuicerNetRuns (New-NetRun -Calm 22 -Lost 6) (New-NetRun -Calm 14)).Text | Should -Be 'Va mejor. En calma ha pasado de 6 a 0 respuestas perdidas.'
+        # One thing better and another worse: both are said.
+        $c = Compare-JuicerNetRuns (New-NetRun -Calm 22) (New-NetRun -Calm 14 -Lost 5)
+        $c.Result | Should -Be 'Mixto'
+        $c.Text | Should -BeLike '*mejora en una cosa (ha pasado de 22 a 14 ms) y empeora en otra (de 0 a 5 respuestas perdidas).'
+    }
+
+    It 'con la línea ocupada cuenta el ping entero, que es el que se enseña y el que se nota' {
+        # The load adds almost the same, and there are 50 ms fewer.
+        $c = Compare-JuicerNetRuns (New-NetRun -Calm 60 -Down 100) (New-NetRun -Calm 14 -Down 96)
+        @($c.Rows | Where-Object { $_.Id -eq 'Down' })[0].Result | Should -Be 'Mejor'
+        $c.Text | Should -BeLike '*Con una descarga ha pasado de 160 a 110 ms.*'
+        # It adds much less, and a game feels the same.
+        $c = Compare-JuicerNetRuns (New-NetRun -Calm 14 -Down 60) (New-NetRun -Calm 60 -Down 16)
+        @($c.Rows | Where-Object { $_.Id -eq 'Down' })[0].Result | Should -Be 'Igual'
     }
 
     It 'dos medidas que no llenaron la línea igual no se comparan, y lo dice' {
@@ -752,6 +942,11 @@ Describe 'Mi red: antes y ahora' {
         (Get-JuicerNetComparison @($before, $before) $with).Undo | Should -BeNullOrEmpty
         (Get-JuicerNetComparison @($with, $with) $with).Undo | Should -BeNullOrEmpty
         (Get-JuicerNetComparison @($before, (New-NetRun -Down 10 -Changes 'red.wifiahorro')) (New-NetRun -Down 12 -Changes 'red.wifiahorro')).Undo | Should -BeNullOrEmpty
+        # From the cable to the wifi, or to another thing, half way: it is not the tweak that changed.
+        $by = New-NetRun -Down 98 -Changes 'red.wifiahorro' -Medium 'Wifi'
+        (Get-JuicerNetComparison @($before, $by) $by).Undo | Should -BeNullOrEmpty
+        (Get-JuicerNetComparison @((New-NetRun -Down 100 -Medium 'Wifi' -Setup 'Router'), $by) $by).Undo | Should -BeNullOrEmpty
+        (Get-JuicerNetComparison @((New-NetRun -Down 100 -Medium 'Wifi'), $by) $by).Undo.Id | Should -Be 'red.wifiahorro'
         # The cable first stays unless it does harm.
         $same = New-NetRun -Down 98 -Changes 'red.cableprimero'
         (Get-JuicerNetComparison @($before, $same) $same).Undo | Should -BeNullOrEmpty
@@ -904,17 +1099,32 @@ Describe 'Ping a otras ciudades' {
 
 Describe 'Vigilar mientras juego' {
     BeforeAll {
-        # Ten minutes of an answer every half second; Pauses, where each pause of two seconds begins, in both places.
+        # Ten minutes of an answer every half second; Pauses, where each pause of two seconds begins, in both places; Outside,
+        # the same with the router well. InPerSecond: what this PC was receiving meanwhile.
         function New-NetWatchData {
-            param([int[]]$Pauses = @(), [string]$At = '2026-03-12T22:00:00', [int]$Ticks = 1200, [string[]]$To = @('192.168.1.1', '1.1.1.1'))
+            param([int[]]$Pauses = @(), [string]$At = '2026-03-12T22:00:00', [int]$Ticks = 1200, [string[]]$To = @('192.168.1.1', '1.1.1.1'), [int[]]$Outside = @(), [int64]$InPerSecond = 0)
             $near = New-Object 'double[]' $Ticks
             $far = New-Object 'double[]' $Ticks
             for ($i = 0; $i -lt $Ticks; $i++) { $near[$i] = 3; $far[$i] = 15 }
             foreach ($p in $Pauses) { for ($i = $p; $i -lt $p + 4; $i++) { $near[$i] = 300; $far[$i] = 320 } }
+            foreach ($p in $Outside) { for ($i = $p; $i -lt $p + 4; $i++) { $far[$i] = 320 } }
+            $ms = [long[]]@(if ($InPerSecond) { for ($i = 0; $i -le $Ticks / 2; $i++) { $i * 1000 } })
+            $in = [long[]]@($ms | ForEach-Object { $_ / 1000 * $InPerSecond })
             $series = @{ '1.1.1.1' = $far }
             if ($To.Count -gt 1) { $series['192.168.1.1'] = $near }
-            @{ Running = $false; Started = [datetime]$At; IntervalMs = 500; ElapsedMs = $Ticks * 500; Addresses = $To; Series = $series; Bytes = @{ Ms = [long[]]@(); In = [long[]]@(); Out = [long[]]@() }; Scans = [long[]]@(); ScansHeard = $true }
+            @{ Running = $false; Started = [datetime]$At; IntervalMs = 500; ElapsedMs = $Ticks * 500; Addresses = $To; Series = $series; Bytes = @{ Ms = $ms; In = $in; Out = [long[]]@($ms | ForEach-Object { 0 }) }; Scans = [long[]]@(); ScansHeard = $true }
         }
+
+        # A match watched from beginning to end.
+        function Invoke-NetWatched {
+            param([hashtable]$Machine, [hashtable]$Data, [string]$Setup = '')
+            $Machine.Backend.State.Watch = $Data
+            [void](Start-JuicerNetWatch)
+            Stop-JuicerNetWatch -Setup $Setup
+        }
+        # An hour, and where each of so many pauses begins.
+        $script:NetHour = 7200
+        $script:NetNine = @(1..9 | ForEach-Object { 700 * $_ })
     }
     BeforeEach { Mock -ModuleName WinJuicer Get-JuicerEvents { return , @() } }
     AfterEach { Clear-NetFiles }
@@ -969,6 +1179,7 @@ Describe 'Vigilar mientras juego' {
         $w = Stop-JuicerNetWatch
         $w.Moments.Count | Should -Be 3
         $w.Saved | Should -BeFalse
+        @($w.Advice).Count | Should -Be 0
         # The same adapter, on a network with another router.
         $m.Backend.State.Watch = New-NetWatchData -Pauses 300 -At '2026-03-14T22:00:00'
         [void](Start-JuicerNetWatch)
@@ -995,17 +1206,154 @@ Describe 'Vigilar mientras juego' {
 
     It 'con y sin el ajuste compara, y si no sirve ofrece quitarlo' {
         $m = New-NetHome @(New-FakeLink -Wireless) $null $null
-        $m.Backend.State.Watch = New-NetWatchData -Pauses 300, 700, 1000
-        [void](Start-JuicerNetWatch)
-        [void](Stop-JuicerNetWatch)
+        [void](Invoke-NetWatched $m (New-NetWatchData -Pauses 100, 250, 400, 550, 700, 850))
         Mock -ModuleName WinJuicer Test-JuicerNetApplied { $Id -eq 'red.wifiescaneo' }
-        $m.Backend.State.Watch = New-NetWatchData -Pauses 300, 700 -At '2026-03-13T22:00:00'
-        [void](Start-JuicerNetWatch)
-        $w = Stop-JuicerNetWatch
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses 100, 250, 400, 550, 700 -At '2026-03-13T22:00:00')
         $w.Compare.Helps | Should -BeFalse
         $w.Compare.Undo | Should -Be 'red.wifiescaneo'
         $w.Compare.Text | Should -BeLike '*No se nota mejora*'
         (Get-JuicerHomeNetState).Watches.Undo | Should -Be 'red.wifiescaneo'
+    }
+
+    It 'con tan pocos parones que puede ser casualidad no ofrece quitar el ajuste' {
+        $m = New-NetHome @(New-FakeLink -Wireless) $null $null
+        [void](Invoke-NetWatched $m (New-NetWatchData -Pauses 300, 700, 1000))
+        Mock -ModuleName WinJuicer Test-JuicerNetApplied { $Id -eq 'red.wifiescaneo' }
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses 300, 700 -At '2026-03-13T22:00:00')
+        $null -eq $w.Compare.Helps | Should -BeTrue
+        $w.Compare.Undo | Should -Be ''
+        $w.Compare.Text | Should -BeLike '*vigila otra partida.'
+    }
+
+    It 'un PC por cable a un repetidor, de principio a fin: todo bien al medir, parones al jugar, mover el repetidor y comparar' {
+        Mock -ModuleName WinJuicer Start-Sleep { $null = $Milliseconds }
+        $m = New-NetHome @(New-FakeLink) (New-NetSeries 3) (New-NetSeries 16)
+        [void](Set-JuicerHomeNetSetup -Setup 'Repetidor')
+        Set-NetLoad $m 'Down' 9 24 90
+        Set-NetLoad $m 'Up' 6 20 20
+        $r = Invoke-JuicerHomeNet -Load -Now $NetDay
+        $r.Verdict.Id | Should -Be 'bien'
+        $r.Verdict.Detail | Should -BeLike '*usa «Vigilar mientras juego»*'
+
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses $NetNine -Ticks $NetHour)
+        $w.Saved | Should -BeTrue
+        $w.Setup | Should -Be 'Repetidor'
+        $w.Seen.HomePauses | Should -Be 9
+        Get-NetFirst $w | Should -Be 'repetidor-sitio repetidor-5ghz repetidor-cable'
+        $w.Advice[0].How | Should -BeLike '*vuelve a vigilar una partida y compara.'
+        $w.Compare | Should -BeNullOrEmpty
+
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses 3000 -Ticks $NetHour -At '2026-03-13T22:00:00')
+        $w.Compare.Result | Should -Be 'Mejor'
+        $w.Compare.Text | Should -Be 'El 12 de marzo a las 22:00, 9 parones de casa en 60 minutos; el 13 de marzo a las 22:00, 1 en 60. Va mejor. Es poca muestra: confírmalo con otra partida.'
+        $w.Compare.Undo | Should -Be ''
+        # One can be chance: nothing to do for it.
+        @($w.Advice).Count | Should -Be 0
+        (Get-JuicerHomeNetState).Watches.Text | Should -Be $w.Compare.Text
+    }
+
+    It 'un portátil por wifi a un repetidor con un vídeo puesto, de principio a fin: el vídeo no tiene la culpa' {
+        Mock -ModuleName WinJuicer Start-Sleep { $null = $Milliseconds }
+        $m = New-NetHome @(New-FakeLink -Wireless) (New-NetSeries 3) (New-NetSeries 16)
+        $m.Backend.State.Wlan = @{ Band = '5 GHz'; Channel = 44; WidthMHz = 80; Dbm = -58; Quality = 90; RxMbps = 866; TxMbps = 866 }
+        [void](Set-JuicerHomeNetSetup -Setup 'Repetidor')
+        Set-NetLoad $m 'Down' 9 24 90
+        Set-NetLoad $m 'Up' 6 20 20
+        (Invoke-JuicerHomeNet -Load -Now $NetDay).Verdict.Id | Should -Be 'bien'
+
+        # 10 Mb/s in a line that gives 90.
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses $NetNine -Ticks $NetHour -InPerSecond 1250000)
+        $w.Seen.PcPauses | Should -Be 0
+        $w.Seen.HomePauses | Should -Be 9
+        $w.Moments[0].Text | Should -BeLike '*es de tu casa*(tu PC usaba 10 Mb/s de bajada)'
+        Get-NetFirst $w | Should -Be 'wifi-del-router wifi-parones cable-al-router'
+        $w.Advice[1].Fix | Should -Be 'red.wifiescaneo'
+        # The same figures while it is seen from the page.
+        (Get-JuicerHomeNetState).Watch.Seen.HomePauses | Should -Be 9
+
+        # With the tweak on, another match.
+        Mock -ModuleName WinJuicer Test-JuicerNetApplied { $Id -eq 'red.wifiescaneo' }
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses 3000 -Ticks $NetHour -At '2026-03-13T22:00:00' -InPerSecond 1250000)
+        $w.Compare.Helps | Should -BeTrue
+        $w.Compare.Undo | Should -Be ''
+
+        # A download that does fill it is this PC's, and that is what to stop.
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses 300, 700 -At '2026-03-14T22:00:00' -InPerSecond 6250000)
+        $w.Seen.PcPauses | Should -Be 2
+        Get-NetFirst $w | Should -Be 'parar'
+        $w.Advice[0].Why | Should -Be 'Varios parones fueron mientras este PC descargaba o subía algo.'
+    }
+
+    It 'qué lado se arregla: el de más parones, y con uno solo, ninguno' {
+        $id = { param($In, $Out, $Unknown, $Pc) Get-JuicerWatchVerdictId @{ HomePauses = $In; OutPauses = $Out; UnknownPauses = $Unknown; PcPauses = $Pc } }
+        & $id 1 1 1 1 | Should -Be ''
+        & $id 2 0 0 0 | Should -Be 'reposo-casa'
+        & $id 2 5 0 0 | Should -Be 'reposo-fuera'
+        & $id 3 3 0 0 | Should -Be 'reposo-no-se-sabe'
+        & $id 0 0 4 1 | Should -Be 'reposo-no-se-sabe'
+        & $id 1 0 0 4 | Should -Be 'pc-ocupado'
+        # Stopping a download is easy, but it does not take away the ones of the house.
+        & $id 3 0 0 3 | Should -Be 'reposo-casa'
+        Get-JuicerWatchVerdictId $null | Should -Be ''
+    }
+
+    It 'los de fuera acaban en el operador, y con una VPN o sin decir a qué te conectas también se sabe qué toca' {
+        $m = New-NetHome @(New-FakeLink) $null $null
+        $w = Invoke-NetWatched $m (New-NetWatchData -Outside 300, 700)
+        Get-NetFirst $w | Should -Be 'otros-aparatos otra-hora operador'
+        # It may have been using some of the line, and the list of pauses says how much.
+        $w.Advice[0].Why | Should -BeLike 'Este PC no la estaba llenando,*'
+        $w.Advice[1].Title | Should -Be 'Vigila también a otra hora'
+        $w.Setup | Should -Be ''
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses 300, 700 -At '2026-03-13T22:00:00')
+        $w.Advice[0].Id | Should -Be 'mirar-aparato'
+        # Everything goes through the VPN: nothing that was seen is of this house.
+        $m.Backend.State.Route = @{ Guid = 'x'; Name = 'WireGuard'; Virtual = $true; Gateway = '10.0.0.1'; Servers = @() }
+        $w = Invoke-NetWatched $m (New-NetWatchData -Outside 300, 700 -To '1.1.1.1')
+        @($w.Advice).Count | Should -Be 0
+        $w.Saved | Should -BeFalse
+    }
+
+    It 'si Windows no dice cuál es el router no se guarda, pero el consejo sale igual, con lo que se acaba de decir' {
+        $m = New-NetHome @(New-FakeLink) $null $null
+        $m.Backend.State.GatewayMacs.Clear()
+        $w = Invoke-NetWatched $m (New-NetWatchData -Pauses 300, 700) -Setup 'Repetidor'
+        $w.Saved | Should -BeFalse
+        $w.Setup | Should -Be 'Repetidor'
+        $w.Advice[0].Id | Should -Be 'repetidor-sitio'
+    }
+
+    It 'compara la última con la anterior: a peor, igual, y con lo que haya cambiado entre medias' {
+        $w = { param($Day, $Pauses, $Minutes = 60, $Over = @{}) $r = @{ At = "2026-03-${Day}T22:10:00"; Minutes = $Minutes; HomePauses = $Pauses; OutPauses = 0; UnknownPauses = 0; PcPauses = 0; ScanPauses = 0; Tweak = $false; Wireless = $false; Medium = 'Cable'; Setup = 'Repetidor' }; foreach ($k in $Over.Keys) { $r[$k] = $Over[$k] }; $r }
+        $now = [datetime]'2026-03-14T23:30:00'
+        $c = Compare-JuicerWatchDays @((& $w 12 1), (& $w 14 9)) $now
+        $c.Result | Should -Be 'Peor'
+        $c.Text | Should -Be 'El 12 de marzo a las 22:10, 1 parón de casa en 60 minutos; hoy a las 22:10, 9 en 60. Va peor: si has cambiado algo en casa, vuelve a como estaba y vigila otra vez.'
+        (Compare-JuicerWatchDays @((& $w 12 4), (& $w 14 2)) $now).Text | Should -BeLike '*No hay diferencia clara con tan pocas partidas.'
+        (Compare-JuicerWatchDays @((& $w 12 1), (& $w 14 0)) $now).Text | Should -BeLike '*Las dos veces, casi ninguno.'
+        # By another way, both are named.
+        $c = Compare-JuicerWatchDays @((& $w 12 9), (& $w 14 0 60 @{ Wireless = $true; Medium = 'Wifi'; Setup = 'Router' })) $now
+        $c.Result | Should -Be 'Mejor'
+        $c.Text | Should -BeLike 'El 12 de marzo a las 22:10 (por cable a un repetidor), 9 parones de casa en 60 minutos; hoy a las 22:10 (por wifi al router), 0 en 60.*'
+        # A router that does not answer: they are not said to be of the house.
+        $c = Compare-JuicerWatchDays @((& $w 12 0 60 @{ UnknownPauses = 9 }), (& $w 14 0 60 @{ UnknownPauses = 1 })) $now
+        $c.Result | Should -Be 'Mejor'
+        $c.Text | Should -BeLike '*, 9 parones en 60 minutos;*'
+        # All from outside: nobody is sent to put his house as it was.
+        $c = Compare-JuicerWatchDays @((& $w 12 0 60 @{ OutPauses = 1 }), (& $w 14 0 60 @{ OutPauses = 9 })) $now
+        $c.Text | Should -BeLike '*1 parón de tu router hacia fuera en 60*Va peor. Apunta las horas*operador.'
+        # Fewer at home and more outside: both are said.
+        $c = Compare-JuicerWatchDays @((& $w 12 9), (& $w 14 0 60 @{ OutPauses = 9 })) $now
+        $c.Result | Should -Be 'Mejor'
+        $c.Text | Should -BeLike '*9 parones de casa en 60 minutos;*En casa va mejor, pero de tu router hacia fuera va peor: 0 antes y 9 ahora.'
+        # One kept by an older version, without those figures; and one that is too short.
+        $old = @{ At = '2026-03-10T22:10:00'; Minutes = 60; HomePauses = 9; ScanPauses = 0; Tweak = $false; Wireless = $false }
+        (Compare-JuicerWatchDays @($old, (& $w 12 0 9), (& $w 14 0)) $now).Text | Should -BeLike 'El 10 de marzo*Va mejor.*'
+        # By wifi, with and without the tweak is another comparison.
+        $air = @{ Wireless = $true; Medium = 'Wifi' }
+        Compare-JuicerWatchDays @((& $w 12 9 60 @{ Wireless = $true; Medium = 'Wifi'; Tweak = $true }), (& $w 14 0 60 $air)) $now | Should -BeNullOrEmpty
+        Compare-JuicerWatchDays @((& $w 14 0)) $now | Should -BeNullOrEmpty
+        Compare-JuicerWatchDays $null $now | Should -BeNullOrEmpty
     }
 
     It 'si nunca se puso, pararla no hace nada' {
@@ -1048,6 +1396,10 @@ Describe 'Mi red: lo que ya se sabía sin medir' {
         $m.Backend.State.Wlan = @{ Band = '2,4 GHz'; Channel = 6; WidthMHz = 20; Dbm = -80; Quality = 40; RxMbps = 40; TxMbps = 20 }
         $t = @((Invoke-JuicerConnectionTest).Findings | ForEach-Object { $_.Title })
         $t | Should -Contain 'Te llega poca señal (-80 dBm)'
+        # Joined to a repeater, nobody is sent to put one.
+        [void](Set-JuicerHomeNetSetup -Setup 'Repetidor')
+        foreach ($f in @((Invoke-JuicerConnectionTest).Findings) + @((Get-JuicerHomeNetState).Findings) | Where-Object { $_.Title -like 'Te llega poca señal*' }) { $f.Detail | Should -BeLike 'Acerca el PC al repetidor.*' }
+        @((Get-JuicerHomeNetState).Findings | Where-Object { $_.Title -like 'Te llega poca señal*' }).Count | Should -Be 1
         # Damaged frames are of the cable, so only by cable.
         $m = New-NetHome @(New-FakeLink) (New-NetSeries 3) (New-NetSeries 16)
         $m.Backend.State.Wlan = @{ Band = '2,4 GHz'; Channel = 6; WidthMHz = 20; Dbm = -80; Quality = 40; RxMbps = 40; TxMbps = 20 }

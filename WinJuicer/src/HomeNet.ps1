@@ -32,7 +32,8 @@ $script:NetFairDbm = -67             # under this signal, coming closer goes fir
 $script:NetLoadBytes = 480000000
 $script:NetLoadMs = 12000
 $script:NetLoadWarmMs = 1500         # the first moments, while the speed is still going up
-$script:NetOwnMbps = 5               # with the person's own download, less than this is not a busy line
+$script:NetOwnDownMbps = 2           # with the person's own download, less than this is not one...
+$script:NetOwnUpMbps = 0.8           # ...nor less than this an upload: there are lines that give no more than one
 $script:NetKeptRuns = 9              # measurements kept of each network, besides the first
 $script:NetKeptWatches = 5
 $script:NetWatchMaxMinutes = 180
@@ -196,6 +197,15 @@ function Test-JuicerPhoneLink {
     [bool](($Link -and $Link.Mobile) -or ($Link -and $Route -and [string]$Route.Gateway -eq '172.20.10.1'))
 }
 
+# Whether filling the line costs the person something: 'Medida' (Windows has it as metered), 'Movil' (it goes out through a
+# phone, which Windows does not take for metered by itself) or ''. Setup: what is known or has just been said.
+function Get-JuicerPaidLine {
+    param($Metered, [string]$Setup = '', [AllowNull()][hashtable]$Link, [AllowNull()][hashtable]$Route)
+    if ($Metered -eq $true) { return 'Medida' }
+    if ($Setup -eq 'Movil' -or (Test-JuicerPhoneLink $Link $Route)) { return 'Movil' }
+    ''
+}
+
 # A clue about what the cable goes to, from how the router answers: @{ Setup; Text } or $null. It never answers for the
 # person, and it is no fault of anything: a slow router gives the same picture as a repeater in between.
 function Get-JuicerHopHints {
@@ -246,7 +256,7 @@ function Test-JuicerGoodAtHome {
 }
 
 # Everything «Mi red» shows before measuring. It sends nothing to anybody, so it can be asked for on opening:
-#   Link, Links, Route, Wlan, Vpn, Metered, Setup, Asked, Key ('' while nothing is kept of this network), CanSave
+#   Link, Links, Route, Wlan, Vpn, Metered, Paid (Get-JuicerPaidLine), Setup, Asked, Key ('' while nothing is kept of this network), CanSave
 #   Line       «Por cable, a 1 Gb/s»; Note, what stands in the way of measuring (a VPN, no connection) or ''
 #   SetupLine  «Tu PC va por cable a un repetidor.», '' while it is not known
 #   Question   Get-JuicerHomeNetQuestion: to be shown when Asked is false, or on «Cambiar»
@@ -259,7 +269,7 @@ function Get-JuicerHomeNetState {
     $runs = @(Get-JuicerNetRuns $p.Entry)
     $mine = @($runs | Where-Object { [string]$_.Medium -eq $p.Medium }) | Select-Object -Last 1
     $s = @{
-        Link = $p.Link; Links = $p.Links; Route = $p.Route; Wlan = $p.Wlan; Vpn = $p.Vpn; Metered = $p.Metered; Setup = $p.Setup; Asked = $p.Asked
+        Link = $p.Link; Links = $p.Links; Route = $p.Route; Wlan = $p.Wlan; Vpn = $p.Vpn; Metered = $p.Metered; Paid = (Get-JuicerPaidLine $p.Metered $p.Setup $p.Link $p.Route); Setup = $p.Setup; Asked = $p.Asked
         Key = $p.Key; CanSave = [bool](Get-JuicerNetworkKey 'x' $p.Mac); Name = $(if ($p.Entry) { [string]$p.Entry.Name } else { '' })
         Line = (Format-JuicerLinkLine $p.Link $p.Wlan); Note = ''; SetupLine = (Format-JuicerSetupLine $p.Medium $p.Setup)
         Question = $null; Hint = $null; History = $runs; Good = (Test-JuicerGoodAtHome $mine); Findings = @(); Offers = @(); Watch = $null; Watches = $null
@@ -275,17 +285,18 @@ function Get-JuicerHomeNetState {
     $s.Question = Get-JuicerHomeNetQuestion $p.Link $p.Route $(if ($p.Asked) { $p.Setup } else { '' }) $s.Hint
 
     $f = @(Get-JuicerNetworkFindings -Adapters $p.Links -Route $p.Route -Setup $p.Setup -Metered $p.Metered)
-    if ($p.Medium -eq 'Wifi') { $f += @(Get-JuicerWifiFindings $p.Wlan -Usb ([bool]$p.Link.Usb)) }
+    if ($p.Medium -eq 'Wifi') { $f += @(Get-JuicerWifiFindings $p.Wlan -Usb ([bool]$p.Link.Usb) -Setup $p.Setup) }
     if (@($p.Links | Where-Object { -not $_.Wireless -and -not $_.Mobile }).Count -gt 0) {
         $drops = Read-JuicerLinkDrops
-        $f += @(Get-JuicerLinkDropFindings $drops $p.Links)
+        # What was said while going by the wifi is not what the cable goes to.
+        $f += @(Get-JuicerLinkDropFindings $drops $p.Links -Setup $(if ($p.Medium -eq 'Cable') { $p.Setup } else { '' }))
     }
     $f += @(Get-JuicerEeeFollowUp)
     $f += @(Get-JuicerNetworkSuiteFindings (Get-JuicerInstalledPrograms))
     # The first line of the tab already says how it is connected.
     $s.Findings = @($f | Where-Object { $_ -and $_.Severity -ne 'Ok' -and $_.Title -notlike 'Wifi: *' })
     $s.Offers = @(Get-JuicerNetTweakOffers -State $s)
-    $s.Watch = Get-JuicerNetWatch
+    $s.Watch = Get-JuicerNetWatch -Place $p
     $s.Watches = Get-JuicerWatchVerdict $p.Entry
     $s
 }
@@ -354,9 +365,9 @@ function Open-JuicerRouterPage {
 # --- Measuring ----------------------------------------------------------------------------
 
 # What it is going to do and who it talks to, to be shown before it starts. Load: also with the line busy. OwnLoad: with
-# the person's own download. Metered: whether Windows counts what this connection uses.
+# the person's own download. Metered: whether Windows counts what this connection uses. Paid: Get-JuicerPaidLine.
 function Get-JuicerHomeNetNotice {
-    param([switch]$Load, [switch]$OwnLoad, $Metered)
+    param([switch]$Load, [switch]$OwnLoad, $Metered, [string]$Paid = '')
     $calm = 'Primero mide en calma, unos 10 segundos: hazlo sin descargas ni vídeos en marcha en casa.'
     if ($OwnLoad) {
         return "$calm Después te pide que empieces tú una descarga grande (un juego de Steam, por ejemplo) o la subida de un vídeo, y mide mientras tanto. Sólo contacta con tu router y con $script:ConnectionTarget, un servidor público de Cloudflare. No envía datos tuyos."
@@ -365,7 +376,8 @@ function Get-JuicerHomeNetNotice {
         return "$calm Sólo contacta con tu router y con $script:ConnectionTarget, un servidor público de Cloudflare. No ocupa la línea ni envía datos tuyos."
     }
     $text = "$calm Para ver qué pasa con la línea ocupada hay que descargar y subir datos de verdad: unos 75 MB de bajada por cada 100 Mb/s de tu línea, y otro tanto de subida según lo que suba. Nunca más de 1 GB. Durante unos 15 segundos, internet irá lento en casa. Contacta con tu router, Cloudflare y, si hace falta, OVHcloud. No envía datos tuyos."
-    if ($Metered -eq $true) { $text += ' Tu conexión está marcada como de uso medido: esto gasta de tus datos.' }
+    if ($Metered -eq $true -or $Paid -eq 'Medida') { $text += ' Tu conexión está marcada como de uso medido: esto gasta de tus datos.' }
+    elseif ($Paid -eq 'Movil') { $text += ' Sales a internet por un móvil: esto gasta de sus datos, y con buena cobertura pueden ser cientos de MB.' }
     $text
 }
 
@@ -420,9 +432,9 @@ function Measure-JuicerLoad {
     $broken = ''
     try {
         [void](& $b.LineLoadStart $Kind $script:NetLoadBytes $script:NetLoadMs)
-        # Two sources, two seconds each to begin.
+        # Two sources: four seconds to begin for the first and three for the next (LineLoad), and what closing them takes.
         $s = $null
-        for ($i = 0; $i -lt 60; $i++) {
+        for ($i = 0; $i -lt 100; $i++) {
             if ($ShouldStop -and (& $ShouldStop)) { $r.Cancelled = $true; return $r }
             Start-Sleep -Milliseconds 100
             $s = & $b.LineLoadStatus
@@ -462,7 +474,10 @@ function Measure-JuicerLoad {
     $r
 }
 
-# The same with a download or an upload of the person's: no server is needed, and it is the way on a metered line.
+# The same with a download or an upload of the person's: no server is needed, and it is the way on a metered line. It is not
+# measured from the first second it is seen: opening a shop's page moves some megabits too, and a real download takes a
+# while to get going. A direction counts from its own limit, and the one that is furthest over it is the one that is busy: a
+# download sends answers, and an upload comes with a video call.
 function Measure-JuicerOwnLoad {
     param([hashtable]$Rest, [string]$RouterIp, [string]$Guid, [scriptblock]$OnStatus, [scriptblock]$ShouldStop)
     $b = Get-JuicerBackend
@@ -470,26 +485,51 @@ function Measure-JuicerOwnLoad {
     $before = & $b.NetBytes $Guid
     if (-not $before) { $r.Error = 'Windows no dice cuánto usa este PC la línea'; return $r }
     if ($OnStatus) { [void](& $OnStatus 'Empieza ahora una descarga grande (un juego de Steam, por ejemplo) o la subida de un vídeo, y no la pares. Esperando a que empiece…') }
-    $seen = $false
-    for ($i = 0; $i -lt 90 -and -not $seen; $i++) {
+    $least = @{ Down = [double]$script:NetOwnDownMbps; Up = [double]$script:NetOwnUpMbps }
+    # Seconds in a row with something over its limit, and how many of the last ones did not go on climbing.
+    $seen = 0
+    $steady = 0
+    $last = 0.0
+    for ($i = 0; $i -lt 90 -and $steady -lt 2 -and $seen -le 15; $i++) {
         if ($ShouldStop -and (& $ShouldStop)) { $r.Cancelled = $true; return $r }
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Start-Sleep -Milliseconds 1000
         $after = & $b.NetBytes $Guid
         $use = Get-JuicerLineUse $before $after ([Math]::Max(1.0, $clock.Elapsed.TotalSeconds))
-        $seen = [bool]($use -and [Math]::Max($use.DownMbps, $use.UpMbps) -ge $script:NetOwnMbps)
         $before = $after
+        $down = if ($use) { $use.DownMbps / $least.Down } else { 0.0 }
+        $up = if ($use) { $use.UpMbps / $least.Up } else { 0.0 }
+        if ([Math]::Max($down, $up) -lt 1) {
+            if ($seen -gt 0 -and $OnStatus) { [void](& $OnStatus 'Eso ha durado muy poco. Sigo esperando a que empiece…') }
+            $seen = 0
+            $steady = 0
+            $last = 0.0
+            continue
+        }
+        $kind = if ($up -gt $down) { 'Up' } else { 'Down' }
+        $speed = if ($kind -eq 'Up') { $use.UpMbps } else { $use.DownMbps }
+        if ($seen -eq 0 -and $OnStatus) { [void](& $OnStatus 'Ya la veo: esperando a que coja velocidad…') }
+        $seen++
+        $steady = if ($kind -eq $r.Kind -and $last -gt 0 -and $speed -le 1.2 * $last) { $steady + 1 } else { 0 }
+        $r.Kind = $kind
+        $last = $speed
     }
-    if (-not $seen) { $r.Error = "no se ha visto ninguna descarga ni subida de $script:NetOwnMbps Mb/s o más"; return $r }
+    if ($seen -eq 0) {
+        $r.Error = "no se ha visto ninguna descarga de $(Format-JuicerNetNumber $least.Down) Mb/s o más, ni subida de $(Format-JuicerNetNumber $least.Up)"
+        return $r
+    }
     if ($OnStatus) { [void](& $OnStatus 'Midiendo con tu descarga en marcha: no la pares todavía…') }
     $ask = @(@($(if ($Rest.Router -and $Rest.Router.Received -gt 0) { $RouterIp }), $script:ConnectionTarget) | Where-Object { $_ })
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $p = & $b.PingPair $ask 40 100 5500
     $use = Get-JuicerLineUse $before (& $b.NetBytes $Guid) ([Math]::Max(4.0, $clock.Elapsed.TotalSeconds))
-    if (-not $use -or [Math]::Max($use.DownMbps, $use.UpMbps) -lt $script:NetOwnMbps) { $r.Error = "tu descarga ha bajado de $script:NetOwnMbps Mb/s mientras se medía"; return $r }
-    if ($use.UpMbps -gt $use.DownMbps) { $r.Kind = 'Up' }
+    $speed = if (-not $use) { 0.0 } elseif ($r.Kind -eq 'Up') { $use.UpMbps } else { $use.DownMbps }
+    if ($speed -lt $least[$r.Kind]) {
+        $r.Error = "tu $(if ($r.Kind -eq 'Up') { 'subida' } else { 'descarga' }) ha bajado de $(Format-JuicerNetNumber $least[$r.Kind]) Mb/s mientras se medía"
+        return $r
+    }
     $near = if ($ask.Count -gt 1) { @($p[$RouterIp]) } else { @() }
-    Complete-JuicerLoadPhase $r $near @($p[$script:ConnectionTarget]) ([Math]::Max($use.DownMbps, $use.UpMbps)) $Rest
+    Complete-JuicerLoadPhase $r $near @($p[$script:ConnectionTarget]) $speed $Rest
     $r
 }
 
@@ -507,6 +547,12 @@ function Get-JuicerHomePart {
     if ($Setup -in 'Repetidor', 'Mesh', 'Plc') { return ", $($script:NetSetups[$Setup].In)" }
     if ($Link -and $Link.Wireless) { return ', por wifi' }
     ''
+}
+
+# A way to the router that is not a cable from end to end, as far as is known: there, pauses come and go.
+function Test-JuicerShakyWay {
+    param([AllowNull()][hashtable]$Link, [string]$Setup)
+    [bool](($Link -and $Link.Wireless) -or $Setup -in 'Repetidor', 'Mesh', 'Plc')
 }
 
 # What a calm line says by itself, as a verdict: @{ Id; Severity; Title; Detail }, or $null when it says it is fine.
@@ -631,6 +677,8 @@ function Get-JuicerNetVerdict {
         $v.Detail = 'No hace falta tocar nada.'
         if ($null -ne $CityMs -and $CityMs -ge 60) { $v.Detail += ' Lo que te queda es distancia, y eso no lo baja ningún ajuste.' }
     }
+    # Where there is air (or the wires of the house) in between, ten good seconds do not prove a good evening.
+    if ($v.Id -in 'bien', 'sin-carga' -and (Test-JuicerShakyWay $Link $Setup)) { $v.Detail += ' Si notas tirones al jugar, usa «Vigilar mientras juego»: van y vienen, y en 10 segundos pueden no salir.' }
     if ($wired -and 'Casa' -in $script:NetVerdictSides[$v.Id]) {
         if ($Setup -eq 'Repetidor') { $v.Explain = 'El cable sólo une tu PC con el repetidor. De ahí al router se sigue yendo por wifi, y ahí suelen estar los tirones: por eso no suele ir mejor que un buen wifi.' }
         elseif ($Setup -eq 'Mesh') { $v.Explain = 'El cable sólo une tu PC con ese aparato. De ahí al router se suele ir por wifi, y ahí suelen estar los tirones.' }
@@ -678,8 +726,9 @@ function Format-JuicerNetFigures {
 # One row per piece of advice. On: the side of NetVerdictSides it is for. Setup and By: only connected to those, by cable
 # or by wifi; without them, any. When: only if it is true. Order: the smaller, the sooner. Cost: 0 nothing, 1 a cable,
 # 2 something bigger to buy. Fix: the tweak of NetTool.ps1 that does it, only while it is among the offers. Url: 'router' or
-# a page of Settings. NoAgain: measuring at once would not tell anything. Order, Title, Why and How may be code,
-# which gets the case: @{ Setup; Link; Wlan; Band; Dbm; Calm; UpOnly; Down; Up; DownTo; UpTo; Offers }.
+# a page of Settings. NoAgain: measuring at once would not tell anything. OnlyMeasured: it leans on a measurement, so it is
+# not given after a watch. Order, Title, Why and How may be code, which gets the case:
+# @{ Setup; Link; Wlan; Band; Dbm; Calm; UpOnly; Down; Up; DownTo; UpTo; Offers; Watched }.
 #
 # Repeater joined by 5 GHz, with its channels: https://community.tp-link.com/en/smart-home/stories/detail/501914
 # Plain QoS helps little, and SQM is the remedy: https://www.bufferbloat.net and
@@ -711,10 +760,12 @@ $script:HomeNetAdvice = @(
         How = 'Si sólo ves una red, pon en el router nombres distintos a la de 2,4 y a la de 5 GHz para poder elegir. Si no tiene 5 GHz, ponle en 2,4 el canal 1, 6 u 11 y un ancho de 20 MHz.'; Url = 'router' }
     @{ Id = 'wifi-ahorro'; On = 'Casa'; By = 'Wifi'; Order = 8; Cost = 0; Fix = 'red.wifiahorro'; When = { param($c) $c.Calm }
         Title = 'Prueba tu wifi sin ahorro de energía'; Why = 'Es una de las causas de los tirones en calma.'; How = 'Se prueba desde aquí: mide con y sin él, unos dos minutos, y se queda sólo si se nota.' }
-    @{ Id = 'wifi-parones'; On = 'Casa'; By = 'Wifi'; Order = 6; Cost = 0; Fix = 'red.wifiescaneo'; When = { param($c) $c.Calm }
+    @{ Id = 'wifi-parones'; On = 'Casa'; By = 'Wifi'; Order = 6; Cost = 0; NoAgain = $true; Fix = 'red.wifiescaneo'; When = { param($c) $c.Calm }
         Title = 'Prueba el ajuste contra los parones del wifi'; Why = 'Al vigilar tu wifi hubo parones dentro de casa.'; How = 'Ponlo desde aquí y vuelve a vigilar mientras juegas: se compara con lo de antes.' }
-    @{ Id = 'vigilar'; On = 'Casa'; By = 'Wifi'; Order = 10; Cost = 0; NoAgain = $true; When = { param($c) $c.Calm }
-        Title = 'Vigila tu conexión mientras juegas'; Why = 'Los parones del wifi van y vienen. Así se ve a qué hora son, y si vienen de tu casa o de fuera.'; How = 'Usa «Vigilar mientras juego», juega como siempre y párala al acabar.' }
+    @{ Id = 'vigilar'; On = 'Casa'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Cost = 0; NoAgain = $true; OnlyMeasured = $true; When = { param($c) $c.Calm -and (Test-JuicerShakyWay $c.Link $c.Setup) }
+        # By cable to a repeater or the like, what there is to do with it goes first.
+        Order = { param($c) if ($c.Link -and $c.Link.Wireless) { 10 } else { 13 } }
+        Title = 'Vigila tu conexión mientras juegas'; Why = 'Los parones van y vienen, y una prueba de 10 segundos puede no pillarlos. Así se ve a qué hora son, y si vienen de tu casa o de fuera.'; How = 'Usa «Vigilar mientras juego», juega como siempre y párala al acabar.' }
 
     @{ Id = 'repetidor-5ghz'; On = 'Casa'; Setup = 'Repetidor'; Cost = 0
         Order = { param($c) if ($c.Calm) { 12 } else { 11 } }
@@ -727,21 +778,21 @@ $script:HomeNetAdvice = @(
     @{ Id = 'repetidor-sitio'; On = 'Casa'; Setup = 'Repetidor'; Cost = 0
         Order = { param($c) if ($c.Calm) { 11 } else { 13 } }
         Title = 'Pon el repetidor a medio camino, no al lado del PC'; Why = 'Tiene que llegarle bien el router: desde un sitio donde ya llega mal, sólo repite lo malo.'
-        How = 'Muévelo hacia el router y mide. Muchos tienen una luz que dice si están demasiado lejos.' }
-    @{ Id = 'repetidor-comparar'; On = 'Casa'; Setup = 'Repetidor'; By = 'Cable'; Order = 15; Cost = 0
+        How = 'Muévelo hacia el router. Muchos tienen una luz que dice si están demasiado lejos.' }
+    @{ Id = 'repetidor-comparar'; On = 'Casa'; Setup = 'Repetidor'; By = 'Cable'; Order = 15; Cost = 0; OnlyMeasured = $true
         Title = 'Compara: conecta el PC al wifi del router y mide'; Why = 'Sólo midiendo se sabe qué va mejor en tu casa, si ese wifi o el repetidor.'; How = 'Si tu PC tiene wifi, quita el cable, únelo a la red del router y mide otra vez: se compara con lo de ahora.' }
     @{ Id = 'mesh-principal'; On = 'Casa'; Setup = 'Mesh'; Order = 5; Cost = 0
         Title = 'Conéctate al aparato que está unido al router'; Why = 'Los demás hablan con él por wifi, y ese tramo es el que falla.'; How = 'Si no te llega, acerca los aparatos entre sí.' }
     @{ Id = 'plc-pared'; On = 'Casa'; Setup = 'Plc'; Order = 5; Cost = 0
         Title = 'Enchufa los PLC a la pared, sin regleta'; Why = 'Van por la instalación eléctrica, y una regleta o un filtro les quita mucho.'; How = 'Los dos aparatos. Si puedes, en el mismo circuito de la casa.' }
-    @{ Id = 'plc-comparar'; On = 'Casa'; Setup = 'Plc'; Order = 6; Cost = 0
+    @{ Id = 'plc-comparar'; On = 'Casa'; Setup = 'Plc'; Order = 6; Cost = 0; OnlyMeasured = $true
         Title = 'Compara con el wifi de 5 GHz'; Why = 'Depende de la casa: quédate con el que mida mejor.'; How = 'Desconecta el PLC, únete al wifi de 5 GHz del router y mide otra vez: se compara con lo de ahora.' }
     @{ Id = 'no-descargar'; On = 'Casa'; Setup = 'Router', 'Mesh', 'Plc', 'NoSe', '', 'Repetidor'; Cost = 0; When = { param($c) -not $c.Calm }
         Order = { param($c) if ($c.Setup -eq 'Repetidor') { 16 } else { 11 } }
         Title = 'Mientras juegas, que nadie descargue ni vea vídeo por ese tramo'; Why = 'Lo comparten todos los aparatos que van por él, tu PC también.'; How = 'Pausa Steam, Epic y las copias en la nube, y pon la tele por cable o por otro wifi.' }
     @{ Id = 'otro-puerto'; On = 'Casa'; Setup = 'Router', 'NoSe', ''; By = 'Cable'; Order = 11; Cost = 0; When = { param($c) $c.Calm }
         Title = 'Prueba otro puerto del router'; Why = 'Es lo más rápido de descartar.'; How = 'Cambia el cable a otro agujero del router, y mira que entre hasta hacer clic en los dos lados.' }
-    @{ Id = 'medir-solo'; On = 'Casa'; Setup = 'Router'; By = 'Cable'; Order = 12; Cost = 0; When = { param($c) $c.Calm }
+    @{ Id = 'medir-solo'; On = 'Casa'; Setup = 'Router'; By = 'Cable'; Order = 12; Cost = 0; OnlyMeasured = $true; When = { param($c) $c.Calm }
         Title = 'Mide otra vez sin nadie usando la línea'; Why = 'Desde aquí no se ve lo que hacen los demás aparatos de casa, y un router muy ocupado contesta mal.'; How = 'Para descargas, vídeos y copias en la nube en toda la casa.' }
     @{ Id = 'reiniciar'; On = 'Casa'; Setup = 'Router', 'NoSe', ''; By = 'Cable'; Order = 13; Cost = 0; When = { param($c) $c.Calm }
         Title = 'Apaga el router medio minuto'; Why = 'A veces se queda atascado.'; How = 'Desenchúfalo, espera y vuelve a enchufarlo. Tarda unos minutos en volver.' }
@@ -775,11 +826,13 @@ $script:HomeNetAdvice = @(
     @{ Id = 'sqm'; On = 'Linea'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Order = 10; Cost = 0; Url = 'router'
         Title = 'Busca en tu router «SQM», «cake» o «fq_codel», y actívalo'; Why = 'Reparte la línea para que nadie haga cola: es el remedio de verdad, y vale para todos los aparatos de casa.'
         How = { param($c)
-            $n = if ($c.DownTo -and $c.UpTo) { "Ponle $($c.DownTo) Mb/s de bajada y $($c.UpTo) Mb/s de subida, un poco menos de lo que da tu línea. Si el ping aún sube, baja los números; si va bien, súbelos poco a poco." } else { 'Te pedirá la velocidad de tu línea: ponle un 10 % menos de lo que mida, de bajada y de subida.' }
+            # Some old routers ask for them, and nobody has to multiply.
+            $kbps = if ($c.UpTo -and $c.UpTo -lt 10) { " Si te los pide en kb/s, son $([int][Math]::Round($c.DownTo * 1000)) y $([int][Math]::Round($c.UpTo * 1000))." } else { '' }
+            $n = if ($c.DownTo -and $c.UpTo) { "Ponle $(Format-JuicerNetNumber $c.DownTo) Mb/s de bajada y $(Format-JuicerNetNumber $c.UpTo) Mb/s de subida, un poco menos de lo que da tu línea.$kbps Si el ping aún sube, baja los números; si va bien, súbelos poco a poco." } else { 'Te pedirá la velocidad de tu línea: ponle un 10 % menos de lo que mida, de bajada y de subida.' }
             "$n Tu velocidad máxima baja un poco; a cambio, el ping no se dispara. Apunta antes lo que hay. Si sólo trae «QoS», dar prioridad a tu PC ayuda algo, menos que esto. Muchos routers de operador no traen nada: entonces, lo siguiente." } }
     @{ Id = 'limitar-descargas'; On = 'Linea'; Order = 11; Cost = 0; When = { param($c) -not $c.UpOnly }
         Title = 'Pon un límite a las descargas de este PC'; Why = 'Sirve aunque tu router no deje cambiar nada. Sólo frena este PC: si descarga otro aparato de casa, hay que limitarlo en ese aparato.'
-        How = { param($c) $n = if ($c.SteamTo) { " a unos $($c.SteamTo) Mb/s" } else { ' por debajo de tu velocidad' }; "En los ajustes de Steam, apartado de descargas, limita la velocidad$n (fíjate en la unidad que pide). Epic y otros tienen un límite parecido. O descarga cuando no juegues." } }
+        How = { param($c) $n = if ($c.SteamTo) { " a unos $(Format-JuicerNetNumber $c.SteamTo) Mb/s" } else { ' por debajo de tu velocidad' }; "En los ajustes de Steam, apartado de descargas, limita la velocidad$n (fíjate en la unidad que pide). Epic y otros tienen un límite parecido. O descarga cuando no juegues." } }
     @{ Id = 'copias-nube'; On = 'Linea'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Cost = 0
         Order = { param($c) if ($c.UpOnly) { 9 } else { 12 } }
         Title = 'Pausa las copias en la nube mientras juegas'; Why = 'Suben sin avisar, y la subida es lo primero que se llena.'; How = 'OneDrive y Google Drive: botón derecho en su icono junto al reloj, pausar. Mira también las fotos de los móviles.' }
@@ -800,9 +853,10 @@ $script:HomeNetAdvice = @(
 
     # From the router on
     @{ Id = 'otros-aparatos'; On = 'Fuera'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Order = 11; Cost = 0
-        Title = 'Mira que nadie esté usando la línea en casa'; Why = 'Este PC no la usaba, pero lo que hacen los demás aparatos no se ve desde aquí.'; How = 'Para vídeos, descargas y copias en la nube en toda la casa, y mide.' }
+        Title = 'Mira que nadie esté usando la línea en casa'; Why = { param($c) "Este PC no la $(if ($c.Watched) { 'estaba llenando' } else { 'usaba' }), pero lo que hacen los demás aparatos no se ve desde aquí." }; How = 'Para vídeos, descargas y copias en la nube en toda la casa.' }
     @{ Id = 'otra-hora'; On = 'Fuera'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Order = 12; Cost = 0; NoAgain = $true
-        Title = 'Mide a otra hora'; Why = 'Si sólo falla por la noche, la red de tu operador va llena a esa hora.'; How = 'Una vez por la mañana y otra a la hora a la que juegas: se guardan y se comparan.' }
+        Title = { param($c) if ($c.Watched) { 'Vigila también a otra hora' } else { 'Mide a otra hora' } }; Why = 'Si sólo falla por la noche, la red de tu operador va llena a esa hora.'
+        How = { param($c) "Una vez por la mañana y otra a la hora a la que $(if ($c.Watched) { 'sueles jugar, al menos 10 minutos' } else { 'juegas' }): se guardan y se comparan." } }
     @{ Id = 'operador'; On = 'Fuera'; Setup = 'Router', 'Repetidor', 'Mesh', 'Plc', 'NoSe', ''; Order = 13; Cost = 0; NoAgain = $true
         Title = 'Copia las cifras y llama a tu operador'; Why = 'Con el router bien y nadie usando la línea, lo que falla es suyo.'; How = 'Díselas tal cual: pérdidas y variación, a qué horas y desde cuándo.' }
 
@@ -826,29 +880,41 @@ $script:HomeNetAdvice = @(
     @{ Id = 'juego-sin-vpn'; On = 'Vpn'; Order = 2; Cost = 0; NoAgain = $true
         Title = 'Si la necesitas puesta, deja el juego fuera de ella'; Why = 'Todo lo que juegas da un rodeo por sus servidores.'; How = 'Muchas VPN dejan elegir qué programas no pasan por ellas. Si la tuya no, elige su servidor más cercano.' }
     @{ Id = 'parar'; On = 'Ocupado'; Order = 1; Cost = 0
-        Title = 'Para lo que está usando internet en este PC'; Why = 'Mientras juegas también te daría retraso.'; How = { param($c) Get-JuicerLineUseHint $c.Windows } }
+        Title = 'Para lo que está usando internet en este PC'; Why = { param($c) if ($c.Watched) { 'Varios parones fueron mientras este PC descargaba o subía algo.' } else { 'Mientras juegas también te daría retraso.' } }; How = { param($c) Get-JuicerLineUseHint $c.Windows } }
 )
 $script:HomeNetAgain = 'Cuando lo hayas hecho, mide otra vez y te digo si ha servido.'
+$script:HomeNetWatchAgain = 'Cuando lo hayas hecho, vuelve a vigilar una partida y compara.'
+
+# A part of a speed, for a limit that has to stay under it: never rounded up, and in tenths where a whole number would be
+# too much of it. In decimal, because 5 * 0.9 is a hair under 4.5 in binary.
+function Get-JuicerShareMbps {
+    param([double]$Mbps, [double]$Share)
+    $v = [decimal]$Mbps * [decimal]$Share
+    if ($v -ge 10) { return [double][Math]::Floor($v) }
+    [Math]::Max(0.1, [double]([Math]::Floor($v * 10) / 10))
+}
 
 # What to do about a verdict (Get-JuicerNetVerdict), the first thing first: @{ Id; Cost; Title; Why; How; Fix; Url } each.
 # The first three are the ones to show. First what costs nothing; the best cable comes third, because it is usually the
 # real remedy and must not be hidden behind «see the rest»; what has to be bought is always last. When it cannot be known
 # on which side it fails, or it fails on two, they take turns. Offers: Get-JuicerNetTweakOffers. Down and Up:
-# Measure-JuicerLoad. Url: '' or what to open («router»: Open-JuicerRouterPage).
+# Measure-JuicerLoad. Url: '' or what to open («router»: Open-JuicerRouterPage). Watched: Get-JuicerWatchMoments, when the
+# verdict comes from a watch and not from a measurement: what comes next is then another watch, and the tweak against the
+# pauses that it saw goes among the ones to show.
 function Get-JuicerNetAdvice {
-    param([AllowNull()][hashtable]$Verdict, [string]$Setup = '', [AllowNull()][hashtable]$Link, [AllowNull()][hashtable]$Wlan, [AllowNull()][hashtable]$Down, [AllowNull()][hashtable]$Up, [AllowNull()][object[]]$Offers, [AllowNull()][hashtable]$Route, $Windows)
+    param([AllowNull()][hashtable]$Verdict, [string]$Setup = '', [AllowNull()][hashtable]$Link, [AllowNull()][hashtable]$Wlan, [AllowNull()][hashtable]$Down, [AllowNull()][hashtable]$Up, [AllowNull()][object[]]$Offers, [AllowNull()][hashtable]$Route, $Windows, [AllowNull()][hashtable]$Watched)
     if (-not $Verdict -or -not $script:NetVerdictSides.ContainsKey([string]$Verdict.Id)) { return }
     $case = @{
         Setup = $Setup; Link = $Link; Wlan = $Wlan; Band = $(if ($Wlan) { [string]$Wlan.Band } else { '' }); Dbm = $(if ($Wlan) { $Wlan.Dbm }); Calm = ([string]$Verdict.Id -like 'reposo-*')
-        UpOnly = [bool]$Verdict.UpOnly; Down = $Down; Up = $Up; DownTo = 0; UpTo = 0; SteamTo = 0; Windows = $Windows
+        UpOnly = [bool]$Verdict.UpOnly; Down = $Down; Up = $Up; DownTo = 0; UpTo = 0; SteamTo = 0; Windows = $Windows; Watched = [bool]$Watched
         Offers = @($Offers | Where-Object { $_ -and -not $_.Skip } | ForEach-Object { $_.Id })
     }
     # The numbers for the router: only when what fails is the line, and it was Win Juicer who filled it both ways.
     if ($Verdict.Id -eq 'linea' -and $Down -and $Down.Valid -and -not $Down.Own) {
-        $case.SteamTo = [int][Math]::Max(1, [Math]::Round($Down.Mbps * 0.8))
+        $case.SteamTo = Get-JuicerShareMbps $Down.Mbps 0.8
         if ($Up -and $Up.Valid -and -not $Up.Own) {
-            $case.DownTo = [int][Math]::Max(1, [Math]::Round($Down.Mbps * 0.9))
-            $case.UpTo = [int][Math]::Max(1, [Math]::Round($Up.Mbps * 0.9))
+            $case.DownTo = Get-JuicerShareMbps $Down.Mbps 0.9
+            $case.UpTo = Get-JuicerShareMbps $Up.Mbps 0.9
         }
     }
     $say = { param($Value) if ($Value -is [scriptblock]) { & $Value $case } else { $Value } }
@@ -867,10 +933,11 @@ function Get-JuicerNetAdvice {
                     if ($a.ContainsKey('Setup') -and $Setup -notin $a.Setup) { continue }
                     if ($a.By -and $a.By -ne $medium) { continue }
                     if ($a.Fix -and $a.Fix -notin $case.Offers) { continue }
+                    if ($a.OnlyMeasured -and $Watched) { continue }
                     if ($a.When -and -not (& $a.When $case)) { continue }
                     $given[$a.Id] = $true
                     $how = [string](& $say $a.How)
-                    if (-not $a.NoAgain) { $how = "$how $script:HomeNetAgain" }
+                    if (-not $a.NoAgain) { $how = "$how $(if ($Watched) { $script:HomeNetWatchAgain } else { $script:HomeNetAgain })" }
                     $url = if ($a.Url -eq 'router' -and -not $page) { '' } else { [string]$a.Url }
                     @{ Id = $a.Id; Cost = [int]$a.Cost; Order = [int](& $say $a.Order); Title = [string](& $say $a.Title); Why = [string](& $say $a.Why); How = $how; Fix = [string]$a.Fix; Url = $url }
                 })
@@ -888,6 +955,14 @@ function Get-JuicerNetAdvice {
         }
     }
     $free = @(& $turns 0)
+    # The only advice that the watch itself proves is not left behind «see the rest».
+    if ($Watched -and [int]$Watched.HomePauses -ge $script:NetMinPauses) {
+        $own = @($free | Where-Object { $_.Id -eq 'wifi-parones' })
+        if ($own.Count -gt 0 -and @($free | Select-Object -First 2 | Where-Object { $_.Id -eq 'wifi-parones' }).Count -eq 0) {
+            $rest = @($free | Where-Object { $_.Id -ne 'wifi-parones' })
+            $free = @($rest | Select-Object -First 1) + $own + @($rest | Select-Object -Skip 1)
+        }
+    }
     $cable = @(& $turns 1)
     @($free | Select-Object -First 2) + @($cable | Select-Object -First 1) + @($free | Select-Object -Skip 2) + @($cable | Select-Object -Skip 1) + @(& $turns 2)
 }
@@ -925,9 +1000,10 @@ function Compare-JuicerFigure {
 }
 
 # Two kept measurements, part by part, only the parts that both have: @{ Result; Text; Rows = @(@{ Id; Name; Before; Now; Result;
-# Text }) }. Result: 'Mejor', 'Peor', 'Igual', 'Mixto' or 'Nada' (nothing to compare). In calm it looks at how much the answers
-# vary (3 ms and half) and at the lost ones (3 more or less); with the line busy, at what is added (10 ms and a
-# quarter), and only if both filled the line alike (30 %). Our own choice, all of it.
+# Text }) }. Result: 'Mejor', 'Peor', 'Igual', 'Mixto' or 'Nada' (nothing to compare). In calm it looks at the ping (5 ms and a
+# fifth), at how much the answers vary (3 ms and half) and at the lost ones (3 more or less). With the line busy, at the
+# whole ping, which is what a game feels and what the text shows: it has to change by 10 ms and by a quarter of what the
+# load added, and only if both filled the line alike (30 %). Our own choice, all of it.
 function Compare-JuicerNetRuns {
     param([AllowNull()][hashtable]$Before, [AllowNull()][hashtable]$Now)
     $out = @{ Result = 'Nada'; Text = ''; Rows = @() }
@@ -936,11 +1012,21 @@ function Compare-JuicerNetRuns {
     $a = $Before.Rest
     $b = $Now.Rest
     if ($a -is [hashtable] -and $b -is [hashtable] -and $a.Valid -and $b.Valid) {
-        $varies = Compare-JuicerFigure ([double]$a.Jitter) ([double]$b.Jitter) 3 0.5
-        $lost = Compare-JuicerFigure ([double]$a.Lost) ([double]$b.Lost) 3 0.5
-        $result = if ($varies -eq $lost -or $lost -eq 'Igual') { $varies } elseif ($varies -eq 'Igual') { $lost } else { 'Mixto' }
+        # What matters most, first: with one verdict, that is the one told.
+        $marks = @(
+            @{ Is = (Compare-JuicerFigure ([double]$a.Lost) ([double]$b.Lost) 3 0.5); Text = "de $([int]$a.Lost) a $([int]$b.Lost) respuestas perdidas" }
+            if ($null -ne $a.Median -and $null -ne $b.Median) { @{ Is = (Compare-JuicerFigure ([double]$a.Median) ([double]$b.Median) 5 0.2); Text = "de $(Format-JuicerMs $a.Median) a $(Format-JuicerMs $b.Median) ms" } }
+            @{ Is = (Compare-JuicerFigure ([double]$a.Jitter) ([double]$b.Jitter) 3 0.5); Text = "de variar $(Format-JuicerMs $a.Jitter) a $(Format-JuicerMs $b.Jitter) ms" }
+        )
+        $up = @($marks | Where-Object { $_.Is -eq 'Mejor' })
+        $down = @($marks | Where-Object { $_.Is -eq 'Peor' })
+        $result = if ($up.Count -gt 0 -and $down.Count -gt 0) { 'Mixto' } elseif ($up.Count -gt 0) { 'Mejor' } elseif ($down.Count -gt 0) { 'Peor' } else { 'Igual' }
         $show = { param($P) "$(Format-JuicerMs $P.Median) ms, varía $(Format-JuicerMs $P.Jitter) ms, $(if ([int]$P.Lost -eq 0) { 'sin pérdidas' } else { "$([int]$P.Lost) de $([int]$P.Sent) perdidos" })" }
-        $text = if ($result -eq 'Igual') { 'En calma, igual.' } elseif ($lost -ne 'Igual') { "En calma ha pasado de $([int]$a.Lost) a $([int]$b.Lost) respuestas perdidas." } else { "En calma ha pasado de variar $(Format-JuicerMs $a.Jitter) a $(Format-JuicerMs $b.Jitter) ms." }
+        $text = switch ($result) {
+            'Igual' { 'En calma, igual.' }
+            'Mixto' { "En calma mejora en una cosa (ha pasado $($up[0].Text)) y empeora en otra ($($down[0].Text))." }
+            default { "En calma ha pasado $((@($up) + @($down))[0].Text)." }
+        }
         $rows += @{ Id = 'Rest'; Name = 'En calma'; Before = (& $show $a); Now = (& $show $b); Result = $result; Text = $text }
     }
     foreach ($part in @(@{ Id = 'Down'; Name = 'Con una descarga' }, @{ Id = 'Up'; Name = 'Con una subida' })) {
@@ -953,7 +1039,9 @@ function Compare-JuicerNetRuns {
             $row.Result = 'Nada'
             $row.Text = "$($part.Name), las dos medidas no ocuparon la línea igual: no se pueden comparar bien."
         } else {
-            $row.Result = Compare-JuicerFigure ([double]$a.Added) ([double]$b.Added) 10 0.25
+            $change = [double]$b.Median - [double]$a.Median
+            $least = [Math]::Max(10.0, 0.25 * [Math]::Max([double]$a.Added, [double]$b.Added))
+            $row.Result = if ([Math]::Abs($change) -lt $least) { 'Igual' } elseif ($change -lt 0) { 'Mejor' } else { 'Peor' }
             if ($row.Result -ne 'Igual') { $row.Text = "$($part.Name) ha pasado de $(Format-JuicerMs $a.Median) a $(Format-JuicerMs $b.Median) ms." }
         }
         $rows += $row
@@ -982,9 +1070,16 @@ function Format-JuicerRunLabel {
     param([hashtable]$Run)
     $at = ConvertTo-JuicerSortDate $Run.At
     $day = (Format-JuicerLongDate $at) -replace ' de \d{4}$', ''
-    $by = if ([string]$Run.Medium -eq 'Wifi') { ', por wifi' } elseif ([string]$Run.Medium) { ', por cable' } else { '' }
-    $to = if ($script:NetSetups.ContainsKey([string]$Run.Setup)) { $script:NetSetups[[string]$Run.Setup].To } else { '' }
-    "$day a las $($at.ToString('HH\:mm', [Globalization.CultureInfo]::InvariantCulture))$by$(if ($to) { " $to" })"
+    $way = Format-JuicerWay ([string]$Run.Medium) ([string]$Run.Setup)
+    "$day a las $($at.ToString('HH\:mm', [Globalization.CultureInfo]::InvariantCulture))$(if ($way) { ", $way" })"
+}
+
+# «por wifi a un repetidor», «por cable», or ''.
+function Format-JuicerWay {
+    param([string]$Medium, [string]$Setup)
+    $by = if ($Medium -eq 'Wifi') { 'por wifi' } elseif ($Medium) { 'por cable' } else { '' }
+    $to = if ($script:NetSetups.ContainsKey($Setup)) { $script:NetSetups[$Setup].To } else { '' }
+    "$by $to".Trim()
 }
 
 # The one just taken against the kept ones (Runs, the oldest first): $null without any, or
@@ -1016,6 +1111,8 @@ function Get-JuicerNetComparison {
             if (@($Now.Changes) -notcontains $id -or @($last.Changes) -notcontains $id -or @($before.Changes) -contains $id) { continue }
             $bad = if ($id -eq 'red.wifiahorro') { 'Igual', 'Peor' } else { @('Peor') }
             if ($then.Result -notin $bad -or $since.Result -notin $bad) { continue }
+            # The saving is of the wifi: measured first by cable, or joined to something else, what changed was not only that.
+            if ($id -eq 'red.wifiahorro' -and @($before, $last, $Now | ForEach-Object { "$($_.Medium) $($_.Setup)" } | Select-Object -Unique).Count -gt 1) { continue }
             $title = [string](Find-JuicerTweak $id).Title
             $r.Undo = @{ Id = $id; Title = $title; Text = "Este ajuste no ha servido aquí: $title. Puedes deshacerlo." }
             break
@@ -1035,6 +1132,15 @@ function Save-JuicerNetRun {
     }
 }
 
+# Whether the person's own download got near what Win Juicer's test got the last time, connected in the same way: if not,
+# the line may not have been full, and a good result is worth less. '' when it did, or there is nothing to compare with.
+function Get-JuicerOwnLoadNote {
+    param([hashtable]$Phase, [AllowNull()][object[]]$Runs, [string]$Medium, [string]$Setup)
+    $test = @($Runs | Where-Object { $_ -is [hashtable] -and [string]$_.Medium -eq $Medium -and [string]$_.Setup -eq $Setup } | ForEach-Object { $_[$Phase.Kind] } | Where-Object { $_ -is [hashtable] -and $_.Valid -and -not $_.Own }) | Select-Object -Last 1
+    if (-not $test -or [double]$Phase.Mbps -ge [double]$test.Mbps / 2) { return '' }
+    "Tu $(if ($Phase.Kind -eq 'Up') { 'subida' } else { 'descarga' }) sólo ha llegado a $(Format-JuicerMbps $Phase.Mbps), y la última prueba dio $(Format-JuicerMbps $test.Mbps): puede que no haya llenado la línea."
+}
+
 # --- «Medir» --------------------------------------------------------------------------------
 
 # A known game that is open now, or ''.
@@ -1044,7 +1150,8 @@ function Get-JuicerOpenGame {
 }
 
 # Measures in calm and, with Load, with a download and an upload of Win Juicer's own; with OwnLoad, with the person's
-# (OnStatus tells them when to start it). On a line Windows counts the use of, Load does nothing without AllowMetered.
+# (OnStatus tells them when to start it). On a line that is paid by its use (Get-JuicerPaidLine: metered for Windows, or
+# through a phone), Load does nothing without AllowMetered.
 # Setup: how this PC is connected when it cannot be kept; without it, what was answered. CityMs: the nearest city of the
 # test of cities, if it has been done. ShouldStop is asked between steps and gives $true to leave it. OnWrite, if
 # given, is called with $true before writing conexion.json and with $false after.
@@ -1079,12 +1186,13 @@ function Invoke-JuicerHomeNet {
 
     $calm = Get-JuicerCalmVerdict $r.Rest.Router $r.Rest.Internet $r.Rest.Pairs
     $busy = [bool]($r.Rest.Use -and $r.Rest.Use.Busy)
+    $paid = Get-JuicerPaidLine $p.Metered $Setup $p.Link $p.Route
     if (($Load -or $OwnLoad) -and -not $p.Vpn -and -not $busy -and $calm.Id -notin 'Nadie', 'SinInternet') {
         if ($OwnLoad) {
             $phase = Measure-JuicerOwnLoad $r.Rest $routerIp $guid $OnStatus $ShouldStop
             $r[$phase.Kind] = $phase
-        } elseif ($p.Metered -eq $true -and -not $AllowMetered) {
-            $r.LoadNote = 'Tu conexión está marcada como de uso medido: no se ha ocupado la línea, para no gastar tus datos.'
+        } elseif ($paid -and -not $AllowMetered) {
+            $r.LoadNote = if ($paid -eq 'Movil') { 'Sales a internet por un móvil: no se ha ocupado la línea, para no gastar sus datos.' } else { 'Tu conexión está marcada como de uso medido: no se ha ocupado la línea, para no gastar tus datos.' }
             $r.OfferOwn = $true
         } else {
             & $tell 'Ocupando la línea con una descarga, y midiendo a la vez…'
@@ -1107,12 +1215,19 @@ function Invoke-JuicerHomeNet {
                 $r.LoadNote = 'Tu línea ha acabado los datos de la prueba antes de tiempo, y la muestra se queda corta.'
             } else {
                 $what = if ($failed.Count -eq $done.Count) { 'No se ha podido ocupar la línea' } elseif ($failed[0].Kind -eq 'Up') { 'No se ha podido medir con una subida' } else { 'No se ha podido medir con una descarga' }
-                $r.LoadNote = "${what}: el servidor de la prueba no responde. Lo demás sí vale. A veces un operador bloquea estas direcciones; en España pasa en horas de partido."
+                # Nothing came at all: it may be this PC that is slow to begin, so nobody is blamed before a second time.
+                $r.LoadNote = if ($failed[0].Error -eq 'sin respuesta') {
+                    "${what}: el servidor de la prueba no ha respondido a tiempo. Lo demás sí vale. Vuelve a medir; si se repite, puede que tu operador o un antivirus lo bloquee. En España pasa en horas de partido."
+                } else {
+                    "${what}: el servidor de la prueba no responde. Lo demás sí vale. A veces un operador bloquea estas direcciones; en España pasa en horas de partido."
+                }
             }
         }
     }
 
     $runs = @(Get-JuicerNetRuns $p.Entry)
+    $own = @($r.Down, $r.Up | Where-Object { $_ -and $_.Own -and $_.Valid }) | Select-Object -First 1
+    if ($own) { $r.LoadNote = Get-JuicerOwnLoadNote $own $runs $p.Medium $Setup }
     $give = @{ Rest = $r.Rest; Down = $r.Down; Up = $r.Up; Setup = $Setup; Link = $p.Link; Route = $p.Route; CityMs = $CityMs }
     $r.Verdict = Get-JuicerNetVerdict @give
     $last = if ($runs.Count -gt 0) { $runs[$runs.Count - 1] } else { $null }
@@ -1247,8 +1362,9 @@ function Start-JuicerNetWatch {
 
 # How the watch is going, or how it went: @{ Running; Started; Seconds; Minutes; Moments; Summary; Seen; Why }. Seen: all that
 # Get-JuicerWatchMoments gives ($null when it was never started). Quick: without looking at what it saw, for a clock on screen.
+# Place: Get-JuicerNetPlace, for what is known of the line to tell whether this PC was filling it.
 function Get-JuicerNetWatch {
-    param([switch]$Quick)
+    param([switch]$Quick, [AllowNull()][hashtable]$Place)
     $w = @{ Running = $false; Started = $null; Seconds = 0; Minutes = 0; Moments = @(); Summary = ''; Seen = $null; Why = '' }
     $raw = & (Get-JuicerBackend).WatchRead
     if (-not $raw) { return $w }
@@ -1257,7 +1373,14 @@ function Get-JuicerNetWatch {
     $w.Seconds = [int][Math]::Floor([double]$raw.ElapsedMs / 1000)
     $w.Minutes = [int][Math]::Floor([double]$raw.ElapsedMs / 60000)
     if ($Quick) { return $w }
-    $w.Seen = Get-JuicerWatchMoments $raw
+    $limits = $null
+    if ($Place -and (Test-JuicerWatchHere $raw $Place)) {
+        # By this medium, if it was ever measured: the wifi is full long before the cable is.
+        $runs = @(Get-JuicerNetRuns $Place.Entry)
+        $mine = @($runs | Where-Object { [string]$_.Medium -eq $Place.Medium })
+        $limits = Get-JuicerBusyLimits $(if ($mine.Count -gt 0) { $mine } else { $runs })
+    }
+    $w.Seen = Get-JuicerWatchMoments $raw -Limits $limits
     if ($w.Seen) {
         $w.Moments = @($w.Seen.Moments)
         $w.Summary = [string]$w.Seen.Summary
@@ -1265,28 +1388,76 @@ function Get-JuicerNetWatch {
     $w
 }
 
+# Whether a watch (WatchRead) is of the network this PC is on now. From the cable to the wifi half way, or to another
+# network: its pauses are not the ones of the network in use.
+function Test-JuicerWatchHere {
+    param([hashtable]$Raw, [hashtable]$Place)
+    if (-not $Place.Route) { return $false }
+    if ($Raw.Guid -and [string]$Place.Route.Guid -ne [string]$Raw.Guid) { return $false }
+    $router = Get-JuicerRouterAddress $Place.Route
+    -not $router -or @($Raw.Addresses) -contains $router
+}
+
+# What a watch says, as the id of a verdict (NetVerdictSides), or '' when there were not enough pauses of any kind to
+# advise anything: the kind there were most of. As many at home as outside is not knowing which.
+function Get-JuicerWatchVerdictId {
+    param([AllowNull()][hashtable]$Seen)
+    if (-not $Seen) { return '' }
+    $n = @{ Home = [int]$Seen.HomePauses; Out = [int]$Seen.OutPauses; Unknown = [int]$Seen.UnknownPauses; Pc = [int]$Seen.PcPauses }
+    $most = [int]($n.Values | Measure-Object -Maximum).Maximum
+    if ($most -lt $script:NetMinPauses) { return '' }
+    if ($n.Home -eq $most -and $n.Out -eq $most) { return 'reposo-no-se-sabe' }
+    if ($n.Home -eq $most) { return 'reposo-casa' }
+    if ($n.Out -eq $most) { return 'reposo-fuera' }
+    if ($n.Unknown -eq $most) { return 'reposo-no-se-sabe' }
+    'pc-ocupado'
+}
+
+# What to do about what a watch saw, as in Get-JuicerNetAdvice. Place: Get-JuicerNetPlace. To be asked for once the watch is
+# kept: the tweak against the pauses is only offered with one that saw them.
+function Get-JuicerWatchAdvice {
+    param([AllowNull()][hashtable]$Seen, [hashtable]$Place)
+    $id = Get-JuicerWatchVerdictId $Seen
+    if (-not $id) { return }
+    $offers = @()
+    try {
+        $offers = @(Get-JuicerNetTweakOffers -State @{ Link = $Place.Link; Links = $Place.Links; Route = $Place.Route; Setup = $Place.Setup; Vpn = $Place.Vpn; Good = $false })
+    } catch {
+        Write-JuicerLog "Vigilar la red: sin los ajustes que se podrían probar: $_"
+    }
+    Get-JuicerNetAdvice -Verdict @{ Id = $id; UpOnly = $false; Second = $null } -Setup $Place.Setup -Link $Place.Link -Wlan $Place.Wlan -Offers $offers -Route $Place.Route -Watched $Seen
+}
+
 # Ends the watch and keeps its figures with the ones of this network, once for each watch: it can be called again, and
-# also when the watch ended by itself. Adds to Get-JuicerNetWatch: Saved, Compare (Get-JuicerWatchVerdict) and Text, for
-# «Copiar». OnWrite, as in Invoke-JuicerHomeNet.
+# also when the watch ended by itself. Setup: as in Invoke-JuicerHomeNet, when the answer could not be kept. OnWrite, as
+# there too. Adds to Get-JuicerNetWatch
+#   Saved, Text   the text is for «Copiar»
+#   Compare       Get-JuicerWatchVerdict
+#   Advice        what to do, the first thing first, as in Invoke-JuicerHomeNet; empty with fewer than two pauses of a kind
+#   Setup         what this PC is connected to, '' when it is not known (and then the advice cannot be the one of this house)
 function Stop-JuicerNetWatch {
-    param([scriptblock]$OnWrite)
+    param([scriptblock]$OnWrite, [ValidateSet('', 'Router', 'Repetidor', 'Mesh', 'Plc', 'Movil', 'NoSe')][string]$Setup = '')
     $b = Get-JuicerBackend
     [void](& $b.WatchStop)
-    $w = Get-JuicerNetWatch
+    $raw = & $b.WatchRead
+    $p = if ($raw) { Get-JuicerNetPlace } else { $null }
+    if ($p -and $Setup) { $p.Setup = $Setup }
+    $w = Get-JuicerNetWatch -Place $p
     $w.Saved = $false
     $w.Compare = $null
+    $w.Advice = @()
+    $w.Setup = if ($p) { [string]$p.Setup } else { '' }
     $w.Text = Format-JuicerWatchText $w
-    if (-not $w.Seen -or -not $w.Seen.Answered -or $w.Minutes -lt 1) { return $w }
-    $p = Get-JuicerNetPlace
-    if (-not (Get-JuicerNetworkKey 'x' $p.Mac)) { return $w }
-    # From the cable to the wifi half way, or to another network: these pauses are not the ones of the network in use now.
-    $raw = & $b.WatchRead
-    $router = Get-JuicerRouterAddress $p.Route
-    if (($raw.Guid -and $p.Route -and [string]$p.Route.Guid -ne [string]$raw.Guid) -or ($router -and @($raw.Addresses) -notcontains $router)) {
+    if (-not $w.Seen -or -not $w.Seen.Answered -or $w.Minutes -lt 1 -or $p.Vpn) { return $w }
+    if (-not (Test-JuicerWatchHere $raw $p)) {
         Write-JuicerLog 'Vigilar la red: no se guarda, porque al pararla el PC salía por otra red'
         return $w
     }
-    $record = ConvertTo-JuicerWatchRecord -Seen $w.Seen -At ([datetime]$w.Started) -Wireless ($p.Medium -eq 'Wifi') -Tweak (Test-JuicerNetApplied 'red.wifiescaneo')
+    if (-not (Get-JuicerNetworkKey 'x' $p.Mac)) {
+        $w.Advice = @(Get-JuicerWatchAdvice $w.Seen $p)
+        return $w
+    }
+    $record = ConvertTo-JuicerWatchRecord -Seen $w.Seen -At ([datetime]$w.Started) -Wireless ($p.Medium -eq 'Wifi') -Tweak (Test-JuicerNetApplied 'red.wifiescaneo') -Setup $p.Setup
     $with = @{ Record = $record; Mac = $p.Mac; Keep = $script:NetKeptWatches; Entry = $null }
     try {
         if ($OnWrite) { [void](& $OnWrite $true) }
@@ -1305,18 +1476,82 @@ function Stop-JuicerNetWatch {
         if ($OnWrite) { [void](& $OnWrite $false) }
     }
     $w.Compare = Get-JuicerWatchVerdict $with.Entry
+    $w.Advice = @(Get-JuicerWatchAdvice $w.Seen $p)
     $w
 }
 
-# With and without «Menos parones del wifi», from the watches kept of a network: @{ Helps; Text; Undo } or $null. Undo: the
-# tweak to take away when it is on and did not help, or ''.
+# What the watches kept of a network say together: @{ Text; Undo; … } or $null. First with and without «Menos parones del
+# wifi» (Compare-JuicerWatches), which is the one that ends in something to undo; without that, one day and another
+# (Compare-JuicerWatchDays). Undo: the tweak to take away when it is on and did not help, or ''.
 function Get-JuicerWatchVerdict {
-    param([AllowNull()]$Entry)
+    param([AllowNull()]$Entry, [datetime]$Now = (Get-Date))
     if ($Entry -isnot [hashtable]) { return $null }
-    $c = Compare-JuicerWatches @($Entry.Watches | Where-Object { $_ -is [hashtable] })
-    if (-not $c) { return $null }
-    $c.Undo = if (-not $c.Helps -and (Test-JuicerNetApplied 'red.wifiescaneo')) { 'red.wifiescaneo' } else { '' }
+    $watches = @($Entry.Watches | Where-Object { $_ -is [hashtable] })
+    $c = Compare-JuicerWatches $watches
+    if ($c) {
+        # $null is not knowing: nobody is told to take it away for that.
+        $c.Undo = if ($c.Helps -eq $false -and (Test-JuicerNetApplied 'red.wifiescaneo')) { 'red.wifiescaneo' } else { '' }
+        return $c
+    }
+    $c = Compare-JuicerWatchDays $watches $Now
+    if ($c) { $c.Undo = '' }
     $c
+}
+
+# The last watch against the one before it: @{ Result; Text } or $null. Result: 'Mejor', 'Peor' or 'Igual'. It is what tells
+# whether moving the repeater was of use. The pauses at home are compared, unless what there was came from outside or
+# could not be told apart. Two watches by wifi with and without the tweak are not of this function.
+function Compare-JuicerWatchDays {
+    param([AllowNull()][object[]]$Watches, [datetime]$Now = (Get-Date))
+    $good = @(Get-JuicerLongWatches $Watches)
+    if ($good.Count -lt 2) { return $null }
+    $after = $good[0]
+    $before = @($good | Select-Object -Skip 1 | Where-Object { $_.Wireless -eq $false -or $after.Wireless -eq $false -or [bool]$_.Tweak -eq [bool]$after.Tweak }) | Select-Object -First 1
+    if (-not $before) { return $null }
+
+    $count = { param($Of) foreach ($x in $before, $after) { $sum = 0; foreach ($k in $Of) { $sum += [int]$x[$k] }; $sum } }
+    $kinds = @('HomePauses')
+    $what = 'de casa'
+    # The ones kept by an older version only have those of home.
+    if ($before.ContainsKey('OutPauses') -and $after.ContainsKey('OutPauses')) {
+        if ([int]$before.UnknownPauses + [int]$after.UnknownPauses -gt 0) {
+            $kinds = 'HomePauses', 'OutPauses', 'UnknownPauses'
+            $what = ''
+        } elseif (@(& $count 'HomePauses' | Where-Object { $_ -ge $script:NetMinPauses }).Count -eq 0 -and @(& $count 'OutPauses' | Where-Object { $_ -ge $script:NetMinPauses }).Count -gt 0) {
+            $kinds = @('OutPauses')
+            $what = 'de tu router hacia fuera'
+        }
+    }
+    $n = @(& $count $kinds)
+    $change = Compare-JuicerPauseRate $n[0] ([int]$before.Minutes) $n[1] ([int]$after.Minutes)
+    $r = @{ Result = $(if ($change -lt 0) { 'Mejor' } elseif ($change -gt 0) { 'Peor' } else { 'Igual' }); Text = '' }
+
+    # How it was connected, only when it was not the same.
+    $medium = { param($W) if ($W.Medium) { [string]$W.Medium } elseif ($W.Wireless -eq $false) { 'Cable' } else { 'Wifi' } }
+    $moved = (& $medium $before) -ne (& $medium $after) -or ($before.Setup -and $after.Setup -and [string]$before.Setup -ne [string]$after.Setup)
+    $when = {
+        param($W)
+        $at = ConvertTo-JuicerSortDate $W.At
+        $day = (Format-JuicerLongDate $at) -replace ' de \d{4}$', ''
+        $day = if ($at.Date -eq $Now.Date) { 'hoy' } else { "el $day" }
+        "$day a las $($at.ToString('HH\:mm', [Globalization.CultureInfo]::InvariantCulture))$(if ($moved) { " ($(Format-JuicerWay (& $medium $W) ([string]$W.Setup)))" })"
+    }
+    $first = & $when $before
+    $says = switch ($r.Result) {
+        'Mejor' { 'Va mejor. Es poca muestra: confírmalo con otra partida.' }
+        'Peor' { if ($what -eq 'de tu router hacia fuera') { 'Va peor. Apunta las horas a las que pasa: es lo que le sirve a tu operador.' } else { 'Va peor: si has cambiado algo en casa, vuelve a como estaba y vigila otra vez.' } }
+        default { if ([Math]::Max($n[0], $n[1]) -lt $script:NetMinPauses) { 'Las dos veces, casi ninguno.' } else { 'No hay diferencia clara con tan pocas partidas.' } }
+    }
+    # Fewer at home and clearly more from the router on: «va mejor» alone would hide it.
+    if ($what -eq 'de casa' -and $r.Result -eq 'Mejor' -and $before.ContainsKey('OutPauses') -and $after.ContainsKey('OutPauses')) {
+        $out = @(& $count 'OutPauses')
+        if ((Compare-JuicerPauseRate $out[0] ([int]$before.Minutes) $out[1] ([int]$after.Minutes)) -gt 0) {
+            $says = "En casa va mejor, pero de tu router hacia fuera va peor: $($out[0]) antes y $($out[1]) ahora."
+        }
+    }
+    $what = if ($what) { " $what" } else { '' }
+    $r.Text = "$($first.Substring(0, 1).ToUpperInvariant())$($first.Substring(1)), $(Format-JuicerCount $n[0] "parón$what" "parones$what") en $([int]$before.Minutes) minutos; $(& $when $after), $($n[1]) en $([int]$after.Minutes). $says"
+    $r
 }
 
 function Format-JuicerWatchText {

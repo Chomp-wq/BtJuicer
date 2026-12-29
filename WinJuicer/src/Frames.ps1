@@ -163,6 +163,29 @@ function Get-JuicerStutterEvents {
     }
 }
 
+# How many hitches went over each of the marks (ms, the smallest first), one count per mark: the frames longer than
+# it, with those less than half a second apart as one, as in Get-JuicerStutterEvents. A loading stop of six long
+# frames is one hitch and not six. One that goes on is counted again every second: a game that stutters without
+# a break would otherwise come out as a single hitch, better than one with ten.
+function Get-JuicerSlowEvents {
+    param([double[]]$Times, [int[]]$Marks)
+    $count = New-Object 'int[]' $Marks.Count
+    $from = New-Object 'double[]' $Marks.Count
+    $end = New-Object 'double[]' $Marks.Count
+    $at = 0.0
+    foreach ($t in $Times) {
+        for ($m = 0; $m -lt $Marks.Count -and $t -gt $Marks[$m]; $m++) {
+            if ($count[$m] -eq 0 -or $at - $end[$m] -ge 500 -or $at - $from[$m] -ge 1000) {
+                $count[$m]++
+                $from[$m] = $at
+            }
+            $end[$m] = $at + $t
+        }
+        $at += $t
+    }
+    $count
+}
+
 # Numbers for one game's frames. Lows are the FPS at the 99th and 99.9th
 # percentile frame time: the slowest 1 % and 0.1 % of frames, which is what
 # a stutter feels like. A stutter is a frame that takes twice the median and
@@ -188,8 +211,8 @@ function Get-JuicerStutterEvents {
 #
 # P05Ms is the fast end of the frame times: how a limiter that waits at the start of the
 # frame is told from one that misses (Test-JuicerPaceKept). SlowFrames, how many frames went
-# over each of $script:SlowFrameMarks. And the stutters gathered into events (Get-JuicerStutterEvents):
-# EventCount, how many came from the card (EventGpu) or the processor's side (EventCpu), and
+# over each of $script:SlowFrameMarks, and SlowEvents, how many hitches those were (Get-JuicerSlowEvents).
+# And the stutters gathered into events (Get-JuicerStutterEvents): EventCount, how many came from the card (EventGpu) or the processor's side (EventCpu), and
 # EventEarly, how many in the first third. Events, one by one, is for whoever has just measured:
 # like Series, it is not saved.
 #
@@ -320,6 +343,7 @@ function Measure-JuicerFrames {
         EventCpu = @($events | Where-Object { $_.Kind -eq 'CPU' }).Count
         EventEarly = @($events | Where-Object { $_.At -le $total / 3000 }).Count
         SlowFrames = $slow
+        SlowEvents = [int[]]@(Get-JuicerSlowEvents $ft.ToArray() $script:SlowFrameMarks)
         Application = [string]$rows[0].Application; Frames = $n; Seconds = [Math]::Round($total / 1000, 1)
         AvgFps = [Math]::Round(1000 * $n / $total, 1); Low1 = [Math]::Round(1000 / $p99, 1); Low01 = [Math]::Round(1000 / $p999, 1); Fps90 = [Math]::Round(1000 / $p90, 1)
         MedianMs = [Math]::Round($median, 2); P05Ms = [Math]::Round((Get-JuicerPercentile $sorted 0.05), 2); P95Ms = [Math]::Round($p95, 2); P99Ms = [Math]::Round($p99, 2); Stutters = $stutters
@@ -383,19 +407,28 @@ function Test-JuicerPaceKept {
     ($mid - [double]$Result.P05Ms) -ge 0.5 * ($slow - $mid)
 }
 
-# Which limiter held a run by waiting at the start of the frame: @{ Kind; Fps }, or null. Caps are the known
+# Which limiter held a run by waiting at the start of the frame: @{ Kind; Fps; Tight }, or null. Caps are the known
 # ones, in the order to try them, @{ Kind; Fps } each: 'Ritmo' (Win Juicer's), 'Reflex' and 'Juego' (the game's own).
 # PresentMon counts any wait outside of Present() as processor time, so there the processor
 # seems to fill the frame. It takes the three things together: that, a card with time to spare, and
 # the average within 1 % of a cap that was held.
+# Tight, a card that is busy on some of the frames (its slowest 5 % fills 85 % of the frame) and still holds the rate.
+# With Reflex or the game's own limit it is still them that hold it, unless the card is the limit on four
+# frames in five (the 80 % of Get-JuicerFrameLimit); only that there is no room to speak of. With Win Juicer's own cap
+# it stays without a verdict: there, less rate does give the card room. And so it does when that cap is not over
+# the game's: it is the one that holds the run.
 function Get-JuicerLimiterWait {
     param([hashtable]$Result, [object[]]$Caps = @())
     if (-not $Result -or $Result.Generated -ge 30 -or $null -eq $Result.CpuMs95 -or $null -eq $Result.GpuMs95) { return $null }
     $ft = [double]$Result.MedianMs
-    if ($ft -le 0 -or $Result.CpuMs95 -lt 0.85 * $ft -or $Result.GpuMs95 -ge 0.85 * $ft) { return $null }
-    foreach ($c in @($Caps | Where-Object { $_ -and [double]$_.Fps -gt 0 })) {
+    if ($ft -le 0 -or $Result.CpuMs95 -lt 0.85 * $ft) { return $null }
+    $tight = $Result.GpuMs95 -ge 0.85 * $ft
+    $known = @($Caps | Where-Object { $_ -and [double]$_.Fps -gt 0 })
+    foreach ($c in $known) {
+        if ($tight -and @($known | Where-Object { [string]$_.Kind -eq 'Ritmo' -and [double]$_.Fps -le [double]$c.Fps }).Count -gt 0) { continue }
+        if ($tight -and ([string]$c.Kind -notin 'Reflex', 'Juego' -or $null -eq $Result.GpuBound -or $Result.GpuBound -ge 80)) { continue }
         $fps = [double]$c.Fps
-        if ([Math]::Abs($Result.AvgFps - $fps) -le 0.01 * $fps -and (Test-JuicerPaceKept $Result $fps)) { return @{ Kind = [string]$c.Kind; Fps = $fps } }
+        if ([Math]::Abs($Result.AvgFps - $fps) -le 0.01 * $fps -and (Test-JuicerPaceKept $Result $fps)) { return @{ Kind = [string]$c.Kind; Fps = $fps; Tight = $tight } }
     }
     $null
 }
@@ -971,9 +1004,12 @@ function Get-JuicerLimiterWaitNote {
         $who = 'el propio juego, a {0:N0} FPS' -f $fps
         $what = 'Es la cifra que tiene puesta en sus ajustes. '
     }
+    # A run saved before LimiterTight was kept had a card with room, or it would not have a LimiterWait.
+    $room = if ($Result.LimiterTight) { 'la gráfica va justa en parte de los fotogramas' } else { 'la gráfica tiene margen' }
+    $tight = if ($Result.LimiterTight) { ' A tu gráfica le queda poco margen: en una escena más cargada puede bajar de ahí. Para darle aire, baja algo la calidad gráfica.' } else { '' }
     @{
-        Title = "Limitado por ${who}: la gráfica tiene margen"
-        Detail = "${what}En este juego la espera del límite cae al principio del fotograma y no se separa del trabajo del procesador, así que no se dice cuánto margen le queda a él."
+        Title = "Limitado por ${who}: $room"
+        Detail = "${what}En este juego la espera del límite cae al principio del fotograma y no se separa del trabajo del procesador, así que no se dice cuánto margen le queda a él.$tight"
     }
 }
 
@@ -1051,26 +1087,56 @@ function Test-JuicerProofRun {
     -not ($Run.GameBuild -and $Like.GameBuild -and [string]$Run.GameBuild -ne [string]$Like.GameBuild)
 }
 
+# When two groups of runs say something and when it may be chance. All of it is our own choice, not a standard: runs on
+# each side, the least difference (hitches a minute), as a share of the larger one, how many times what
+# chance alone moves those counts, and the clicks a run needs for their median to say something.
+$script:ProofRuns = 2
+$script:ProofLeast = 3
+$script:ProofShare = 0.3
+$script:ProofSigma = 2.5
+$script:ProofClicks = 30
+
 # How the values of two groups of runs differ: 1 when With is higher, -1 when it is lower, 0 when it
-# cannot be said. It has to be Least or more and Share of the larger one, and with two runs or more
-# on both sides the two ranges must not touch. Those limits are our own choice, not a standard.
+# cannot be said. It has to be Least or more and Share of the larger one, with two runs or more
+# on both sides, and the two ranges must not touch.
 function Compare-JuicerProofSide {
     param([double[]]$With, [double[]]$Without, [double]$Least, [double]$Share)
-    if ($With.Count -eq 0 -or $Without.Count -eq 0) { return 0 }
+    if ($With.Count -lt $script:ProofRuns -or $Without.Count -lt $script:ProofRuns) { return 0 }
     $a = @($With | Measure-Object -Average -Minimum -Maximum)[0]
     $b = @($Without | Measure-Object -Average -Minimum -Maximum)[0]
     $gap = [Math]::Abs($a.Average - $b.Average)
     if ($gap -lt $Least -or $gap -lt $Share * [Math]::Max($a.Average, $b.Average)) { return 0 }
-    if ($With.Count -ge 2 -and $Without.Count -ge 2 -and $a.Minimum -le $b.Maximum -and $b.Minimum -le $a.Maximum) { return 0 }
+    if ($a.Minimum -le $b.Maximum -and $b.Minimum -le $a.Maximum) { return 0 }
     if ($a.Average -gt $b.Average) { 1 } else { -1 }
+}
+
+# The same for things that are counted (hitches): each side is the count and the minutes of each of its runs. The
+# hitches of a scene come by chance, and the count of one minute differs from the next with nothing changed (by
+# about its square root), so on top of that the difference has to be well over what chance gives.
+function Compare-JuicerProofCount {
+    param([double[]]$With, [double[]]$WithMinutes, [double[]]$Without, [double[]]$WithoutMinutes)
+    if ($With.Count -lt $script:ProofRuns -or $Without.Count -lt $script:ProofRuns) { return 0 }
+    $side = {
+        param([double[]]$Counts, [double[]]$Minutes)
+        $n = ($Counts | Measure-Object -Sum).Sum
+        $t = ($Minutes | Measure-Object -Sum).Sum
+        if ($t -le 0) { return @{ Rate = 0.0; Spread = 0.0; Rates = [double[]]@(0) } }
+        @{ Rate = $n / $t; Spread = $n / ($t * $t); Rates = [double[]]@(for ($i = 0; $i -lt $Counts.Count; $i++) { $Counts[$i] / [Math]::Max(0.01, $Minutes[$i]) }) }
+    }
+    $a = & $side $With $WithMinutes
+    $b = & $side $Without $WithoutMinutes
+    if ([Math]::Abs($a.Rate - $b.Rate) -lt $script:ProofSigma * [Math]::Sqrt($a.Spread + $b.Spread)) { return 0 }
+    Compare-JuicerProofSide $a.Rates $b.Rates $script:ProofLeast $script:ProofShare
 }
 
 # Whether the frame pacer helps this game, from its own measurements with and without it (the newest three
 # of each made like the last one): @{ Kind; Severity; Title; Detail }, or null when there is nothing to
-# say. Kind is Mejor, Igual, Peor, Mixto or Falta (only one of the two sides measured).
-# Only two things are compared: frames longer than one same time on both sides, and the time from the
+# say. Kind is Mejor, Igual, Peor, Mixto or Falta (not enough to tell yet: two of each are needed, and with fewer
+# the figures are given without a verdict).
+# Only two things are compared: hitches longer than one same time on both sides, and the time from the
 # click (or any input) to the screen. Not the average FPS, which a cap is there to lower, nor how
 # even the frames are, which with Reflex measures where the limiter waits.
+# A run saved before SlowEvents was kept counts for the latency only.
 # History is oldest first, the new measurement included.
 function Get-JuicerPacerProof {
     param([object[]]$History, [Parameter(Mandatory)][string]$Application, [datetime]$Now = (Get-Date))
@@ -1084,8 +1150,20 @@ function Get-JuicerPacerProof {
     $tail = 'Sólo vale si jugaste la misma escena.'
     $bench = Get-JuicerBenchNote $Application -Short
     if ($bench) { $tail = "$bench $tail" }
-    if ($without.Count -eq 0) { return @{ Kind = 'Falta'; Severity = 'Info'; Title = 'Para saber si el frame pacer te ayuda falta una medida sin él'; Detail = "Quítalo, abre el juego y mide la misma escena. $tail" } }
-    if ($with.Count -eq 0) { return @{ Kind = 'Falta'; Severity = 'Info'; Title = 'Para saber si el frame pacer te ayuda falta una medida con él'; Detail = "Ponlo, abre el juego y mide la misma escena. $tail" } }
+
+    # Those whose hitches were counted one by one.
+    $counted = { @($_.SlowEvents | Where-Object { $null -ne $_ }).Count -eq $script:SlowFrameMarks.Count }
+    $a = @($with | Where-Object $counted)
+    $b = @($without | Where-Object $counted)
+    # How many more it takes to tell, and that as a title.
+    $moreA = [Math]::Max(0, $script:ProofRuns - $a.Count)
+    $moreB = [Math]::Max(0, $script:ProofRuns - $b.Count)
+    $one = { param([int]$n, [string]$who) if ($n -gt 1) { "faltan $n medidas $who" } else { "falta otra medida $who" } }
+    $ask = @($(if ($moreA -gt 0) { & $one $moreA 'con él' }), $(if ($moreB -gt 0) { & $one $moreB 'sin él' })) | Where-Object { $_ }
+    $title = 'Para saber si el frame pacer te ayuda ' + (@($ask) -join ' y ')
+    if ($a.Count -eq 1 -and $b.Count -eq 1) { $title = 'Ya tienes una medida con el frame pacer y otra sin él: haz una más de cada para saber si te ayuda' }
+    if ($without.Count -eq 0) { return @{ Kind = 'Falta'; Severity = 'Info'; Title = $title; Detail = "Quítalo, abre el juego y mide dos veces la misma escena. $tail" } }
+    if ($with.Count -eq 0) { return @{ Kind = 'Falta'; Severity = 'Info'; Title = $title; Detail = "Ponlo, abre el juego y mide dos veces la misma escena. $tail" } }
 
     $facts = @()
     # Over what time a frame is long: a stutter for the slower of the two sides.
@@ -1095,30 +1173,57 @@ function Get-JuicerPacerProof {
     $slow = 0
     $calm = $false
     if ($mark -ge 0) {
-        $a = [double[]]@($with | ForEach-Object { 60 * [double]@($_.SlowFrames)[$mark] / [double]$_.Seconds })
-        $b = [double[]]@($without | ForEach-Object { 60 * [double]@($_.SlowFrames)[$mark] / [double]$_.Seconds })
-        $slow = Compare-JuicerProofSide $a $b 3 0.3
-        $avgA = ($a | Measure-Object -Average).Average
-        $avgB = ($b | Measure-Object -Average).Average
-        $calm = $avgB -lt 3
-        $shown = '{0:N0}' -f $avgA
-        $hitches = '{0} {1} por minuto en vez de {2:N0}' -f $shown, $(if ($shown -eq '1') { 'tirón' } else { 'tirones' }), $avgB
-        $facts += 'Fotogramas de más de {0} ms: {1:N1} por minuto con el frame pacer y {2:N1} sin él.' -f $script:SlowFrameMarks[$mark], $avgA, $avgB
+        # With one of the sides uncounted there are only the frames to tell, and nothing to judge.
+        $rate = {
+            param([object[]]$List, [string]$Key)
+            $n = 0.0; $t = 0.0
+            foreach ($r in $List) { $n += [double]@($r[$Key])[$mark]; $t += [double]$r.Seconds / 60 }
+            $n / $t
+        }
+        if ($a.Count -gt 0 -and $b.Count -gt 0) {
+            $avgA = & $rate $a 'SlowEvents'
+            $avgB = & $rate $b 'SlowEvents'
+            $slow = Compare-JuicerProofCount ([double[]]@($a | ForEach-Object { @($_.SlowEvents)[$mark] })) ([double[]]@($a | ForEach-Object { [double]$_.Seconds / 60 })) ([double[]]@($b | ForEach-Object { @($_.SlowEvents)[$mark] })) ([double[]]@($b | ForEach-Object { [double]$_.Seconds / 60 }))
+            $calm = $avgB -lt $script:ProofLeast
+            $shown = '{0:N0}' -f $avgA
+            $hitches = '{0} {1} por minuto en vez de {2:N0}' -f $shown, $(if ($shown -eq '1') { 'tirón' } else { 'tirones' }), $avgB
+            $facts += 'Tirones de más de {0} ms: {1:N1} por minuto con el frame pacer y {2:N1} sin él.' -f $script:SlowFrameMarks[$mark], $avgA, $avgB
+        } else {
+            $facts += 'Fotogramas de más de {0} ms: {1:N1} por minuto con el frame pacer y {2:N1} sin él.' -f $script:SlowFrameMarks[$mark], (& $rate $with 'SlowFrames'), (& $rate $without 'SlowFrames')
+        }
     }
+    # The latency: the first of the two that both sides have in two runs or more; if neither has, the first
+    # there is, only told. The median of a dozen clicks moves by itself as much as what is looked for here.
     $late = 0
+    $pair = $null
     foreach ($k in 'ClickLatency', 'InputLatency') {
         $la = [double[]]@($with | Where-Object { $null -ne $_[$k] } | ForEach-Object { [double]$_[$k] })
         $lb = [double[]]@($without | Where-Object { $null -ne $_[$k] } | ForEach-Object { [double]$_[$k] })
         if ($la.Count -eq 0 -or $lb.Count -eq 0) { continue }
+        if (-not $pair) { $pair = @{ Key = $k; With = $la; Without = $lb } }
+        if ($k -eq 'ClickLatency') {
+            $la = [double[]]@($with | Where-Object { $null -ne $_[$k] -and [int]$_['Clicks'] -ge $script:ProofClicks } | ForEach-Object { [double]$_[$k] })
+            $lb = [double[]]@($without | Where-Object { $null -ne $_[$k] -and [int]$_['Clicks'] -ge $script:ProofClicks } | ForEach-Object { [double]$_[$k] })
+        }
+        if ($la.Count -lt $script:ProofRuns -or $lb.Count -lt $script:ProofRuns) { continue }
+        $pair = @{ Key = $k; With = $la; Without = $lb }
         $late = Compare-JuicerProofSide $la $lb 2 0.1
-        $msA = ($la | Measure-Object -Average).Average
-        $msB = ($lb | Measure-Object -Average).Average
-        $way = if ($k -eq 'ClickLatency') { 'del clic a la pantalla' } else { 'de ratón o teclado a la pantalla' }
-        $gap = [Math]::Abs($msA - $msB)
-        $facts += '{0}: {1:N1} ms con él y {2:N1} ms sin él.' -f ($way.Substring(0, 1).ToUpperInvariant() + $way.Substring(1)), $msA, $msB
         break
     }
+    if ($pair) {
+        $msA = ($pair.With | Measure-Object -Average).Average
+        $msB = ($pair.Without | Measure-Object -Average).Average
+        $way = if ($pair.Key -eq 'ClickLatency') { 'del clic a la pantalla' } else { 'de ratón o teclado a la pantalla' }
+        $gap = [Math]::Abs($msA - $msB)
+        $facts += '{0}: {1:N1} ms con él y {2:N1} ms sin él.' -f ($way.Substring(0, 1).ToUpperInvariant() + $way.Substring(1)), $msA, $msB
+    }
     if ($facts.Count -eq 0) { return $null }
+    # Too few to tell the hitches from chance, and the latency says nothing either: the figures, and what is missing.
+    if (($moreA -gt 0 -or $moreB -gt 0) -and $late -eq 0) {
+        if ($with.Count -lt $script:ProofRuns -or $without.Count -lt $script:ProofRuns) { $facts += 'Con tan pocas, una carga puntual cambia el resultado.' }
+        if ($a.Count -lt $with.Count -or $b.Count -lt $without.Count) { $facts += 'Las medidas de versiones anteriores de Win Juicer no contaban los tirones así, y para esto no valen.' }
+        return @{ Kind = 'Falta'; Severity = 'Info'; Title = $title; Detail = "$($facts -join ' ') $tail" }
+    }
 
     $out = @{ Kind = 'Igual'; Severity = 'Info'; Title = 'En tus medidas no se nota una diferencia clara con el frame pacer' }
     if ($calm) { $out.Title = 'En tus medidas no se nota diferencia: el juego ya iba parejo sin él' }
@@ -1138,11 +1243,6 @@ function Get-JuicerPacerProof {
         $out.Kind = 'Peor'
         $out.Severity = 'Medio'
         $out.Title = 'En tus medidas va peor con el frame pacer: ' + (@($what) -join ' y ') + '. Repite; si se confirma, quítaselo'
-    }
-    if ($with.Count -eq 1 -and $without.Count -eq 1) {
-        $facts += 'Es una medida de cada: repite para estar seguro.'
-    } elseif ($with.Count -eq 1 -or $without.Count -eq 1) {
-        $facts += 'Sólo hay una medida {0} el frame pacer: repite para estar seguro.' -f $(if ($with.Count -eq 1) { 'con' } else { 'sin' })
     }
     $out.Detail = "$($facts -join ' ') $tail"
     $out
@@ -1227,10 +1327,27 @@ function Get-JuicerFrameFindings {
     $perMin = if ($Result.Seconds -gt 0) { 60 * $Result.Stutters / $Result.Seconds } else { 0 }
     $hint = Get-JuicerStutterHint $Result $Previous $Hogs
     $why = if ($hint) { $hint } else { 'Lo habitual: shaders que se compilan la primera vez que ves algo (repite la medida: si mejora, era eso), la VRAM llena (baja la calidad de texturas), el juego en un disco duro, o algo en segundo plano. La RAM sin XMP y un solo módulo también se notan aquí: míralo en el diagnóstico.' }
-    if ($ratio -lt 0.5 -or $perMin -gt 20) {
-        $out += New-JuicerFinding $area 'Alto' ('Frametimes irregulares: {0:N0} tirones por minuto, y el 1 % bajo es el {1:N0} % de la media' -f $perMin, (100 * $ratio)) $why
-    } elseif ($ratio -lt 0.65 -or $perMin -gt 5) {
-        $out += New-JuicerFinding $area 'Medio' ('Algún tirón: {0:N0} por minuto; el 1 % bajo es el {1:N0} % de la media' -f $perMin, (100 * $ratio)) $why
+    # The two are not the same thing: a stutter is 8 ms over the median, and from some 125 FPS up the slowest 1 % is far from the
+    # average with no frame long enough for one. So it is only called stutters where there are, by the very number shown.
+    $count = [int][Math]::Round($perMin, [MidpointRounding]::AwayFromZero)
+    $many = '{0} {1} por minuto' -f $count, $(if ($count -eq 1) { 'tirón' } else { 'tirones' })
+    if ($perMin -gt 20 -or ($ratio -lt 0.5 -and $count -ge 1)) {
+        $out += New-JuicerFinding $area 'Alto' ('Frametimes irregulares: {0}, y el 1 % bajo es el {1:N0} % de la media' -f $many, (100 * $ratio)) $why
+    } elseif ($perMin -gt 5 -or ($ratio -lt 0.65 -and $count -ge 1)) {
+        $out += New-JuicerFinding $area 'Medio' ('Algún tirón: {0} por minuto; el 1 % bajo es el {1:N0} % de la media' -f $count, (100 * $ratio)) $why
+    } elseif ($ratio -lt 0.65) {
+        $calm = if ([int]$Result.Stutters -gt 0) { 'Casi sin tirones' } else { 'Sin tirones' }
+        $title = if ($ratio -lt 0.5) { "$calm, pero el ritmo es irregular: el 1 % bajo es el {0:N0} % de la media" } else { "$calm, pero el ritmo varía: el 1 % bajo es el {0:N0} % de la media" }
+        $text = if ([int]$Result.Stutters -gt 0) { 'Casi ningún fotograma' } else { 'Ningún fotograma' }
+        $text = "$text se alargó lo bastante para notarse como un parón (el 1 % más lento, {0:N1} ms o más). " -f $Result.P99Ms
+        $sev = 'Info'
+        if ($Result.LimiterWait) {
+            $text += 'En este juego la espera del límite cae al principio del fotograma y los tiempos varían por diseño: no hay nada que arreglar.'
+        } else {
+            $sev = if ($ratio -lt 0.5) { 'Medio' } else { 'Bajo' }
+            $text += $(if ([int]$Result.Cap -gt 0) { 'Si lo notas poco fluido, calibra su frame pacer.' } else { 'Si lo notas poco fluido, prueba con el frame pacer.' })
+        }
+        $out += New-JuicerFinding $area $sev ($title -f (100 * $ratio)) $text
     } else {
         $out += New-JuicerFinding $area 'Ok' ('Frametimes estables: el 1 % bajo es el {0:N0} % de la media' -f (100 * $ratio)) $hint
     }
@@ -1714,8 +1831,9 @@ function Get-JuicerMainGpu {
 # FrontPct is how much of it the game's window was in front (null, not known): under 90 % the person left
 # it, and the run is Interrupted. MainHz, the main screen's Hz when the game was on another one (Monitor
 # and Hz are always of the one it was on). GameBuild, the game's version. LimiterWait, which limiter
-# held it by waiting at the start of the frame (Ritmo, Reflex, Juego or ''), and LimiterFps at what; Held,
-# whether it held Win Juicer's cap.
+# held it by waiting at the start of the frame (Ritmo, Reflex, Juego or ''), and LimiterFps at what; LimiterTight, that
+# the card was short of room all the same; Held, whether it held Win Juicer's cap. They are worked out once, here: a run
+# saved before a rule changed keeps what it said then for as long as it counts (60 days, Test-JuicerFrameResultUsable).
 function Set-JuicerFrameContext {
     param([hashtable]$Result, [object[]]$Limits = @(), [hashtable]$Monitor, [int]$Hz = 0, [object[]]$Hogs = @(), [hashtable]$Gpu, [hashtable]$Card, $FrontPct = $null, [int]$MainHz = 0)
     $Result.Cap = $(if (@($Limits).Count -gt 0) { [int]@($Limits)[0].Fps } else { 0 })
@@ -1768,6 +1886,7 @@ function Set-JuicerFrameContext {
     $wait = Get-JuicerLimiterWait $Result $caps
     $Result.LimiterWait = $(if ($wait) { $wait.Kind } else { '' })
     $Result.LimiterFps = $(if ($wait) { $wait.Fps } else { $null })
+    $Result.LimiterTight = [bool]($wait -and $wait.Tight)
     $Result.Held = $Result.Cap -gt 0 -and (Test-JuicerPaceKept $Result $Result.Cap)
     $Result.Limit = Get-JuicerFrameLimit $Result
 }
@@ -1780,6 +1899,16 @@ function Test-JuicerGameNoKey {
     param([string]$Exe)
     $g = (Read-JuicerPacer).Games[(ConvertTo-JuicerExeName $Exe)]
     [bool]($g -is [hashtable] -and $g.NoKey)
+}
+
+# Whether the game is open, for somebody who waits for it to be played: what cannot be told counts as open, so that
+# a reading that fails never ends the wait.
+function Test-JuicerGameOpen {
+    param([Parameter(Mandatory)][string]$Exe)
+    $b = Get-JuicerBackend
+    if (-not $b.ProcRunning) { return $true }
+    try { return [bool](& $b.ProcRunning $Exe) } catch { Write-JuicerLog "No se pudo ver si $Exe está abierto: $_" }
+    $true
 }
 
 function Set-JuicerGameNoKey {
@@ -1812,8 +1941,9 @@ function Format-JuicerMeasureToast {
 # (nobody asked for it, it was not in front and it is not a known one) is shown and not saved.
 # With WaitKey it starts when Ctrl+Shift+F10 is pressed inside the game, with no countdown (Delay is not
 # used); pressing it again while measuring cancels. If another program has that key, it counts 20
-# seconds down instead; after five minutes without it, nothing is measured. Either way
-# one beep is the start by key and two are the end, with a notification.
+# seconds down instead; after five minutes without it, or when the game closes, nothing is measured. The person is in the
+# game and does not see this window, so everything is heard there: one beep is the start (by key or at the end of the
+# countdown), two are the end and three that it did not go as asked, these two with a notification.
 function Invoke-JuicerFrameCapture {
     param([int]$Seconds = 60, [int]$Delay = 10, [string]$Process, [scriptblock]$OnStatus, [switch]$NoFrameGenWarning, [switch]$WaitKey)
     $say = if ($OnStatus) { $OnStatus } else { { param($t) Write-Verbose $t } }
@@ -1848,31 +1978,59 @@ function Invoke-JuicerFrameCapture {
     try {
         if ($WaitKey) {
             $noKey = 'Esa combinación la usa otro programa: se empieza con una cuenta atrás de 20 segundos.'
+            $noKeyToast = 'La tecla la usa otro programa: se mide solo dentro de 20 segundos.'
+            $noKeyWhat = 'Para empezar con la tecla, cierra ese programa. Si no sabes cuál es, elige la cuenta atrás.'
             try {
                 $keyOn = [bool](& $b.HotKeyStart)
             } catch {
                 Write-JuicerLog "Sin la tecla para empezar a medir: $_"
                 $noKey = 'No se ha podido usar la tecla: se empieza con una cuenta atrás de 20 segundos.'
+                $noKeyToast = 'No se ha podido usar la tecla: se mide solo dentro de 20 segundos.'
+                $noKeyWhat = ''
             }
             if ($keyOn) {
                 $Delay = 0
                 $pressed = $false
+                # Whether the game was seen open, whether it was at the last look, and how many looks in a row it has been gone.
+                $seen = $false
+                $open = $false
+                $gone = 0
                 for ($i = 0; $i -lt $script:HotKeyPolls; $i++) {
                     if ([int](& $b.HotKeyPresses) -gt 0) { $pressed = $true; break }
+                    # Every five seconds. Once closed there is nothing to wait for; twice, because some start again by themselves.
+                    if ($Process -and $i % 25 -eq 0) {
+                        $open = Test-JuicerGameOpen $Process
+                        if ($open) { $seen = $true; $gone = 0 } else { $gone++ }
+                        if ($seen -and $gone -ge 2) { break }
+                    }
                     if ($i % 5 -eq 0) { & $say "Ponte en tu escena y pulsa $script:HotKeyName" }
                     Start-Sleep -Milliseconds 200
                 }
                 if ($pressed) { & $b.Beep 1 }
-                # Without a game named there is nobody to remember it for.
-                if ($Process) { try { Set-JuicerGameNoKey $Process (-not $pressed) } catch { Write-JuicerLog "Sin guardar si $Process deja pasar la tecla: $_" } }
+                # Without a game named there is nobody to remember it for. And one that was not open did not swallow the key.
+                if ($Process -and ($pressed -or $open)) { try { Set-JuicerGameNoKey $Process (-not $pressed) } catch { Write-JuicerLog "Sin guardar si $Process deja pasar la tecla: $_" } }
                 if (-not $pressed) {
-                    $why = if ($Process) { 'la próxima vez se usará la cuenta atrás.' } else { 'la próxima vez, elige la cuenta atrás.' }
-                    return (New-JuicerFinding $(if ($Process) { "Juego: $Process" } else { 'Juego' }) 'Medio' 'No se pulsó la tecla en 5 minutos: no se ha medido nada' "Si la pulsaste y no sonó, este juego no la deja pasar: $why")
+                    $title = 'No se pulsó la tecla en 5 minutos: no se ha medido nada'
+                    $why = 'Si la pulsaste y no sonó, este juego no la deja pasar: la próxima vez, elige la cuenta atrás.'
+                    if ($Process -and $open) {
+                        $why = 'Si la pulsaste y no sonó, este juego no la deja pasar: la próxima vez se usará la cuenta atrás.'
+                    } elseif ($seen) {
+                        $title = 'El juego se ha cerrado antes de empezar: no se ha medido nada'
+                        $why = 'Ábrelo y vuelve a medir.'
+                    } elseif ($Process) {
+                        $title = 'El juego no estaba abierto: no se ha medido nada'
+                        $why = "En 5 minutos no se ha visto $Process en marcha. Ábrelo y vuelve a medir."
+                    }
+                    & $b.Beep 3
+                    Show-JuicerToast "$title."
+                    return (New-JuicerFinding $(if ($Process) { "Juego: $Process" } else { 'Juego' }) 'Medio' $title $why)
                 }
             } else {
                 $Delay = 20
                 & $say $noKey
-                New-JuicerFinding $(if ($Process) { "Juego: $Process" } else { 'Juego' }) 'Info' $noKey.TrimEnd('.')
+                & $b.Beep 3
+                Show-JuicerToast $noKeyToast
+                New-JuicerFinding $(if ($Process) { "Juego: $Process" } else { 'Juego' }) 'Info' $noKey.TrimEnd('.') $noKeyWhat
             }
         }
         $argList = @('--output_file', "`"$csv`"", '--timed', $Seconds, '--terminate_after_timed', '--stop_existing_session',
@@ -1894,6 +2052,8 @@ function Invoke-JuicerFrameCapture {
                 & $say ('Empieza en {0:N0} s: vuelve al juego y juega con normalidad.' -f ($Delay - $elapsed))
             } else {
                 if ($null -eq $before) {
+                    # The end of a countdown is heard as the key is: without it, nothing in the game says when it starts.
+                    if ($Delay -gt 0) { & $b.Beep 1 }
                     $before = @(Get-JuicerProcessCpu)
                     $beforeAt = Get-Date
                     if (Test-Path -LiteralPath $smi) {

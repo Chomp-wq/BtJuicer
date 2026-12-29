@@ -678,3 +678,345 @@ Describe 'Motor: correcciones de la revisión' {
         Format-JuicerUndoAllConfirm @(@{ Id = 'app:Microsoft.BingNews'; Title = 'Quitar Noticias'; Reboot = 'No' }) | Should -BeLike '*vacías y sólo en tu cuenta de Windows*'
     }
 }
+
+# The person at the screen (Ana, A) and who Win Juicer has the permissions of (Jefe, B). See Set-FakeAccount.
+Describe 'Los ajustes de cada cuenta' {
+    BeforeAll {
+        $script:AccDesktop = 'HKCU\Control Panel\Desktop'
+        $null = New-FakeMachine
+        # Everything of the first two levels that touches the user, and two of the whole PC.
+        $script:AccTweaks = @(Get-JuicerProfile 2 | Where-Object { Test-JuicerUserTweak $_ }) + @('update.entrega', 'privacidad.consumidor' | ForEach-Object { Find-JuicerTweak $_ })
+        # The byte of UserPreferencesMask where Windows keeps its animations.
+        function Set-AccMask {
+            param([bool]$On, [string]$Path = $script:AccDesktop)
+            Write-JuicerReg $Path 'UserPreferencesMask' 'Binary' ([byte[]]@(0x9E, 0x3E, 0x07, 0x80, $(if ($On) { 0x12 } else { 0x10 }), 0, 0, 0))
+        }
+        function Get-AccHive {
+            param([string]$Root)
+            @($script:AccM.Backend.State['Keys'].Keys | Where-Object { $_ -like "$Root\*" } | Sort-Object)
+        }
+    }
+    BeforeEach {
+        $script:AccM = New-FakeMachine
+        Remove-Item -LiteralPath (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
+        $AccM.Backend.State.Spi[[uint32]0x1042] = $true
+        Write-JuicerReg 'HKCU\Control Panel\Mouse' 'MouseSpeed' 'String' '1'
+        Set-AccMask $true
+        Set-FakeAccount $AccM 'A' 'A'
+    }
+
+    It 'sin otra cuenta de por medio, o sin poder saberlo, todo es como siempre' {
+        $raton = Find-JuicerTweak 'juegos.raton'
+        Set-FakeAccount $AccM 'A' ''
+        Get-JuicerUserMismatch | Should -BeNullOrEmpty
+        Get-JuicerAccountReason | Should -Be ''
+        Get-JuicerSkipReason $raton | Should -BeNullOrEmpty
+        (Invoke-JuicerTweak $raton).Outcome | Should -Be 'Aplicado'
+        Update-JuicerJournalOwner | Should -Be 0 -Because 'no se sabe de quién es la sesión'
+        (Undo-JuicerTweak 'juegos.raton').Outcome | Should -Be 'Deshecho'
+        (Read-JuicerReg 'HKCU\Control Panel\Mouse' 'MouseSpeed').Value | Should -Be '1'
+        # A backend that cannot even answer.
+        Mock -ModuleName WinJuicer Get-JuicerBackend { @{ Account = { throw 'sin CIM' }; MySid = { throw 'sin nada' } } }
+        (Get-JuicerAccountState).Known | Should -BeFalse
+        Get-JuicerAccountReason | Should -Be ''
+        Get-JuicerMySid | Should -Be ''
+    }
+
+    It 'aplicado por Ana y abierto con los permisos de otro: se ve como está en su cuenta, y lo suyo no se aplica en la otra' {
+        foreach ($t in $AccTweaks) { (Invoke-JuicerTweak $t).Outcome | Should -BeIn 'Aplicado', 'YaEstaba', 'NoAplica' -Because $t.Id }
+        (Read-JuicerJournal).Count | Should -BeGreaterThan 8
+        Set-FakeAccount $AccM 'B' 'A'
+        $mm = Get-JuicerUserMismatch
+        $mm.Me | Should -Be 'PC\Jefe'
+        $mm.Session | Should -Be 'PC\Ana'
+        foreach ($t in @($AccTweaks | Where-Object { Get-JuicerJournalEntry (Read-JuicerJournal) $_.Id })) {
+            $s = Get-JuicerTweakState $t
+            $s.State | Should -Be 'Aplicado' -Because "$($t.Id): $($s.Reason)"
+            $s.Undoable | Should -BeTrue
+        }
+        @(Get-JuicerDrift).Count | Should -Be 0
+        # Something of the user that was not applied: it says why, and applying it writes nowhere.
+        $new = Find-JuicerTweak 'pref.numlock'
+        $s = Get-JuicerTweakState $new
+        $s.State | Should -Be 'NoAplica'
+        $s.Reason | Should -BeLike '*permisos de otra cuenta (PC\Jefe)*no a la tuya*'
+        $hive = Get-AccHive 'hkcu'
+        $r = Invoke-JuicerTweak $new
+        $r.Outcome | Should -Be 'NoAplica'
+        $r.Message | Should -Be $s.Reason
+        $left = Split-JuicerPending -Tweaks @($new)
+        @(Format-JuicerLeftOut $left.LeftOut)[0] | Should -BeLike '*: no se aplica desde aquí. Es cosa de tu usuario*'
+        Get-AccHive 'hkcu' | Should -Be $hive
+        # What is of the whole PC goes on as always.
+        Get-JuicerSkipReason (Find-JuicerTweak 'update.entrega') | Should -BeNullOrEmpty
+    }
+
+    It '«Deshacer todo» desde la otra cuenta devuelve lo de Ana a Ana, y lo que no puede lo dice y lo guarda' {
+        $before = Get-MachineSnapshot $AccM
+        foreach ($t in $AccTweaks) { [void](Invoke-JuicerTweak $t) }
+        # What Windows does when the animations are turned off.
+        Set-AccMask $false
+        Set-FakeAccount $AccM 'B' 'A'
+        $hive = Get-AccHive 'hkcu'
+        $r = @(Undo-JuicerAll)
+        $bad = @($r | Where-Object { $_.Outcome -ne 'Deshecho' })
+        @($bad | ForEach-Object { $_.Id }) | Should -Be @('ui.animaciones')
+        $bad[0].Message | Should -BeLike '*cuenta «PC\Ana»*Activado*Efectos de animación*'
+        Get-AccHive 'hkcu' | Should -Be $hive -Because 'a la otra cuenta no se le toca nada'
+        $left = Read-JuicerJournal
+        $left.Count | Should -Be 1
+        @($left[0].Actions).Count | Should -Be 1
+        Get-JuicerEntryAccount $left[0] | Should -Be 'PC\Ana'
+
+        # Ana turns them on in her Settings: then there is nothing left to undo.
+        $AccM.Backend.State.Hives.SpiA[[uint32]0x1042] = $true
+        Set-AccMask $true "HKU\$($FakeSids.A)\Control Panel\Desktop"
+        (Undo-JuicerTweak 'ui.animaciones').Outcome | Should -Be 'Deshecho'
+        (Read-JuicerJournal).Count | Should -Be 0
+        Set-FakeAccount $AccM 'A' 'A'
+        Get-MachineSnapshot $AccM | Should -Be $before
+    }
+
+    It 'en la sesión del otro, sin la de Ana abierta: no se estropea nada y dice cómo hacerlo' {
+        $raton = Find-JuicerTweak 'juegos.raton'
+        [void](Invoke-JuicerTweak $raton)
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'update.entrega'))
+        Set-FakeAccount $AccM 'B' 'B'
+        Get-JuicerUserMismatch | Should -BeNullOrEmpty
+        # For him it is not applied, and nobody has undone it.
+        (Get-JuicerTweakState $raton).State | Should -Be 'Pendiente'
+        @(Get-JuicerDrift).Count | Should -Be 0
+        $r = Undo-JuicerTweak 'juegos.raton'
+        $r.Outcome | Should -Be 'Error'
+        $r.Message | Should -BeLike 'Es de la cuenta «PC\Ana»*sesión abierta*vuelve a deshacerlo.'
+        ([regex]::Matches($r.Message, 'Es de la cuenta')).Count | Should -Be 1 -Because 'son tres valores y un solo motivo'
+        @((Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.raton').Actions).Count | Should -Be 3
+        Read-JuicerReg 'HKCU\Control Panel\Mouse' 'MouseSpeed' | Should -BeNullOrEmpty
+        (Undo-JuicerTweak 'update.entrega').Outcome | Should -Be 'Deshecho'
+    }
+
+    It 'el mismo ajuste en las dos cuentas: cada una recupera lo suyo' {
+        $raton = Find-JuicerTweak 'juegos.raton'
+        [void](Invoke-JuicerTweak $raton)
+        Set-FakeAccount $AccM 'B' 'B'
+        Write-JuicerReg 'HKCU\Control Panel\Mouse' 'MouseSpeed' 'String' '2'
+        (Invoke-JuicerTweak $raton).Outcome | Should -Be 'Aplicado'
+        $e = Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.raton'
+        @($e.Actions).Count | Should -Be 6
+        @($e.Actions | ForEach-Object { $_.Id } | Select-Object -Unique).Count | Should -Be 6
+        @(Get-JuicerDrift).Count | Should -Be 0
+        Remove-JuicerStaleCaptures $raton | Should -BeNullOrEmpty -Because 'las dos siguen siendo de la receta'
+        (Undo-JuicerTweak 'juegos.raton').Outcome | Should -Be 'Error' -Because 'falta la de Ana'
+        (Read-JuicerReg 'HKCU\Control Panel\Mouse' 'MouseSpeed').Value | Should -Be '2'
+        $e = Get-JuicerJournalEntry (Read-JuicerJournal) 'juegos.raton'
+        @($e.Actions).Count | Should -Be 3
+        Set-FakeAccount $AccM 'A' 'A'
+        (Get-JuicerTweakState $raton).State | Should -Be 'Aplicado'
+        (Undo-JuicerTweak 'juegos.raton').Outcome | Should -Be 'Deshecho'
+        (Read-JuicerReg 'HKCU\Control Panel\Mouse' 'MouseSpeed').Value | Should -Be '1'
+        (Read-JuicerJournal).Count | Should -Be 0
+    }
+
+    It 'un diario de antes, sin la cuenta apuntada, se deshace como siempre' {
+        $old = @{ Type = 'Registry'; Id = 'reg|hkcu\control panel\mouse|mousespeed'; Path = 'HKCU\Control Panel\Mouse'; Name = 'MouseSpeed'; Old = @{ Kind = 'String'; Value = '7' }; CreatedKeys = @() }
+        Save-JuicerJournal @(@{ Id = 'juegos.raton'; Title = 'Ratón'; Category = 'Juegos'; Reboot = 'Sesion'; AppliedAt = '2026-01-01T00:00:00'; Actions = @($old) })
+        Set-FakeAccount $AccM 'B' 'A'
+        Get-JuicerEntryAccount (Read-JuicerJournal)[0] | Should -Be ''
+        (Undo-JuicerTweak 'juegos.raton').Outcome | Should -Be 'Deshecho'
+        (Read-JuicerReg 'HKCU\Control Panel\Mouse' 'MouseSpeed').Value | Should -Be '7'
+        (Read-JuicerReg "HKU\$($FakeSids.A)\Control Panel\Mouse" 'MouseSpeed').Value | Should -Be '1'
+    }
+
+    It 'al abrir en su sesión se apunta de quién es lo de antes, sólo lo que sigue cambiado' {
+        $path = 'HKCU\Control Panel\Mouse'
+        Write-JuicerReg $path 'MouseThreshold1' 'String' '0'
+        $cap = { param($Name, $Was) @{ Type = 'Registry'; Id = "reg|$($path.ToLowerInvariant())|$($Name.ToLowerInvariant())"; Path = $path; Name = $Name; Old = @{ Kind = 'String'; Value = $Was }; CreatedKeys = @() } }
+        $pc = @{ Type = 'Registry'; Id = 'reg|hklm\software\x|y'; Path = 'HKLM\SOFTWARE\X'; Name = 'Y'; Old = @{ Kind = 'DWord'; Value = 5 }; CreatedKeys = @() }
+        $entry = @{ Id = 'juegos.raton'; Title = 'Ratón'; Category = 'Juegos'; Reboot = 'Sesion'; AppliedAt = '2026-01-01T00:00:00'; Actions = @((& $cap 'MouseThreshold1' '6'), (& $cap 'MouseSpeed' '1'), $pc) }
+        Save-JuicerJournal @($entry)
+        Set-FakeAccount $AccM 'B' 'A'
+        Update-JuicerJournalOwner | Should -Be 0 -Because 'esta cuenta no es la de la sesión'
+        Set-FakeAccount $AccM 'A' 'A'
+        Update-JuicerJournalOwner | Should -Be 1
+        $acts = @((Read-JuicerJournal)[0].Actions)
+        $acts[0].Sid | Should -Be $FakeSids.A
+        $acts[1].Sid | Should -BeNullOrEmpty -Because 'aquí está como antes: puede ser de otra cuenta'
+        $acts[2].Sid | Should -BeNullOrEmpty -Because 'es de todo el PC'
+        Update-JuicerJournalOwner | Should -Be 0
+    }
+
+    It 'si esa cuenta ya no está en el PC, no se queda para siempre en la lista' {
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'ui.animaciones'))
+        Set-FakeAccount $AccM 'B' 'B'
+        Remove-JuicerReg "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($FakeSids.A)" 'ProfileImagePath'
+        [void](& $AccM.Backend.KeyDelete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($FakeSids.A)")
+        (Undo-JuicerTweak 'ui.animaciones').Outcome | Should -Be 'Deshecho'
+        (Read-JuicerJournal).Count | Should -Be 0
+        $AccM.Backend.State.Spi[[uint32]0x1042] | Should -BeTrue
+    }
+
+    It 'las clases de cada usuario están en otro sitio del registro, y también vuelven' {
+        $t = @{ Id = 'prueba.clases'; Title = 'Clases'; Category = 'x'; Reboot = 'No'; Actions = @(@{ Type = 'Registry'; Path = 'HKCU\Software\Classes\CLSID\{x}\Interno'; Name = ''; Kind = 'String'; Value = '' }) }
+        (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
+        Set-FakeAccount $AccM 'B' 'A'
+        Get-JuicerAccountPath 'HKCU\Software\Classes\CLSID\{x}' $FakeSids.A | Should -Be "HKU\$($FakeSids.A)_Classes\CLSID\{x}"
+        Get-JuicerAccountPath 'HKCU\Software\ClassesX' $FakeSids.A | Should -Be "HKU\$($FakeSids.A)\Software\ClassesX"
+        Get-JuicerAccountPath 'HKLM\SOFTWARE\X' $FakeSids.A | Should -Be 'HKLM\SOFTWARE\X'
+        Get-JuicerAccountPath 'HKCU\Software\X' $FakeSids.B | Should -Be 'HKCU\Software\X'
+        (Undo-JuicerTweak 'prueba.clases').Outcome | Should -Be 'Deshecho'
+        Test-JuicerRegKey "HKU\$($FakeSids.A)_Classes\CLSID" | Should -BeFalse -Because 'las claves creadas se quitan'
+    }
+
+    It 'OneDrive de Ana no se instala en la otra cuenta' {
+        $e = @{ Id = 'apps.onedrive'; Title = 'OneDrive'; Category = 'Apps'; Reboot = 'No'; AppliedAt = '2026-12-01T00:00:00'; Actions = @(@{ Type = 'Custom'; Id = 'Custom|apps.onedrive|onedrive'; TweakId = 'apps.onedrive'; CustomKey = 'onedrive'; Sid = $FakeSids.A; State = @{ Installed = $true } }) }
+        Save-JuicerJournal @($e)
+        Set-FakeAccount $AccM 'B' 'A'
+        $r = Undo-JuicerTweak 'apps.onedrive'
+        $r.Outcome | Should -Be 'Error'
+        $r.Message | Should -BeLike '*cuenta «PC\Ana»*onedrive.com*'
+        Write-JuicerReg "HKU\$($FakeSids.A)\Software\Microsoft\Windows\CurrentVersion\Uninstall\OneDriveSetup.exe" 'DisplayName' 'String' 'OneDrive'
+        (Undo-JuicerTweak 'apps.onedrive').Outcome | Should -Be 'Deshecho'
+    }
+
+    It 'las tareas de la sesión no se crean para la otra cuenta, y sus archivos se buscan en la de Ana' {
+        Set-FakeAccount $AccM 'B' 'A'
+        { & (Get-Module WinJuicer) { Get-JuicerTaskUser } } | Should -Throw '*permisos de otra cuenta*'
+        Get-JuicerPersonalFolder | Should -Be 'C:\Users\Ana\AppData\Local'
+        Get-JuicerTuneWatchDir | Should -BeLike 'C:\Users\Ana\AppData\Local*WinJuicer'
+        Set-FakeAccount $AccM 'A' 'A'
+        Get-JuicerPersonalFolder | Should -Be ([Environment]::GetFolderPath('LocalApplicationData'))
+        # The script a task runs says whose folder it is.
+        $task = [pscustomobject]@{ Actions = @([pscustomobject]@{ Arguments = '--headless "C:\W\powershell.exe" -NoProfile -File "C:\Users\Ana\AppData\Local\WinJuicer\audio.ps1"' }) }
+        Get-JuicerTaskScript $task 'C:\Users\Jefe\WinJuicer\audio.ps1' | Should -Be 'C:\Users\Ana\AppData\Local\WinJuicer\audio.ps1'
+        Get-JuicerTaskScript $task 'C:\Users\Jefe\WinJuicer\otro.ps1' | Should -Be 'C:\Users\Jefe\WinJuicer\otro.ps1'
+        Get-JuicerTaskScript $null 'C:\x.ps1' | Should -Be 'C:\x.ps1'
+    }
+
+    It 'el diagnóstico se guarda en el escritorio de quien está delante' {
+        $desk = Join-Path $TestDrive 'Escritorio de Ana'
+        New-Item -ItemType Directory -Path $desk -Force | Out-Null
+        Set-FakeAccount $AccM 'B' 'A'
+        Write-JuicerReg "HKU\$($FakeSids.A)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" 'Desktop' 'ExpandString' $desk
+        Get-JuicerDesktopFolder | Should -Be $desk
+        Set-FakeAccount $AccM 'A' 'A'
+        Get-JuicerDesktopFolder | Should -Be ([Environment]::GetFolderPath('Desktop'))
+    }
+
+    It 'todo lo que es de un usuario está en la lista de lo que no se aplica en otra cuenta' {
+        $custom = & (Get-Module WinJuicer) { $script:UserCustoms }
+        $custom | Should -Be @('audiolatencia', 'wifiescaneo', 'onedrive')
+        foreach ($t in Get-JuicerCatalog) {
+            if ($t.Actions -is [scriptblock]) { continue }
+            foreach ($a in @($t.Actions | Where-Object { $_.Type -eq 'Custom' })) {
+                $text = "$($a.Test)$($a.Apply)$($a.Restore)"
+                if ($text -match 'HKCU') { $custom | Should -Contain $a.Key -Because "$($t.Id) escribe en HKCU" }
+            }
+        }
+        foreach ($k in $custom) { Test-JuicerUserAction @{ Type = 'Custom'; Key = $k } | Should -BeTrue }
+        Test-JuicerUserAction @{ Type = 'Custom'; Key = 'plan' } | Should -BeFalse
+        Test-JuicerUserAction @{ Type = 'Registry'; Path = 'HKLM\SOFTWARE\X' } | Should -BeFalse
+    }
+}
+
+Describe 'Una acción que Windows puede no dejar hacer' {
+    BeforeEach {
+        $script:OptM = New-FakeMachine
+        foreach ($n in 'diario.json', 'negado.json') { Remove-Item -LiteralPath (Join-Path (Get-JuicerHome) $n) -ErrorAction SilentlyContinue }
+        $OptM.Backend.State.Tasks['\X\|Una'] = @{ Enabled = $true }
+        $OptM.Backend.State.Tasks['\X\|Otra'] = @{ Enabled = $true }
+        $write = $OptM.Backend.TaskWrite
+        $OptM.Backend.TaskWrite = { param($Path, $Name, $Enabled) if ($Name -eq 'Otra') { throw 'Acceso denegado' }; & $write $Path $Name $Enabled }.GetNewClosure()
+        $script:OptTweak = @{
+            Id = 'prueba.opcional'; Title = 'Opcional'; Category = 'x'; Reboot = 'No'
+            Actions = @(@{ Type = 'Task'; Path = '\X\'; Name = 'Una'; Enabled = $false }, @{ Type = 'Task'; Path = '\X\'; Name = 'Otra'; Enabled = $false; Optional = $true })
+        }
+    }
+
+    It 'lo demás se pone, se dice y no se vuelve a pedir hasta que cambie Windows' {
+        $r = Invoke-JuicerTweak $OptTweak
+        $r.Outcome | Should -Be 'Aplicado' -Because $r.Message
+        $r.Message | Should -BeLike 'Windows no ha dejado cambiar:*Otra*Lo demás sí se ha puesto.'
+        @($r.Changes).Count | Should -Be 1
+        $OptM.Backend.State.Tasks['\X\|Una'].Enabled | Should -BeFalse
+        @((Read-JuicerJournal)[0].Actions).Count | Should -Be 1
+        (Get-JuicerTweakState $OptTweak).State | Should -Be 'Aplicado'
+        (Invoke-JuicerTweak $OptTweak).Outcome | Should -Be 'YaEstaba'
+        Write-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'CurrentBuildNumber' 'String' '26999'
+        (Get-JuicerTweakState $OptTweak).State | Should -Be 'Parcial'
+        (Undo-JuicerTweak 'prueba.opcional').Outcome | Should -Be 'Deshecho'
+        $OptM.Backend.State.Tasks['\X\|Una'].Enabled | Should -BeTrue
+    }
+
+    It 'si era lo único que faltaba, no se dice que se ha aplicado' {
+        $OptM.Backend.State.Tasks['\X\|Una'].Enabled = $false
+        $r = Invoke-JuicerTweak $OptTweak
+        $r.Outcome | Should -Be 'Error'
+        $r.Message | Should -BeLike 'Windows no ha dejado cambiar:*'
+        (Read-JuicerJournal).Count | Should -Be 0
+    }
+
+    It 'sin Optional, el fallo lo deshace todo como siempre' {
+        $OptTweak.Actions[1].Remove('Optional')
+        (Invoke-JuicerTweak $OptTweak).Outcome | Should -Be 'Error'
+        $OptM.Backend.State.Tasks['\X\|Una'].Enabled | Should -BeTrue
+        (Read-JuicerJournal).Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path (Get-JuicerHome) 'negado.json') | Should -BeFalse
+    }
+}
+
+Describe 'Lo que espera a que se reinicie desde otro día' {
+    BeforeAll {
+        $script:RbBoot = [datetime]'2026-12-20T08:00:00'
+        function New-RbEntry {
+            param([string]$Id, [string]$At, [string]$Last, [string]$Reboot = 'Reinicio')
+            $e = @{ Id = $Id; Title = "Título de $Id"; Reboot = $Reboot; AppliedAt = $At; Actions = @() }
+            if ($Last) { $e.LastAppliedAt = $Last }
+            $e
+        }
+        $script:RbOn = @{ 'juegos.hags' = @{ State = 'Aplicado'; Inverse = $null } }
+    }
+
+    It '<name>' -TestCases @(
+        @{ name = 'aplicado antes de arrancar: ya está'; at = '2026-12-19T10:00:00'; last = ''; reboot = 'Reinicio'; n = 0 }
+        @{ name = 'aplicado después: espera'; at = '2026-12-20T10:00:00'; last = ''; reboot = 'Reinicio'; n = 1 }
+        @{ name = 'vuelto a aplicar después: espera'; at = '2026-12-01T10:00:00'; last = '2026-12-20T10:00:00'; reboot = 'Reinicio'; n = 1 }
+        @{ name = 'los de volver a entrar no se saben'; at = '2026-12-20T10:00:00'; last = ''; reboot = 'Sesion'; n = 0 }
+        @{ name = 'los que no necesitan nada, tampoco'; at = '2026-12-20T10:00:00'; last = ''; reboot = 'No'; n = 0 }
+        @{ name = 'sin fecha no se inventa'; at = ''; last = ''; reboot = 'Reinicio'; n = 0 }
+    ) {
+        (Get-JuicerRebootWaiting -Journal @(New-RbEntry 'juegos.hags' $at $last $reboot) -Boot $RbBoot -States $RbOn).Count | Should -Be $n
+    }
+
+    It 'sin saber cuándo arrancó, si Windows ya lo quitó o si no es del catálogo, nada' {
+        $e = @(New-RbEntry 'juegos.hags' '2026-12-20T10:00:00')
+        (Get-JuicerRebootWaiting -Journal $e -Boot $null -States $RbOn).Count | Should -Be 0
+        (Get-JuicerRebootWaiting -Journal $e -Boot $RbBoot -States @{ 'juegos.hags' = @{ State = 'Pendiente' } }).Count | Should -Be 0
+        (Get-JuicerRebootWaiting -Journal $e -Boot $RbBoot).Count | Should -Be 0
+        (Get-JuicerRebootWaiting -Journal @(New-RbEntry 'app:x' '2026-12-20T10:00:00') -Boot $RbBoot -States @{ 'app:x' = @{ State = 'Aplicado' } }).Count | Should -Be 0
+        (Get-JuicerRebootWaiting -Journal @() -Boot $RbBoot).Count | Should -Be 0
+    }
+
+    It 'el lado «no» de una preferencia mira su propio estado, con el nombre de siempre' {
+        $t = @(Get-JuicerCatalog | Where-Object { $_.Off })[0]
+        $e = New-RbEntry "$($t.Id)!" '2026-12-20T10:00:00'
+        $e.Title = "$($t.Title): no"
+        $r = Get-JuicerRebootWaiting -Journal @($e) -Boot $RbBoot -States @{ $t.Id = @{ State = 'Pendiente'; Inverse = 'Aplicado' } }
+        $r[$t.Id].Id | Should -Be "$($t.Id)!"
+        $r[$t.Id].Kind | Should -Be 'Reinicio'
+        $r[$t.Id].Undone | Should -BeFalse
+        $r[$t.Id].Title | Should -Be $t.Title
+    }
+}
+
+Describe 'Lo que tarda la primera lectura' {
+    It 'queda en el registro, con los ajustes más lentos, y sólo si se pide' {
+        $null = New-FakeMachine
+        $log = Join-Path (Get-JuicerHome) 'registro.log'
+        Complete-JuicerReadTiming -HardwareSec 1 -TweaksSec 1
+        if (Test-Path -LiteralPath $log) { Read-JuicerText $log | Should -Not -BeLike '*Lectura inicial*' }
+        Start-JuicerReadTiming
+        foreach ($id in 'juegos.modo', 'juegos.raton') { [void](Get-JuicerTweakState (Find-JuicerTweak $id)) }
+        Complete-JuicerReadTiming -HardwareSec 2 -TweaksSec 3
+        Read-JuicerText $log | Should -BeLike '*Lectura inicial: hardware 2?0 s, ajustes 3?0 s. Los más lentos: *juegos.*'
+    }
+}

@@ -27,6 +27,7 @@ if (-not $IKnowThisIsPermanent -and $env:WINJUICER_PRUEBAS_REALES -ne '1') {
 }
 
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $root 'tests/Navegadores/Reglas.ps1')
 $brave = @(
     "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe"
     "${env:ProgramFiles(x86)}\BraveSoftware\Brave-Browser\Application\brave.exe"
@@ -91,13 +92,6 @@ try {
                     Write-Host "  ($Name vía $(if ($srv) { $srv } else { 'Windows' }), intento ${try}: $($_.Exception.Message))"
                 }
             }
-        }
-    }
-    # Each rule, listed by Brave and taken: «Status OK».
-    function Get-RuleFault([string]$Policy, [string[]]$Names) {
-        foreach ($p in $Names) {
-            if ($Policy -notmatch "\b$p\b") { "Brave no muestra la regla $p."; continue }
-            if ($Policy -notmatch "\b$p\b.{0,200}?Status OK") { "Brave no acepta la regla $p." }
         }
     }
     Write-Host '--- DNS de Brave Search antes ---'
@@ -221,6 +215,19 @@ try {
         }
     }
 
+    # Who answers at the filter's address, as «Comprobar» and what is looked at before turning it on tell a
+    # network that answers in its place. Printed: a server that says nothing today is nobody's fault.
+    foreach ($srv in '185.228.168.168', '185.228.169.168') {
+        $named = $false
+        foreach ($n in 'iptest', 'mylocation') {
+            # The error text would carry the name asked for, and with it the word that is looked for.
+            $said = try { @(Resolve-DnsName -Name "$n.whois.dnscontest.cleanbrowsing.org" -Server $srv -Type TXT -DnsOnly -ErrorAction Stop | ForEach-Object { $_.Strings }) -join ' ' } catch { Write-Host "  ($($_.Exception.Message))"; '' }
+            Write-Host "  quién contesta en ${srv} (${n}): $said"
+            if ($said -match '(?i)cleanbrowsing') { $named = $true }
+        }
+        if (-not $named) { Write-Host "::warning::$srv no dice que es CleanBrowsing: Win Juicer no sabría distinguirlo de una red que contesta en su lugar." }
+    }
+
     if ($Desde -eq 'Cero') {
         # A site closed whole: an address of it that is not in the hosts file.
         Write-Host 'Bloqueando example.org para siempre:'
@@ -264,7 +271,23 @@ try {
             if ($public.Count -gt 0) { $fail += 'Con la estricta, el DNS de Google (8.8.8.8) contesta: el cortafuegos no lo cierra.' }
             # A rule taken out comes back.
             $rule = 'WinJuicer-Proteccion-DoT'
-            Remove-NetFirewallRule -Name $rule
+            # Before it does, «Comprobar» sees that it is missing. The task also hears of it, and may be quicker.
+            $missed = $false
+            $told = $false
+            for ($i = 0; $i -lt 3 -and -not $told -and -not $missed; $i++) {
+                Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
+                $check = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'WinJuicer.ps1') -ProteccionAdultos Comprobar *>&1 | Out-String
+                $code = $LASTEXITCODE
+                $told = $code -eq 1 -and $check -match 'Al cortafuegos le falta'
+                if (-not $told) { $missed = $null -eq (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue) }
+            }
+            if ($told) { Write-Host "  la regla $rule, borrada: la comprobación lo dice" }
+            elseif ($missed) { Write-Host $check; $fail += "Sin la regla $rule del cortafuegos, la comprobación no lo dice (código $code)." }
+            else { Write-Host "::warning::La tarea devuelve la regla $rule antes de que la comprobación la eche en falta." }
+            Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
+            # The task may have just put it back in the loop above, and the same rule is not written again within two
+            # minutes (Repair-JuicerShieldFirewall): that wait is not what is being looked at here.
+            Remove-ItemProperty 'HKLM:\SOFTWARE\WinJuicer\Proteccion' -Name 'CortafuegosEscrito' -ErrorAction SilentlyContinue
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'WinJuicer.ps1') -ProteccionAdultos Mantener | Out-Host
             $back = $null
             for ($i = 0; $i -lt 30 -and -not $back; $i++) {

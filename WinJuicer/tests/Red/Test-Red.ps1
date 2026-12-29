@@ -134,6 +134,18 @@ foreach ($kind in 'Down', 'Up') {
 }
 & $wj { param($s) $script:LoadSources = $s } $sources
 
+# An address that nobody has (it is kept for examples): the two sources have to give up by themselves, and in time.
+Add-RedRow 'LineLoad con servidores que no contestan' {
+    & $wj { $script:LoadSources = @{ Down = @(@{ Name = 'Nadie'; Urls = 'https://192.0.2.1/a' }, @{ Name = 'Nadie 2'; Urls = 'https://192.0.2.1/b' }) } }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    & $b.LineLoadStart 'Down' 1000000 4000
+    $s = & $b.LineLoadStatus
+    while ($s.Running -and $clock.ElapsedMilliseconds -lt 20000) { Start-Sleep -Milliseconds 100; $s = & $b.LineLoadStatus }
+    if ($s.Running) { & $b.LineLoadStop; throw 'La carga no se ha rendido sola.' }
+    "$($s.Bytes) bytes en $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s, error: $($s.Error)"
+}
+& $wj { param($s) $script:LoadSources = $s } $sources
+
 Add-RedRow 'La vigilancia' {
     $route = & $b.DnsRoute
     & $b.WatchStart @([string]$route.Gateway, '1.1.1.1') 200 60000 ([string]$route.Guid)

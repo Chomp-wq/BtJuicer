@@ -162,7 +162,9 @@ function Get-JuicerCleanupWarning {
     'No se puede deshacer: borra temporales, descargas que Windows vuelve a bajar si le hacen falta e informes de programas que se cerraron solos. Si estás investigando por qué se cierra uno, espera.'
 }
 
+# DeliveryCache: as in Get-JuicerCleanupPreview; replaceable for the tests, like it.
 function Invoke-JuicerCleanup {
+    param([bool]$DeliveryCache = $true)
     $results = @()
     $reboot = Test-JuicerRebootPending
     foreach ($t in (Get-JuicerCleanupTargets)) {
@@ -172,21 +174,23 @@ function Invoke-JuicerCleanup {
             continue
         }
         $stopped = @()
+        $stuck = $false
         foreach ($s in @($t.Services)) {
             if (-not $s) { continue }
             $svc = Get-Service -Name $s -ErrorAction SilentlyContinue
-            if ($svc -and $svc.Status -eq 'Running') {
-                try { Stop-Service -Name $s -Force -ErrorAction Stop; $stopped += $s } catch { Write-JuicerLog "No se pudo detener ${s}: $_" }
+            if ($svc -and $svc.Status -ne 'Stopped') {
+                # Its folder is not emptied under a service that is still running.
+                try { Stop-WinService $s; if ([string]$svc.Status -eq 'Running') { $stopped += $s } } catch { Write-JuicerLog "No se pudo detener ${s}: $_"; $stuck = $true; break }
             }
         }
-        $r = Clear-JuicerFolder -Path $t.Path -OlderThanHours $t.Hours
-        foreach ($s in $stopped) { try { Start-Service -Name $s -ErrorAction Stop } catch { Write-JuicerLog "No se pudo volver a arrancar ${s}: $_" } }
-        $results += @{ Name = $t.Name; Freed = $r.Freed; Skipped = $r.Skipped; Note = '' }
+        $r = if ($stuck) { @{ Freed = [int64]0; Skipped = 0 } } else { Clear-JuicerFolder -Path $t.Path -OlderThanHours $t.Hours }
+        foreach ($s in $stopped) { try { Start-WinService $s } catch { Write-JuicerLog "No se pudo volver a arrancar ${s}: $_" } }
+        $results += @{ Name = $t.Name; Freed = $r.Freed; Skipped = $r.Skipped; Note = $(if ($stuck) { 'sin tocar: el servicio que la usa no se ha detenido' } else { '' }) }
     }
 
     # Windows 10 1809 and later; looked up rather than called by name so older
     # builds just skip it.
-    $doCache = Get-Command 'Delete-DeliveryOptimizationCache' -ErrorAction SilentlyContinue
+    $doCache = if ($DeliveryCache) { Get-Command 'Delete-DeliveryOptimizationCache' -ErrorAction SilentlyContinue }
     if ($doCache) {
         try {
             & $doCache -Force -ErrorAction Stop
