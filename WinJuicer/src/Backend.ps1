@@ -409,11 +409,19 @@ function Get-WinDefenderExclusions {
     , ([string[]]@($p.ExclusionPath | Where-Object { $_ }))
 }
 
+# Whether a scheduled task is switched on. Its State does not say it: one that is still running says
+# Running although it has just been switched off.
+function Test-WinTaskEnabled {
+    param([Parameter(Mandatory)]$Task)
+    if ($Task.Settings -and $Task.Settings.Enabled -is [bool]) { return [bool]$Task.Settings.Enabled }
+    [string]$Task.State -ne 'Disabled'
+}
+
 function Read-WinTask {
     param([string]$Path, [string]$Name)
     $t = Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction SilentlyContinue
     if ($null -eq $t) { return $null }
-    @{ Enabled = ($t.State -ne 'Disabled') }
+    @{ Enabled = (Test-WinTaskEnabled $t) }
 }
 
 # The content protection's own task, with what it runs. Null when it is not there.
@@ -421,7 +429,7 @@ function Read-WinShieldTask {
     param([string]$Name)
     $t = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $t) { return $null }
-    @{ Enabled = ($t.State -ne 'Disabled'); Arguments = [string]@($t.Actions)[0].Arguments }
+    @{ Enabled = (Test-WinTaskEnabled $t); Arguments = [string]@($t.Actions)[0].Arguments }
 }
 
 function Set-WinTask {

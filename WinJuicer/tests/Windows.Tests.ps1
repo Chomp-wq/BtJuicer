@@ -173,6 +173,24 @@ Describe 'Windows de verdad' -Tag 'Windows' -Skip:(-not ($OnWindows -and $IsAdmi
         @($f | Where-Object { $_.Area -eq 'Diagnóstico' }) | Should -BeNullOrEmpty
     }
 
+    It 'una tarea apagada mientras está en marcha se lee apagada' {
+        $name = 'Win Juicer - prueba de una tarea en marcha'
+        try {
+            $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\ping.exe') -Argument '-n 120 127.0.0.1'
+            Register-ScheduledTask -TaskName $name -Action $action -User 'SYSTEM' -Force -ErrorAction Stop | Out-Null
+            Start-ScheduledTask -TaskName $name -ErrorAction Stop
+            for ($i = 0; $i -lt 60 -and [string](Get-ScheduledTask -TaskName $name).State -ne 'Running'; $i++) { Start-Sleep -Milliseconds 500 }
+            $read = { & (Get-Module WinJuicer) { param($n) Read-WinTask '\' $n; Read-WinShieldTask $n } $name }
+            @(& $read | ForEach-Object { $_.Enabled }) | Should -Be @($true, $true)
+            Disable-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
+            Write-Host "    Windows dice de ella: $((Get-ScheduledTask -TaskName $name).State)"
+            @(& $read | ForEach-Object { $_.Enabled }) | Should -Be @($false, $false)
+        } finally {
+            Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'lee programas de inicio, bibliotecas y pantallas' {
         { Get-JuicerStartupItems } | Should -Not -Throw
         { Get-JuicerGameLibraries } | Should -Not -Throw

@@ -143,7 +143,7 @@ function Get-JuicerStartupItems {
                 $cmd = if ($a -and $a.Execute) { ($a.Execute + ' ' + $a.Arguments).Trim() } else { '' }
                 [void]$items.Add(@{
                         Id = "tarea:$($t.TaskPath)$($t.TaskName)"; Name = $t.TaskName; Source = 'Tarea programada'; Kind = 'Tarea'
-                        Command = $cmd; TaskPath = $t.TaskPath; TaskName = $t.TaskName; Enabled = ($t.State -ne 'Disabled')
+                        Command = $cmd; TaskPath = $t.TaskPath; TaskName = $t.TaskName; Enabled = (Test-WinTaskEnabled $t)
                     })
             }
         }
