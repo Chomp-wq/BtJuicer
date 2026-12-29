@@ -161,6 +161,19 @@ Describe 'Mi red: lo que se calcula' {
         @(Get-JuicerWifiFindings @{ Band = $null; Channel = $null; Dbm = $null }).Count | Should -Be 0
     }
 
+    It 'con poca señal, a quien ya va por <Setup> no se le manda a comprar un repetidor' -ForEach @(
+        @{ Setup = 'Repetidor'; Weak = 'Acerca el PC al repetidor.*'; Five = 'Si tu repetidor tiene 5 GHz*' }
+        @{ Setup = 'Mesh'; Weak = 'Acerca el PC al aparato mesh.*'; Five = 'Si tu mesh tiene 5 GHz*' }
+        @{ Setup = 'Plc'; Weak = 'Acerca el PC al PLC.*'; Five = 'Si tu PLC tiene 5 GHz*' }
+        @{ Setup = 'Movil'; Weak = 'Acerca el móvil al PC.*'; Five = 'Si tu móvil puede compartir en 5 GHz*' }
+        @{ Setup = 'Router'; Weak = 'Acércate al router o pon un repetidor*'; Five = 'Si tu router tiene 5 GHz*' }
+        @{ Setup = ''; Weak = 'Acércate al router o pon un repetidor*'; Five = 'Si tu router tiene 5 GHz*' }
+    ) {
+        $f = @(Get-JuicerWifiFindings @{ Band = '2,4 GHz'; Channel = 6; Dbm = -78 } -Setup $Setup)
+        @($f | Where-Object { $_.Title -like 'Te llega poca señal*' })[0].Detail | Should -BeLike $Weak
+        @($f | Where-Object { $_.Title -like '*2,4 GHz, la más llena*' })[0].Detail | Should -BeLike $Five
+    }
+
     It 'el driver viejo del wifi, con la misma regla que en Portátil' {
         $old = @{ Class = 'NET'; Name = 'Intel(R) Wi-Fi 6 AX201 160MHz'; Manufacturer = 'Intel'; Provider = 'Intel'; Date = [datetime]'2015-01-01' }
         $f = @(Get-JuicerWifiFindings @{ Band = '5 GHz'; Channel = 44; Dbm = -52 } -Drivers @($old) | Where-Object { $_.Title -like 'El driver del Wi-Fi*' })
@@ -247,6 +260,30 @@ Describe 'Los cortes del cable' {
         $intel = @(Get-JuicerLinkDropFindings $three @(New-FakeLink -Over @{ Description = 'Intel(R) Ethernet Controller (3) I225-V' }))
         $intel[0].Detail | Should -BeLike '*fallo conocido*actualízalo primero*a unos les sirve y a otros no*'
         @(Get-JuicerLinkDropFindings $null $null).Count | Should -Be 0
+    }
+
+    It 'si el cable acaba en un repetidor, no se manda a cambiar de puerto en el router' {
+        $three = @(1..3 | ForEach-Object { ([datetime]'2026-03-10').AddDays($_) })
+        $detail = { param($Setup) @(Get-JuicerLinkDropFindings $three @(New-FakeLink) -Setup $Setup)[0].Detail }
+        foreach ($s in @(@{ Id = 'Repetidor'; Name = 'repetidor' }, @{ Id = 'Mesh'; Name = 'aparato mesh' }, @{ Id = 'Plc'; Name = 'PLC' })) {
+            & $detail $s.Id | Should -BeLike "Prueba otro cable entre el PC y el $($s.Name), y mira si el $($s.Name) se apaga o se reinicia solo.*Un reinicio del $($s.Name), o*"
+            & $detail $s.Id | Should -Not -BeLike '*router*'
+        }
+        foreach ($s in '', 'Router', 'NoSe') { & $detail $s | Should -BeLike '*otro puerto del router*Un reinicio del router, o desenchufar tú el cable, también cuenta como corte.' }
+    }
+
+    It 'también los apuntan los drivers de Realtek, con el nombre que use cada uno' {
+        $null = New-RedMachine
+        $script:RedLog = @{
+            'rt640x64|1' = @((New-RedEvent ([datetime]'2026-03-15T10:00:00')), (New-RedEvent ([datetime]'2026-03-16T10:00:00')))
+            'RTL8167|1' = @((New-RedEvent ([datetime]'2026-03-17T10:00:00')))
+            # Starting the driver, which is another number, is no drop.
+            'rt640x64|4' = @((New-RedEvent ([datetime]'2026-03-18T10:00:00')))
+        }
+        Mock -ModuleName WinJuicer Get-JuicerEvents { return , @($script:RedLog["$($Filter.ProviderName)|$($Filter.Id)"] | Where-Object { $_ }) }
+        $d = Read-JuicerLinkDrops -Now $script:RedNow
+        @($d).Count | Should -Be 3
+        $d[0] | Should -Be ([datetime]'2026-03-15T10:00:00')
     }
 
     It 'del registro de Windows: los de la tarjeta por cable, no los del wifi, y los suyos propios tampoco' {
@@ -345,8 +382,47 @@ Describe 'Vigilar mientras juego: lo que vio' {
         $w.PcPauses | Should -Be 1
         $w.HomePauses | Should -Be 0
         $w.Moments[0].Text | Should -BeLike '*mientras tu PC descargaba a 85 Mb/s'
-        $w = Get-JuicerWatchMoments (New-RedWatch -Far @{ 240 = 200; 241 = 200 } -OutPerSecond 400000)
+        $w = Get-JuicerWatchMoments (New-RedWatch -Far @{ 240 = 200; 241 = 200 } -OutPerSecond 400000) -Limits @{ Down = 20.0; Up = 3.0 }
         $w.Moments[0].Text | Should -BeLike '*mientras tu PC subía datos a 3,2 Mb/s'
+    }
+
+    It 'un vídeo no llena la línea: el parón sigue siendo de donde fue, y lo que usaba el PC se dice al lado' {
+        # 5 Mb/s, in a watch of a line nobody has measured.
+        $bad = @{ 240 = 200; 241 = 200 }
+        $w = Get-JuicerWatchMoments (New-RedWatch -Near $bad -Far $bad -InPerSecond 625000)
+        $w.PcPauses | Should -Be 0
+        $w.HomePauses | Should -Be 1
+        $w.Moments[0].Text | Should -BeLike '*, también en tu router: es de tu casa (wifi, repetidor o router) (tu PC usaba 5 Mb/s de bajada)'
+        $w = Get-JuicerWatchMoments (New-RedWatch -Far $bad -OutPerSecond 400000)
+        $w.OutPauses | Should -Be 1
+        $w.Moments[0].Text | Should -BeLike '*vino de tu router hacia fuera (tu PC usaba 3,2 Mb/s de subida)'
+        # Almost nothing is not worth a word.
+        (Get-JuicerWatchMoments (New-RedWatch -Near $bad -Far $bad)).Moments[0].Text | Should -Not -BeLike '*tu PC*'
+        # In a line of 10 Mb/s, those 5 are.
+        $slow = Get-JuicerBusyLimits @(@{ Down = @{ Valid = $true; Own = $false; Mbps = 10.0 } })
+        $w = Get-JuicerWatchMoments (New-RedWatch -Near $bad -Far $bad -InPerSecond 625000) -Limits $slow
+        $w.PcPauses | Should -Be 1
+        $w.Moments[0].Text | Should -BeLike '*mientras tu PC descargaba a 5 Mb/s'
+    }
+
+    It 'desde cuándo llena este PC la línea: dos quintos de lo mejor que ha dado en la prueba' {
+        $none = Get-JuicerBusyLimits $null
+        $none.Down | Should -Be 20
+        $none.Up | Should -Be 5
+        $runs = @(
+            @{ Down = @{ Valid = $true; Own = $false; Mbps = 60.0 }; Up = @{ Valid = $true; Own = $false; Mbps = 10.0 } }
+            @{ Down = @{ Valid = $true; Own = $false; Mbps = 100.0 }; Up = @{ Valid = $false; Own = $false; Mbps = 500.0 } }
+            # One's own download may not have filled it, and what is not there does not count.
+            @{ Down = @{ Valid = $true; Own = $true; Mbps = 900.0 }; Up = $null }
+            $null
+        )
+        $l = Get-JuicerBusyLimits $runs
+        $l.Down | Should -Be 40
+        $l.Up | Should -Be 4
+        # A very slow line does not turn a chat into a load.
+        $l = Get-JuicerBusyLimits @(@{ Down = @{ Valid = $true; Mbps = 1.0 }; Up = @{ Valid = $true; Mbps = 0.2 } })
+        $l.Down | Should -Be 0.5
+        $l.Up | Should -Be 0.3
     }
 
     It 'router mudo: no se sabe de qué lado; internet mudo: se mira el router; los dos: no se ve nada' {
@@ -386,8 +462,10 @@ Describe 'Vigilar mientras juego: lo que vio' {
 
     It 'lo que se guarda son sólo cifras' {
         $seen = Get-JuicerWatchMoments (New-RedWatch -Near @{ 240 = 200; 241 = 200 } -Far @{ 240 = 200; 241 = 200 })
-        $r = ConvertTo-JuicerWatchRecord -Seen $seen -At ([datetime]'2026-03-20T21:00:00') -Wireless $true -Tweak $false
-        @($r.Keys | Sort-Object) | Should -Be @('At', 'HomePauses', 'Minutes', 'ScanPauses', 'Tweak', 'Wireless')
+        $r = ConvertTo-JuicerWatchRecord -Seen $seen -At ([datetime]'2026-03-20T21:00:00') -Wireless $true -Tweak $false -Setup 'Repetidor'
+        @($r.Keys | Sort-Object) | Should -Be @('At', 'HomePauses', 'Medium', 'Minutes', 'OutPauses', 'PcPauses', 'ScanPauses', 'Setup', 'Tweak', 'UnknownPauses', 'Wireless')
+        $r.Medium | Should -Be 'Wifi'
+        $r.Setup | Should -Be 'Repetidor'
         $r.At | Should -Be '2026-03-20T21:00:00'
         $r.HomePauses | Should -Be 1
         ($r | ConvertTo-Json) | Should -Not -Match '192\.168|1\.1\.1\.1'
@@ -395,16 +473,63 @@ Describe 'Vigilar mientras juego: lo que vio' {
 
     It 'con y sin el ajuste se compara por hora, y sólo si las dos duraron diez minutos' {
         $without = @{ At = '2026-03-18T21:00:00'; Minutes = 60; HomePauses = 9; ScanPauses = 4; Tweak = $false; Wireless = $true }
-        $with = @{ At = '2026-03-19T21:00:00'; Minutes = 20; HomePauses = 1; ScanPauses = 0; Tweak = $true; Wireless = $true }
-        $c = Compare-JuicerWatches @($without, $with)
+        $with = { param($Pauses, $Minutes, $At = '2026-03-19T21:00:00') @{ At = $At; Minutes = $Minutes; HomePauses = $Pauses; ScanPauses = 0; Tweak = $true; Wireless = $true } }
+        $c = Compare-JuicerWatches @($without, (& $with 1 60))
         $c.Helps | Should -BeTrue
-        $c.Text | Should -BeLike 'Sin el ajuste, 9 parones en 60 minutos; con él, 1 en 20.*'
-        # Fewer in total, but in a third of the time: worse.
-        $worse = @{ At = '2026-03-19T21:00:00'; Minutes = 20; HomePauses = 5; ScanPauses = 0; Tweak = $true; Wireless = $true }
-        (Compare-JuicerWatches @($without, $worse)).Helps | Should -BeFalse
+        $c.Text | Should -BeLike 'Sin el ajuste, 9 parones en 60 minutos; con él, 1 en 60. Es poca muestra*'
+        # As many as before in the same time, and more in less: it is of no use.
+        (Compare-JuicerWatches @($without, (& $with 8 60))).Helps | Should -BeFalse
+        (Compare-JuicerWatches @($without, (& $with 14 20))).Helps | Should -BeFalse
         Compare-JuicerWatches @($without, @{ At = '2026-03-19T21:00:00'; Minutes = 9; HomePauses = 0; Tweak = $true; Wireless = $true }) | Should -BeNullOrEmpty
         Compare-JuicerWatches @($without) | Should -BeNullOrEmpty
         Compare-JuicerWatches $null | Should -BeNullOrEmpty
+    }
+
+    It 'con tan pocos parones que puede ser casualidad, ni sirve ni deja de servir: pide otra partida, y las suma' {
+        $w = { param($Day, $Pauses, $Minutes, $Tweak, $Wireless = $true) @{ At = "2026-03-${Day}T21:00:00"; Minutes = $Minutes; HomePauses = $Pauses; ScanPauses = 0; Tweak = $Tweak; Wireless = $Wireless } }
+        # Three to be expected without the tweak and one seen: that happens by itself one time in five.
+        $c = Compare-JuicerWatches @((& $w 10 9 60 $false), (& $w 11 1 20 $true))
+        $null -eq $c.Helps | Should -BeTrue
+        $c.Text | Should -BeLike '*Con tan pocos no se puede saber si ayuda: vigila otra partida.'
+        $null -eq (Compare-JuicerWatches @((& $w 10 2 60 $false), (& $w 11 0 10 $true))).Helps | Should -BeTrue
+        # The next one, with the tweak too, settles it.
+        $c = Compare-JuicerWatches @((& $w 10 9 60 $false), (& $w 11 1 20 $true), (& $w 12 0 60 $true))
+        $c.Helps | Should -BeTrue
+        $c.Text | Should -BeLike 'Sin el ajuste, 9 parones en 60 minutos; con él, 1 en 80.*'
+        # From five to one is not «no se nota mejora», even if chance cannot be left out; from five to four, it is.
+        $c = Compare-JuicerWatches @((& $w 10 5 60 $false), (& $w 11 1 60 $true))
+        $null -eq $c.Helps | Should -BeTrue
+        $c.Text | Should -Be 'Sin el ajuste, 5 parones en 60 minutos; con él, 1 en 60. Con tan pocos no se puede saber si ayuda: vigila otra partida.'
+        (Compare-JuicerWatches @((& $w 10 5 60 $false), (& $w 11 4 60 $true))).Helps | Should -Be $false
+        # The last one, by cable: the tweak is of the wifi and says nothing there.
+        Compare-JuicerWatches @((& $w 10 9 60 $false), (& $w 11 1 60 $true), (& $w 12 0 60 $true $false)) | Should -BeNullOrEmpty
+    }
+
+    It 'el ajuste no se lleva el mérito ni la culpa de haber cambiado de aparato' {
+        $w = { param($Day, $Pauses, $Tweak, $Setup) @{ At = "2026-03-${Day}T21:00:00"; Minutes = 60; HomePauses = $Pauses; ScanPauses = 0; Tweak = $Tweak; Wireless = $true; Setup = $Setup } }
+        # Without it by the repeater, with it by the router: what changed is not known.
+        Compare-JuicerWatches @((& $w 10 9 $false 'Repetidor'), (& $w 11 0 $true 'Router')) | Should -BeNullOrEmpty
+        Compare-JuicerWatches @((& $w 10 1 $false 'Router'), (& $w 11 9 $true 'Repetidor')) | Should -BeNullOrEmpty
+        # The ones of that same way count, and so do those that do not say it.
+        $c = Compare-JuicerWatches @((& $w '09' 9 $false 'Router'), (& $w 10 3 $false 'Repetidor'), (& $w 11 0 $true 'Router'))
+        $c.Helps | Should -BeTrue
+        $c.Text | Should -BeLike 'Sin el ajuste, 9 parones en 60 minutos; con él, 0 en 60.*'
+        foreach ($unknown in '', 'NoSe') { (Compare-JuicerWatches @((& $w 10 9 $false $unknown), (& $w 11 0 $true 'Router'))).Helps | Should -BeTrue -Because $unknown }
+    }
+
+    It 'la misma cuenta para todo: más de la mitad de diferencia, y más de lo que varía por azar' {
+        Compare-JuicerPauseRate 9 60 1 60 | Should -Be -1
+        Compare-JuicerPauseRate 1 60 9 60 | Should -Be 1
+        Compare-JuicerPauseRate 0 60 6 60 | Should -Be 1
+        # Double, but of so few that it is chance.
+        Compare-JuicerPauseRate 4 60 2 60 | Should -Be 0
+        Compare-JuicerPauseRate 1 60 0 60 | Should -Be 0
+        # Many, and only a third fewer.
+        Compare-JuicerPauseRate 90 60 60 60 | Should -Be 0
+        # By the hour, not in total.
+        Compare-JuicerPauseRate 12 120 6 60 | Should -Be 0
+        Compare-JuicerPauseRate 0 60 0 60 | Should -Be 0
+        Compare-JuicerPauseRate 5 0 5 60 | Should -Be 0
     }
 
     It 'las guardadas se leen de todas las redes, y un archivo roto no da ninguna' {

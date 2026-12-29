@@ -1940,7 +1940,7 @@ Describe 'Tus juegos' {
             Set-Content -LiteralPath (Join-Path $lib 'appmanifest_1.acf') -Value '"AppState" { "appid" "1" "name" "Bueno" "installdir" "Bueno" }'
             New-Item -ItemType Directory -Path (Join-Path $lib 'appmanifest_2.acf') | Out-Null
             $env:WJ_TEST_LIB = $lib
-            Mock -ModuleName WinJuicer Get-JuicerGameLibraries { @(@{ Launcher = 'Steam'; Path = $env:WJ_TEST_LIB }) }
+            Mock -ModuleName WinJuicer Get-JuicerSteamLibraries { @(@{ Launcher = 'Steam'; Path = $env:WJ_TEST_LIB }) }
             $g = @(Get-JuicerSteamGames)
             $g.Count | Should -Be 1
             $g[0].Name | Should -Be 'Bueno'
@@ -2252,7 +2252,9 @@ Describe 'Protección y Brave' {
         [void]$M.Backend.State.Browsers.Add(@{ Name = 'brave'; Started = (Get-Date).AddMinutes(5) })
         $c = @(Get-JuicerShieldCheck)
         @($c | Where-Object { $_.Ok -ne $true }) | Should -BeNullOrEmpty
-        $c.Count | Should -Be 5
+        $c.Count | Should -Be 6
+        # Its pieces, in one line.
+        @($c | Where-Object { $_.Key -eq 'Piezas' } | ForEach-Object { $_.Title }) | Should -Be @('Todas sus piezas están en su sitio: DNS, cortafuegos, navegadores, archivo hosts y su tarea')
     }
 
     It 'la comprobación: Brave abierto desde antes, que es lo que pasa al activarla con él abierto' {
@@ -2312,10 +2314,14 @@ Describe 'Protección y Brave' {
             $probe[0].Detail | Should -BeLike $silent[1]
             (Get-JuicerShieldVerdict $c).Title | Should -BeLike 'No se ha podido comprobar*'
         }
-        # The filter itself lets it through: not proven either.
+        # The filter itself lets it through, and Windows opens it: it opens, and it is said.
         $M.Backend.State.Resolve[$filterKey] = @('66.254.114.41')
         $M.Backend.State.Resolve[$windowsKey] = @('66.254.114.41')
+        (Get-JuicerShieldVerdict @(Get-JuicerShieldCheck)).Title | Should -Be 'La protección tiene 1 problema'
+        # Windows does not open it, but the filter would: nothing proven.
+        $M.Backend.State.Resolve[$windowsKey] = 'NXDOMAIN'
         (Get-JuicerShieldVerdict @(Get-JuicerShieldCheck)).Title | Should -BeLike 'No se ha podido comprobar*'
+        $M.Backend.State.Resolve[$windowsKey] = @('66.254.114.41')
         # Windows opens it although the filter does not answer: that is a hole, and it is said.
         $M.Backend.State.Resolve.Remove($filterKey)
         $v = Get-JuicerShieldVerdict @(Get-JuicerShieldCheck)

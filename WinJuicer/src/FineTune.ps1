@@ -406,7 +406,7 @@ try {
 "@
 }
 
-function Get-JuicerTuneWatchDir { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'WinJuicer' }
+function Get-JuicerTuneWatchDir { Join-Path (Get-JuicerPersonalFolder) 'WinJuicer' }
 function Get-JuicerTuneWatchPath { Join-Path (Get-JuicerTuneWatchDir) 'vigilar-ajuste-fino.ps1' }
 
 # The watch is a file of its own: whoever turned it on with an older version keeps the old one until this
@@ -427,11 +427,11 @@ function Test-JuicerTuneWatch {
 
 function Register-JuicerTuneWatch {
     if (-not (Test-JuicerWindows)) { return }
+    $user = Get-JuicerTaskUser
     $dir = Get-JuicerTuneWatchDir
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $script = Get-JuicerTuneWatchPath
     [IO.File]::WriteAllText($script, (Get-JuicerTuneWatchScript (Get-JuicerTunePath)), (New-Object Text.UTF8Encoding $true))
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-JuicerHiddenTaskAction -Script $script
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $trigger.Delay = 'PT1M'

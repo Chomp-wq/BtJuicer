@@ -227,6 +227,65 @@ Describe 'Parches de seguridad de Windows' {
         $over.Detail | Should -Not -BeLike '*inscribiste*'
     }
 
+    It 'si los parches de la extensión llegan se sabe por la compilación y la fecha del último' {
+        $now = [datetime]'2026-12-28'
+        Get-JuicerEsuPatchState 19045 6456 $now $now | Should -Be 'SinEsu'
+        Get-JuicerEsuPatchState 19045 6466 $now $now | Should -Be 'SinEsu'
+        Get-JuicerEsuPatchState 19045 6575 ([datetime]'2026-12-09') $now | Should -Be 'Reciente'
+        Get-JuicerEsuPatchState 19045 6800 ([datetime]'2026-07-15') $now | Should -Be 'Atrasado'
+        Get-JuicerEsuPatchState 19045 6800 $null $now | Should -Be 'NoSeSabe'
+        Get-JuicerEsuPatchState 19045 0 $now $now | Should -Be 'NoSeSabe'
+        Get-JuicerEsuPatchState 19044 9999 $now $now | Should -Be 'NoSeSabe'
+        Get-JuicerEsuPatchState 19045 6800 ([datetime]'2027-06-01') $now | Should -Be 'NoSeSabe'
+    }
+
+    It 'la fecha de una actualización se lee con el mes primero, sea cual sea el idioma' {
+        ConvertTo-JuicerPatchDate '12/9/2026' | Should -Be ([datetime]'2026-12-09')
+        ConvertTo-JuicerPatchDate '20261209' | Should -Be ([datetime]'2026-12-09')
+        ConvertTo-JuicerPatchDate ([datetime]'2026-12-09') | Should -Be ([datetime]'2026-12-09')
+        ConvertTo-JuicerPatchDate '' | Should -BeNullOrEmpty
+        ConvertTo-JuicerPatchDate '01dc68a1b2c3d4e5' | Should -BeNullOrEmpty
+        Mock -ModuleName WinJuicer Get-JuicerCimOnce {
+            [pscustomobject]@{ HotFixID = 'KB1'; Description = 'Security Update'; InstalledOn = '11/12/2026' }
+            [pscustomobject]@{ HotFixID = 'KB2'; Description = 'Update'; InstalledOn = '12/20/2026' }
+            [pscustomobject]@{ HotFixID = 'KB3'; Description = 'Actualización de seguridad'; InstalledOn = '12/9/2026' }
+            [pscustomobject]@{ HotFixID = 'KB4'; Description = 'Security Update'; InstalledOn = '12/9/2030' }
+            [pscustomobject]@{ HotFixID = 'KB5'; Description = 'Security Update'; InstalledOn = '' }
+        }
+        # Only the security ones, and none from the future.
+        Get-JuicerLastPatch -Now ([datetime]'2026-12-28') | Should -Be ([datetime]'2026-12-09')
+        Mock -ModuleName WinJuicer Get-JuicerCimOnce { throw 'WMI roto' }
+        Get-JuicerLastPatch -Now ([datetime]'2026-12-28') | Should -BeNullOrEmpty
+    }
+
+    It 'con los parches al día no hay aviso; sin ellos, o atrasados, dice qué hacer' {
+        $now = [datetime]'2026-12-28'
+        $home10 = Get-JuicerWindowsSupport 19045 'Core'
+        $fine = @(Get-JuicerSupportFindings $home10 -Now $now -EsuState 'Reciente' -Ubr 6700 -LastPatch ([datetime]'2026-12-09'))
+        $fine.Count | Should -Be 1
+        $fine[0].Severity | Should -Be 'Ok'
+        $fine[0].Detail | Should -BeLike '*19045.6700*9 de diciembre de 2026*12 de octubre de 2027*'
+        $fine[0].Detail | Should -Not -BeLike '*inscrit*'
+        # The last three months, it is worth knowing.
+        $last = @(Get-JuicerSupportFindings $home10 -Now ([datetime]'2027-08-15') -EsuState 'Reciente' -Ubr 7000 -LastPatch ([datetime]'2027-08-11'))[0]
+        $last.Severity | Should -Be 'Medio'
+        $last.Title | Should -BeLike '*12 de octubre de 2027'
+        $late = @(Get-JuicerSupportFindings $home10 -Now $now -EsuState 'Atrasado' -Ubr 6700 -LastPatch ([datetime]'2026-07-15'))[0]
+        $late.Severity | Should -Be 'Medio'
+        $late.Title | Should -BeLike '*desde el 15 de julio de 2026'
+        $late.Detail | Should -BeLike '*Buscar actualizaciones*'
+        $without = @(Get-JuicerSupportFindings $home10 -Now $now -EsuState 'SinEsu' -Ubr 6466 -EsuHint 'PISTA')[0]
+        $without.Severity | Should -Be 'Medio'
+        $without.Title | Should -Be 'Tu Windows 10 no tiene los parches de seguridad posteriores a octubre de 2025'
+        $without.Detail | Should -BeLike '*19045.6466*Buscar actualizaciones*PISTA*'
+        $without.Detail | Should -Not -BeLike '*no tienes que hacer nada*'
+        # Once the extension is over, what arrived before does not count; nor at a company.
+        @(Get-JuicerSupportFindings $home10 -Now ([datetime]'2027-10-13') -EsuState 'Reciente' -Ubr 7000 -LastPatch ([datetime]'2027-10-12'))[0].Title | Should -Be 'Windows 10 ya no recibe actualizaciones de seguridad'
+        @(Get-JuicerSupportFindings (Get-JuicerWindowsSupport 19045 'Enterprise') -Now $now -EsuState 'Reciente' -Ubr 6700 -LastPatch $now)[0].Severity | Should -Be 'Medio'
+        # And what this PC has for Windows 11, in the same place.
+        @(Get-JuicerSupportFindings $home10 -Now $now -Eleven @{ Missing = @('4 GB de RAM'); Unknown = @() })[0].Detail | Should -BeLike '*Para Windows 11 falta: 4 GB de RAM.'
+    }
+
     It 'una versión anterior a la 22H2 tiene que actualizarse antes; en una empresa el texto es otro' {
         @(Get-JuicerSupportFindings (Get-JuicerWindowsSupport 19044 'Professional') -Now ([datetime]'2026-12-28'))[0].Detail | Should -BeLike 'Tu Windows 10 es anterior a la 22H2: actualiza primero*'
         $work = @(Get-JuicerSupportFindings (Get-JuicerWindowsSupport 19045 'Enterprise') -Now ([datetime]'2026-12-28'))[0]
@@ -253,6 +312,14 @@ Describe 'Parches de seguridad de Windows' {
         $hw = @{ Cpu = (Get-JuicerCpuTraits); Gpus = @(); Modules = @(); RamBytes = [int64]17179869184; Laptop = $false; SystemDisk = $null; Support = (Get-JuicerWindowsSupport 19045 'Core') }
         (Format-JuicerHardwareSummary $hw -Now ([datetime]'2026-12-28')) -join "`n" | Should -BeLike '*sólo si está inscrito en ESU*'
         (Format-JuicerHardwareSummary $hw -Now ([datetime]'2027-10-13')) -join "`n" | Should -BeLike '*sin parches de seguridad desde el*'
+        # With the number that says which patches it has, that is what is told.
+        $hw.Build = 19045
+        $hw.Ubr = 6456
+        (Format-JuicerHardwareSummary $hw -Now ([datetime]'2026-12-28')) -join "`n" | Should -BeLike '*sin los parches de seguridad posteriores a octubre de 2025*'
+        $hw.Ubr = 6700
+        $new = (Format-JuicerHardwareSummary $hw -Now ([datetime]'2026-12-28')) -join "`n"
+        $new | Should -BeLike '*19045.6700*con parches de seguridad de la extensión ESU*'
+        $new | Should -Not -BeLike '*inscrito*'
     }
 
     It 'conoce 26H1 y 26H2, y ninguna versión se queda muda' {
@@ -344,6 +411,164 @@ Describe 'El informe para un foro' {
     }
 }
 
+Describe 'El informe dice lo que ha cambiado Win Juicer' {
+    It 'lo más nuevo primero, con lo que ya no está puesto y sin decir qué DNS' {
+        $journal = @(
+            @{ Id = 'juegos.modo'; Title = 'Modo de juego'; AppliedAt = '2026-11-02T10:00:00'; Actions = @() }
+            @{ Id = 'red.dns'; Title = 'DNS: Uno que filtra (contenido para adultos)'; AppliedAt = '2026-12-05T10:00:00'; Actions = @() }
+            @{ Id = 'juegos.hags'; Title = 'Programación de GPU'; AppliedAt = '2026-10-01T10:00:00'; LastAppliedAt = '2026-12-20T10:00:00'; Actions = @() }
+            @{ Id = 'fps:juego.exe'; Title = 'Frame pacer a 171 FPS (5,85 ms): juego.exe'; AppliedAt = '2026-12-01T10:00:00'; Actions = @() }
+            @{ Id = 'fps:borrado.exe'; Title = 'Frame pacer a 60 FPS (16,67 ms): borrado.exe'; AppliedAt = '2026-12-02T10:00:00'; Actions = @() }
+        )
+        $drift = @(
+            @{ Id = 'juegos.modo'; State = 'Pendiente'; Kind = '' }, @{ Id = 'juegos.hags'; State = 'Parcial'; Kind = 'Ampliado' }
+            @{ Id = 'fps:borrado.exe'; State = 'Pendiente'; Kind = 'Fps' }
+        )
+        $c = Get-JuicerReportChanges -Journal $journal -Drift $drift
+        $c.Unread | Should -BeFalse
+        @($c.Applied | ForEach-Object { $_.Id }) -join ',' | Should -Be 'juegos.hags,red.dns,juegos.modo'
+        $text = Format-JuicerAuditReport @('Equipo') @() ([datetime]'2026-12-28') -Changes $c
+        $text | Should -BeLike '*Lo que ha cambiado Win Juicer (3)*20/12/2026  Programación de GPU (juegos.hags)*05/12/2026  DNS (red.dns)*02/11/2026  Modo de juego (juegos.modo), ya no está puesto*Juegos con frame pacer*juego.exe: 171 FPS*'
+        $text | Should -Not -BeLike '*filtra*'
+        $text | Should -Not -BeLike '*adultos*'
+        $text | Should -Not -BeLike '*(juegos.hags), ya no*'
+        $text | Should -Not -BeLike '*borrado.exe*'
+    }
+
+    It 'sin nada aplicado lo dice; con el diario ilegible, también; y sin pedirlo, no sale' {
+        $none = Format-JuicerAuditReport @('Equipo') @() ([datetime]'2026-12-28') -Changes (Get-JuicerReportChanges -Journal @() -Drift @())
+        $none | Should -BeLike '*Ahora no hay ningún ajuste de Win Juicer aplicado.*'
+        $none | Should -Not -BeLike '*Juegos con frame pacer*'
+        Mock -ModuleName WinJuicer Read-JuicerJournal { throw 'roto' }
+        $bad = Get-JuicerReportChanges
+        $bad.Unread | Should -BeTrue
+        $broken = Format-JuicerAuditReport @('Equipo') @() ([datetime]'2026-12-28') -Changes $bad
+        $broken | Should -BeLike '*No se ha podido leer el diario de cambios.*'
+        $broken | Should -Not -BeLike '*no hay ningún ajuste*'
+        Format-JuicerAuditReport @('Equipo') @() ([datetime]'2026-12-28') | Should -Not -BeLike '*Lo que ha cambiado*'
+    }
+
+    It 'el archivo lo lleva, sin los nombres de la cuenta y del equipo' {
+        Mock -ModuleName WinJuicer Get-JuicerReportNames { @{ Users = @('SOBREMESA-7\Mariola'); Computer = 'SOBREMESA-7' } }
+        $out = Join-Path $TestDrive 'informe-cambios.txt'
+        $c = @{ Unread = $false; Applied = @(@{ Date = [datetime]'2026-12-05'; Title = 'Algo de Mariola'; Id = 'x.y'; Gone = $false }); Games = @() }
+        [void](Save-JuicerAuditReport -Path $out -Summary @('Equipo') -Findings @() -Changes $c)
+        $text = [IO.File]::ReadAllText($out)
+        $text | Should -BeLike '*Lo que ha cambiado Win Juicer (1)*05/12/2026  Algo de*(x.y)*'
+        $text | Should -Not -BeLike '*Mariola*'
+    }
+}
+
+Describe 'Arranque seguro, TPM y Windows 11' {
+    It 'lee lo que dice Windows, y lo que no dice no lo da por apagado' {
+        $chip = [pscustomobject]@{ SpecVersion = '2.0, 0, 1.38'; IsEnabled_InitialValue = $true }
+        $on = ConvertTo-JuicerBootSecurity -Firmware 2 -SecureBoot 1 -Tpm $chip -TpmRead $true
+        $on.Uefi | Should -BeTrue
+        $on.SecureBoot | Should -BeTrue
+        $on.Tpm2 | Should -BeTrue
+        $old = ConvertTo-JuicerBootSecurity -Firmware 1 -TpmRead $true
+        $old.Uefi | Should -Be $false
+        $old.SecureBoot | Should -Be $false
+        $old.Tpm | Should -Be $false
+        $old.Tpm2 | Should -Be $false
+        $blind = ConvertTo-JuicerBootSecurity -TpmRead $false
+        foreach ($k in 'Uefi', 'SecureBoot', 'Tpm', 'Tpm2') { $null -eq $blind[$k] | Should -BeTrue -Because $k }
+        $prior = ConvertTo-JuicerBootSecurity -Firmware 2 -SecureBoot 0 -Tpm ([pscustomobject]@{ SpecVersion = '1.2, 2, 3'; IsEnabled_InitialValue = $true }) -TpmRead $true
+        $prior.Tpm | Should -BeTrue
+        $prior.Tpm2 | Should -Be $false
+        $prior.SecureBoot | Should -Be $false
+        # A chip that is there and off.
+        (ConvertTo-JuicerBootSecurity -Tpm ([pscustomobject]@{ SpecVersion = '2.0'; IsEnabled_InitialValue = $false }) -TpmRead $true).Tpm2 | Should -Be $false
+    }
+
+    It 'lo saca del registro, y si el TPM no contesta queda sin saber' {
+        [void](New-FakeMachine)
+        Mock -ModuleName WinJuicer Get-JuicerTpm { throw 'sin respuesta' }
+        $s = Get-JuicerBootSecurity
+        $null -eq $s.SecureBoot | Should -BeTrue
+        $null -eq $s.Tpm2 | Should -BeTrue
+        Write-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control' 'PEFirmwareType' 'DWord' 2
+        Write-JuicerReg 'HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State' 'UEFISecureBootEnabled' 'DWord' 0
+        Mock -ModuleName WinJuicer Get-JuicerTpm { @() }
+        $s = Get-JuicerBootSecurity
+        $s.Uefi | Should -BeTrue
+        $s.SecureBoot | Should -Be $false
+        $s.Tpm2 | Should -Be $false
+    }
+
+    It 'activado, una línea; apagado, información; y aviso sólo si tienes un juego que lo pide' {
+        $all = @(Get-JuicerBootSecurityFindings @{ Uefi = $true; SecureBoot = $true; Tpm = $true; Tpm2 = $true } @('bf6.exe'))
+        $all.Count | Should -Be 1
+        $all[0].Severity | Should -Be 'Ok'
+        $off = @{ Uefi = $true; SecureBoot = $false; Tpm = $true; Tpm2 = $true }
+        $f = @(Get-JuicerBootSecurityFindings $off @('juego.exe'))
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'Info'
+        $f[0].Detail | Should -BeLike '*clave de recuperación*'
+        $f[0].Detail | Should -Not -BeLike '*MBR*'
+        $f[0].Fix | Should -Be ''
+        $asks = @(Get-JuicerBootSecurityFindings $off @('juego.exe', 'BF6.exe'))[0]
+        $asks.Severity | Should -Be 'Medio'
+        $asks.Detail | Should -BeLike '*Battlefield 6*'
+        $asks.Detail | Should -Not -BeLike '*Call of Duty*'
+    }
+
+    It 'con el arranque antiguo avisa de que cambiar la BIOS sin más deja Windows sin arrancar' {
+        @(Get-JuicerBootSecurityFindings @{ Uefi = $false; SecureBoot = $false; Tpm = $false; Tpm2 = $false })[0].Detail | Should -BeLike '*MBR a GPT*Windows no arrancará*Intel PTT o AMD fTPM*'
+        @(Get-JuicerBootSecurityFindings @{ Uefi = $null; SecureBoot = $false; Tpm = $true; Tpm2 = $true })[0].Detail | Should -BeLike '*Modo de BIOS*Windows no arrancará*'
+        # An old chip is not a switch in the BIOS.
+        $old = @(Get-JuicerBootSecurityFindings @{ Uefi = $true; SecureBoot = $true; Tpm = $true; Tpm2 = $false })[0]
+        $old.Detail | Should -BeLike '*anterior a la 2.0*'
+        $old.Detail | Should -Not -BeLike '*Se activa en la BIOS*'
+    }
+
+    It 'lo que no se sabe se dice, y no se llama desactivado' {
+        $f = @(Get-JuicerBootSecurityFindings @{ Uefi = $null; SecureBoot = $null; Tpm = $null; Tpm2 = $null } @('bf6.exe'))
+        $f.Count | Should -Be 2
+        foreach ($x in $f) {
+            $x.Severity | Should -Be 'Info'
+            $x.Unread | Should -BeTrue
+            $x.Title | Should -Not -BeLike '*desactivado*'
+        }
+        $half = @(Get-JuicerBootSecurityFindings @{ Uefi = $true; SecureBoot = $true; Tpm = $null; Tpm2 = $null })
+        @($half | Where-Object { $_.Severity -eq 'Ok' })[0].Title | Should -Be 'Arranque seguro activado'
+    }
+
+    It 'cada juego de la lista tiene su fuente, y nadie escribe en el arranque seguro' {
+        $table = @(InModuleScope WinJuicer { $script:SecureBootGames })
+        $table.Count | Should -BeGreaterThan 0
+        foreach ($g in $table) {
+            $g.Source | Should -BeLike 'https://*' -Because $g.P
+            $g.Date | Should -Match '^\d{4}-\d{2}-\d{2}$' -Because $g.P
+            foreach ($n in $g.Needs) { $n | Should -BeIn 'SecureBoot', 'Tpm2' }
+        }
+        foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src') -Filter '*.ps1')) {
+            [IO.File]::ReadAllText($file.FullName) | Should -Not -Match '(Write-JuicerReg|Set-ItemProperty|New-JuicerRegAction|\bReg )[^\n]*(SecureBoot|PEFirmwareType)' -Because $file.Name
+        }
+    }
+
+    It 'para Windows 11 dice lo que falta, y nunca que el equipo es compatible' {
+        $boot = @{ Uefi = $true; SecureBoot = $false; Tpm = $true; Tpm2 = $true }
+        $ok = Get-JuicerWindows11Check -Boot $boot -RamBytes 17179869184 -DiskBytes 500107862016
+        @($ok.Missing).Count | Should -Be 0
+        @($ok.Unknown).Count | Should -Be 0
+        $text = Format-JuicerWindows11Check $ok
+        $text | Should -BeLike '*Falta el procesador*Comprobación de estado del PC*'
+        $text | Should -Not -BeLike '*compatible*'
+        # 4 GB with a part kept by the firmware, and a disk of «64 GB».
+        @((Get-JuicerWindows11Check -Boot $boot -RamBytes 4000000000 -DiskBytes 64000000000).Missing).Count | Should -Be 0
+        $few = Get-JuicerWindows11Check -Boot @{ Uefi = $false; Tpm = $false; Tpm2 = $false } -RamBytes 2147483648 -DiskBytes 32000000000 -Wide $false
+        @($few.Missing).Count | Should -Be 5
+        Format-JuicerWindows11Check $few | Should -BeLike 'Para Windows 11 falta: un TPM 2.0*MBR a GPT*4 GB de RAM*64 GB*64 bits*'
+        # What could not be read is not missing.
+        $blind = Get-JuicerWindows11Check
+        @($blind.Missing).Count | Should -Be 0
+        @($blind.Unknown).Count | Should -Be 4
+        Format-JuicerWindows11Check $blind | Should -BeLike 'Para saber si tu equipo admite Windows 11*'
+        Format-JuicerWindows11Check $null | Should -BeLike 'Para saber si tu equipo admite Windows 11*'
+    }
+}
+
 Describe 'De una revisión a la siguiente' {
     BeforeEach { Remove-Item -LiteralPath (Get-JuicerAuditStatePath) -ErrorAction SilentlyContinue }
 
@@ -363,6 +588,50 @@ Describe 'De una revisión a la siguiente' {
         $all.Count | Should -Be 4
         [int]$all[0].Alto | Should -Be 1
         [int]$all[0].Medio | Should -Be 4
+    }
+
+    It 'dice qué ha cambiado en el equipo desde la última revisión, sin echarle la culpa a nada' {
+        $one = @(New-JuicerFinding 'Red' 'Medio' 'Algo')
+        $was = @{ Windows = '26200.7462'; Drivers = @{ 'NVIDIA GeForce RTX 4070' = '591.10' }; Bios = 'F10'; RamSpeed = 6000; RamModules = 2 }
+        $now = @{ Windows = '26200.7623'; Drivers = @{ 'NVIDIA GeForce RTX 4070' = '591.44' }; Bios = 'F10'; RamSpeed = 4800; RamModules = 2 }
+        Update-JuicerAuditState -Findings $one -Now ([datetime]'2026-11-28T10:00:00') -Facts $was | Should -Be ''
+        $r = Update-JuicerAuditState -Findings $one -Now ([datetime]'2026-12-28T10:00:00') -Facts $now -AsParts
+        $r.Trend | Should -BeLike 'Por arreglar queda lo mismo*'
+        $r.Facts | Should -BeLike 'Desde la última revisión (28 de noviembre de 2026) han cambiado: Windows, 26200.7462 → 26200.7623; driver de NVIDIA GeForce RTX 4070, 591.10 → 591.44; velocidad de la RAM, 6000 → 4800 MT/s.*XMP/EXPO.'
+        $r.Facts | Should -Not -BeLike '*F10*'
+        # Together, for whoever wants one text; and nothing when nothing changed.
+        Update-JuicerAuditState -Findings $one -Now ([datetime]'2026-12-29T10:00:00') -Facts $was | Should -BeLike 'Por arreglar queda lo mismo*. Desde la última revisión (28 de diciembre de 2026) han cambiado: *'
+        Update-JuicerAuditState -Findings $one -Now ([datetime]'2026-12-30T10:00:00') -Facts $was | Should -Not -BeLike '*cambiado*'
+        # What the findings cannot be compared for does not hide it.
+        $blind = @($one[0], (New-JuicerUnreadFinding 'Disco' 'No se ha podido leer algo' 'motivo'))
+        Update-JuicerAuditState -Findings $blind -Now ([datetime]'2026-12-31T10:00:00') -Facts $now | Should -BeLike 'Desde la última revisión*'
+    }
+
+    It 'sólo compara lo que se sabe de las dos veces' {
+        $b = @{ Date = '2026-11-28T10:00:00'; Facts = @{ Windows = '26200.1'; RamSpeed = 6000; RamModules = 2; Drivers = @{ 'Una' = '1.0' } } }
+        Format-JuicerFactChanges $b @{ Facts = @{ Bios = 'F11' } } | Should -Be ''
+        Format-JuicerFactChanges $b @{ } | Should -Be ''
+        Format-JuicerFactChanges $null @{ Facts = @{ Windows = '26200.2' } } | Should -Be ''
+        # Another card, and more modules or a faster memory: not what this is for.
+        Format-JuicerFactChanges $b @{ Facts = @{ Drivers = @{ 'Otra' = '2.0' }; RamSpeed = 4800; RamModules = 4 } } | Should -Be ''
+        Format-JuicerFactChanges $b @{ Facts = @{ RamSpeed = 6400; RamModules = 2 } } | Should -Be ''
+        Format-JuicerFactChanges $b @{ Facts = @{ Windows = '26200.2' } } | Should -Be 'Desde la última revisión (28 de noviembre de 2026) ha cambiado: Windows, 26200.1 → 26200.2.'
+    }
+
+    It 'saca los datos del perfil del equipo, y calla los que no se leyeron' {
+        $gpu = Get-JuicerGpuTraits 'NVIDIA GeForce RTX 4070'
+        $gpu.DriverVersion = '32.0.15.9144'
+        $inside = Get-JuicerGpuTraits 'Intel(R) UHD Graphics 770'
+        $inside.DriverVersion = '31.0.101.1'
+        $m = @([pscustomobject]@{ ConfiguredClockSpeed = 6000 }, [pscustomobject]@{ ConfiguredClockSpeed = 6000 })
+        $f = Get-JuicerPcFacts @{ Build = 26200; Ubr = 7462; Gpus = @($gpu, $inside); Modules = $m } ' F10 '
+        $f.Windows | Should -Be '26200.7462'
+        @($f.Drivers.Keys).Count | Should -Be 1
+        $f.Drivers[$gpu.Name] | Should -Be '591.44'
+        $f.Bios | Should -Be 'F10'
+        $f.RamSpeed | Should -Be 6000
+        $f.RamModules | Should -Be 2
+        (Get-JuicerPcFacts @{ Build = 26200; Ubr = 0; Gpus = @(); Modules = @([pscustomobject]@{ ConfiguredClockSpeed = 0 }) } '').Count | Should -Be 0
     }
 
     It 'una revisión con una parte que falló ni se apunta ni se compara' {
@@ -477,13 +746,115 @@ Describe 'Listo para jugar: cómo se arregla cada línea' {
         Mock -ModuleName WinJuicer Get-CimInstance { $null }
         $script:Guard = [pscustomobject]@{ VirtualizationBasedSecurityStatus = 2; SecurityServicesRunning = @(1, 2) }
         Mock -ModuleName WinJuicer Get-JuicerDeviceGuard { $script:Guard }
-        $f = @(Get-JuicerSecurityAudit | Where-Object { $_.Title -like '*virtualización activa*' })[0]
-        $f.Fix | Should -Be 'seguridad.integridad'
+        $on = @(Get-JuicerSecurityAudit | Where-Object { $_.Title -like '*virtualización activa*' })[0]
+        # A fact, not a fault: no button, and the setting by its name and not by its id.
+        $on.Severity | Should -Be 'Info'
+        $on.Fix | Should -Be ''
+        $on.Go | Should -Be ''
+        $on.Detail | Should -BeLike "*«$((Find-JuicerTweak 'seguridad.integridad').Title)»*"
+        $on.Detail | Should -Not -BeLike '*WSL 2*'
         $script:Guard = [pscustomobject]@{ VirtualizationBasedSecurityStatus = 2; SecurityServicesRunning = @(1) }
-        $f = @(Get-JuicerSecurityAudit | Where-Object { $_.Title -like '*virtualización activa*' })[0]
-        $f.Fix | Should -Be 'seguridad.hipervisor'
-        $f.Detail | Should -BeLike '*WSL 2*'
-        Find-JuicerTweak $f.Fix | Should -Not -BeNullOrEmpty
+        $part = @(Get-JuicerSecurityAudit | Where-Object { $_.Title -like '*virtualización activa*' })[0]
+        $part.Severity | Should -Be 'Info'
+        $part.Fix | Should -Be ''
+        $part.Detail | Should -BeLike "*«$((Find-JuicerTweak 'seguridad.hipervisor').Title)»*"
+        $part.Detail | Should -BeLike '*WSL 2*'
+        # The same words in the diagnosis and in «Listo para jugar», and none of them an id.
+        foreach ($hvci in $true, $false) {
+            $text = Get-JuicerVbsText $hvci
+            Find-JuicerTweak $text.Tweak | Should -Not -BeNullOrEmpty
+            $text.Plain | Should -Not -BeLike "*$($text.Tweak)*"
+            $line = @(Get-JuicerReadyStatus @{ Vbs = $true; Hvci = $hvci })[0]
+            $line.Title | Should -Be $text.Title
+            $line.Plain | Should -Be $text.Plain
+            $line.Info | Should -BeTrue
+        }
+        foreach ($id in 'seguridad.integridad', 'seguridad.hipervisor') { (Find-JuicerTweak $id).Cost | Should -Match '(?s)(Riot Vanguard.*modo bajo demanda|modo bajo demanda.*Riot Vanguard)' -Because $id }
+    }
+
+    It 'el diagnóstico no manda aplicar lo que el consejero desaconseja' {
+        # Every «Alto» or «Medio» of the audit's own text that carries a tweak, against the advice for a PC
+        # with everything ordinary.
+        $text = -join @(foreach ($name in 'Audit', 'Tuning') { [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) "src/$name.ps1")) })
+        $ids = @([regex]::Matches($text, "New-JuicerFinding (?:'[^']+'|\`$area) '(?:Alto|Medio)'[^\n]*? '([a-z]+\.[a-z0-9]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        $ids | Should -Contain 'juegos.modo'
+        $ids | Should -Not -Contain 'seguridad.integridad'
+        $ids | Should -Not -Contain 'seguridad.hipervisor'
+        $hw = @{
+            Cpu = (Get-JuicerCpuTraits); Gpus = @(); RamBytes = [int64]34359738368; Modules = @(); Laptop = $false; OnBattery = $false; ModernStandby = $false
+            SystemDisk = @{ Media = 'SSD'; Bus = 'NVMe'; Name = 'Disco' }; Printers = @(); Adapters = @(); Home = $false; Insider = $false; Build = 26100
+            OneDrive = @{ Installed = $false; SignedIn = $false; Kfm = $false; Folders = @() }; Edge = $true; Wsl = $false; Docker = $false; GamePass = $false; GameBar = $true
+        }
+        $advice = Get-JuicerAdvice $hw
+        foreach ($id in $ids) { if ($advice[$id]) { $advice[$id].Verdict | Should -Not -Be 'NoRecomendado' -Because $id } }
+    }
+
+    It 'lo que falta por aplicar es lo que conviene a este equipo, no el perfil Seguro entero' {
+        [void](New-FakeMachine)
+        Clear-TestJournal
+        Mock -ModuleName WinJuicer Get-JuicerHardwareProfile { @{ Build = 26100 } }
+        $script:Suits = @((Find-JuicerTweak 'juegos.modo'))
+        Mock -ModuleName WinJuicer Get-JuicerRecommendedTweaks { $script:Suits }
+        Write-JuicerReg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 'DWord' 0
+        $f = @(Get-JuicerCatalogAudit | Where-Object { $_.Area -eq 'Ajustes' })
+        $f.Count | Should -Be 1
+        $f[0].Title | Should -Be '1 ajuste recomendado para este equipo sin aplicar'
+        $f[0].Detail | Should -BeLike "$((Find-JuicerTweak 'juegos.modo').Title).*«Aplicar lo recomendado para este equipo»*"
+        Mock -ModuleName WinJuicer Get-JuicerRecommendedTweaks { @() }
+        @(Get-JuicerCatalogAudit | Where-Object { $_.Area -eq 'Ajustes' }).Count | Should -Be 0
+        # Without knowing the PC there is nothing to recommend, and the rest of the part goes on.
+        Mock -ModuleName WinJuicer Get-JuicerRecommendedTweaks { throw 'sin datos' }
+        @(Get-JuicerCatalogAudit | Where-Object { $_.Area -eq 'Ajustes' }).Count | Should -Be 0
+    }
+
+    It 'el hallazgo que nombra una pestaña lleva su botón' {
+        (Add-JuicerFindingPlace (New-JuicerFinding 'Portátil' 'Medio' 'x' 'Revisa la pestaña Arranque.')).Go | Should -Be 'TabInicio'
+        (Add-JuicerFindingPlace (New-JuicerFinding 'Ajuste fino' 'Info' 'x' 'En la pestaña Ajuste fino: apunta tus valores.')).Go | Should -Be 'TabAjusteFino'
+        (Add-JuicerFindingPlace (New-JuicerFinding 'x' 'Info' 'x' 'Está en la pestaña «Mantenimiento».')).Go | Should -Be 'TabMantenimiento'
+        (Add-JuicerFindingPlace (New-JuicerFinding 'x' 'Info' 'x' 'Está en la pestaña Arranque.' -Go 'TabRed')).Go | Should -Be 'TabRed'
+        (Add-JuicerFindingPlace (New-JuicerFinding 'x' 'Info' 'x' 'Windows arranca despacio.')).Go | Should -Be ''
+        # Every tab a finding can send to exists in the window.
+        $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
+        $window = [IO.File]::ReadAllText((Join-Path $src 'Gui.ps1'))
+        $used = @('TabInicio', 'TabAjusteFino', 'TabMantenimiento', 'TabRed')
+        foreach ($name in 'Audit', 'Tuning', 'Hardware', 'Laptop', 'FineTune') {
+            $code = [IO.File]::ReadAllText((Join-Path $src "$name.ps1"))
+            $used += @([regex]::Matches($code, "'(Tab[A-Z][A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value })
+        }
+        foreach ($tab in @($used | Select-Object -Unique)) { $window | Should -BeLike "*x:Name=`"$tab`"*" -Because $tab }
+    }
+
+    It 'lo que se cambia en Configuración dice qué página abrir, y sólo si hay algo que cambiar' {
+        $slow = [pscustomobject]@{ Monitor = 'Uno'; Adapter = 'x'; Primary = $true; Width = 1920; Height = 1080; Hz = 60; MaxHz = 144 }
+        $side = [pscustomobject]@{ Monitor = 'Dos'; Adapter = 'x'; Primary = $false; Width = 1920; Height = 1080; Hz = 60; MaxHz = 144 }
+        $good = [pscustomobject]@{ Monitor = 'Uno'; Adapter = 'x'; Primary = $true; Width = 1920; Height = 1080; Hz = 144; MaxHz = 144 }
+        $f = @(Get-JuicerDisplayFindings @($slow, $side) @() $false | Where-Object { $_.Title -like '*funciona a 60 Hz*' })
+        $f.Count | Should -Be 2
+        foreach ($x in $f) { $x.Open | Should -Be 'ms-settings:display-advanced' }
+        # «Listo para jugar» only knows about the main one.
+        $f[0].ReadyKey | Should -Be 'monitor'
+        $f[1].ReadyKey | Should -BeNullOrEmpty
+        @(Get-JuicerDisplayFindings @($good) @() $false | Where-Object { $_.Open }).Count | Should -Be 0
+        @(Get-JuicerSupportFindings (Get-JuicerWindowsSupport 22631 'Core') -Now ([datetime]'2026-12-28'))[0].Open | Should -Be 'ms-settings:windowsupdate'
+        (New-JuicerFinding 'x' 'Ok' 'x').Open | Should -Be ''
+    }
+
+    It 'un problema que «Listo para jugar» ya ve bien pasa a hecho, y nada más' {
+        $hz = New-JuicerFinding 'Pantalla' 'Alto' 'La pantalla funciona a 60 Hz' 'Cámbialo' -Open 'ms-settings:display-advanced'
+        $hz.ReadyKey = 'monitor'
+        $other = New-JuicerFinding 'Disco' 'Medio' 'Poco espacio'
+        $done = @(Update-JuicerFindingsForReady @($hz, $other) @(@{ Key = 'monitor'; Ok = $true; Title = 'x' }))
+        $done.Count | Should -Be 2
+        $done[0].Severity | Should -Be 'Ok'
+        $done[0].Title | Should -Be 'La pantalla funciona a 60 Hz: hecho'
+        $done[1].Severity | Should -Be 'Medio'
+        # The review is not rewritten, only what is shown.
+        $hz.Severity | Should -Be 'Alto'
+        foreach ($line in @{ Key = 'monitor'; Ok = $false }, @{ Key = 'modo'; Ok = $true }, @{ Key = 'monitor'; Ok = $true; Info = $true }) {
+            @(Update-JuicerFindingsForReady @($hz) @($line))[0].Severity | Should -Be 'Alto'
+        }
+        @(Update-JuicerFindingsForReady @($hz) $null)[0].Severity | Should -Be 'Alto'
+        @(Update-JuicerFindingsForReady $done @(@{ Key = 'monitor'; Ok = $true }))[0].Title | Should -Be 'La pantalla funciona a 60 Hz: hecho'
     }
 
     It 'los hallazgos que se resuelven en otra pestaña dicen en cuál' {

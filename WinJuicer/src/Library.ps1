@@ -175,7 +175,7 @@ function New-JuicerGame {
 # --- Each launcher ---------------------------------------------------------------
 
 function Get-JuicerSteamGames {
-    foreach ($lib in @(Get-JuicerGameLibraries | Where-Object { $_.Launcher -eq 'Steam' })) {
+    foreach ($lib in @(Get-JuicerSteamLibraries)) {
         foreach ($acf in @(Get-ChildItem -LiteralPath $lib.Path -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
             # One unreadable manifest (locked, half-written) must not hide the rest of the library.
             try { $a = ConvertFrom-JuicerAcf ([IO.File]::ReadAllText($acf.FullName)) } catch { Write-Verbose "Manifiesto de Steam ilegible: $($acf.FullName)"; continue }
@@ -241,7 +241,7 @@ function ConvertFrom-JuicerXboxConfig {
 }
 
 function Get-JuicerXboxGames {
-    foreach ($lib in @(Get-JuicerGameLibraries | Where-Object { $_.Launcher -like 'Xbox*' })) {
+    foreach ($lib in @(Get-JuicerXboxLibraries)) {
         foreach ($d in @(Get-ChildItem -LiteralPath $lib.Path -Directory -ErrorAction SilentlyContinue)) {
             $content = Join-Path $d.FullName 'Content'
             $cfg = Join-Path $content 'MicrosoftGame.config'
@@ -760,6 +760,7 @@ function Move-JuicerGameSettings {
         $from = ([string]$m.From).ToLowerInvariant()
         $old = ConvertTo-JuicerExeName $from
         $new = ConvertTo-JuicerExeName ([string]$m.To)
+        $later = $false
         try {
             $journal = Read-JuicerJournal
             $has = @{}
@@ -767,8 +768,14 @@ function Move-JuicerGameSettings {
             if ($has["juego:gpu:$from"]) {
                 $r = Invoke-JuicerTweak (New-JuicerGpuTweak ([string]$m.To))
                 if ($r.Outcome -eq 'Error') { throw $r.Message }
-                $r
-                Undo-JuicerTweak "juego:gpu:$from"
+                # With another account's permissions it cannot be put on the new one: the old one stays, and
+                # this waits for the day it can.
+                if ($r.Outcome -eq 'NoAplica') {
+                    $later = $true
+                } else {
+                    $r
+                    Undo-JuicerTweak "juego:gpu:$from"
+                }
             }
             if ($old -ne $new) {
                 # Another game may run with that very name («launcher.exe»): what goes by name is still its own.
@@ -794,6 +801,7 @@ function Move-JuicerGameSettings {
                     if (-not $shared) { Remove-JuicerFpsLimit $old }
                 }
             }
+            if ($later) { continue }
             $done += $m
             Write-JuicerLog "$($m.Name): su .exe es ahora $($m.To) (antes, $($m.From))"
         } catch {

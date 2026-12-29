@@ -41,6 +41,45 @@ BeforeAll {
         }
         $lines -join "`n"
     }
+
+    # «Necesito ayuda ahora» from a real account that is no administrator: it answers, and leaves nothing
+    # behind. A runner that cannot make the account or start anything with it only gets a warning.
+    function Test-HelpAsStandardUser {
+        param([string]$Launcher)
+        $user = 'wjayuda' + [guid]::NewGuid().ToString('N').Substring(0, 4)
+        $secret = 'Wj1!' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+        $net = Join-Path $env:SystemRoot 'System32\net.exe'
+        $shown = Join-Path $TestDrive 'ayuda.txt'
+        $data = Join-Path $env:ProgramData 'WinJuicer'
+        $had = Test-Path -LiteralPath $data
+        $run = $null
+        try {
+            & $net user $user $secret /add | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Host '::warning::Sin cuenta estándar: la ayuda sin administrador se queda sin probar.'; return }
+            $word = New-Object Security.SecureString
+            foreach ($c in $secret.ToCharArray()) { $word.AppendChar($c) }
+            # Without PowerShell 7's own modules in the way, and with nobody to press Enter.
+            $line = "/d /c set `"PSModulePath=`"& `"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -ExecutionPolicy Bypass -File `"$Launcher`" -ProteccionAdultos Ayuda <nul"
+            try {
+                $run = Start-Process -FilePath $env:ComSpec -ArgumentList $line -Credential (New-Object pscredential $user, $word) -LoadUserProfile -WorkingDirectory $env:SystemRoot -RedirectStandardOutput $shown -PassThru
+                $null = $run.Handle
+            } catch {
+                Write-Host "::warning::No se ha podido arrancar nada con una cuenta estándar: $_"
+                return
+            }
+            if (-not $run.WaitForExit(180000)) { throw 'La ayuda, con una cuenta estándar, no termina.' }
+            $text = [string](Get-Content -LiteralPath $shown -Raw)
+            if (-not $text.Trim()) { Write-Host "::warning::La cuenta estándar no ha enseñado nada (código $($run.ExitCode))."; return }
+            $text | Should -BeLike '*024*'
+            $run.ExitCode | Should -Be 0 -Because $text
+            Test-Path -LiteralPath $data | Should -Be $had
+        } finally {
+            if ($run -and -not $run.HasExited) { Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue }
+            Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { $_.LocalPath -like "*\$user*" } | Remove-CimInstance -ErrorAction SilentlyContinue
+            & $net user $user /delete 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+        }
+    }
 }
 
 Describe 'Windows de verdad' -Tag 'Windows' -Skip:(-not ($OnWindows -and $IsAdmin -and $env:WINJUICER_PRUEBAS_REALES -eq '1')) {
@@ -132,6 +171,24 @@ Describe 'Windows de verdad' -Tag 'Windows' -Skip:(-not ($OnWindows -and $IsAdmi
         foreach ($x in $f) { Write-Host ('    {0,-6} {1,-11} {2}' -f $x.Severity, $x.Area, $x.Title) }
         $f.Count | Should -BeGreaterThan 3
         @($f | Where-Object { $_.Area -eq 'Diagnóstico' }) | Should -BeNullOrEmpty
+    }
+
+    It 'una tarea apagada mientras está en marcha se lee apagada' {
+        $name = 'Win Juicer - prueba de una tarea en marcha'
+        try {
+            $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\ping.exe') -Argument '-n 120 127.0.0.1'
+            Register-ScheduledTask -TaskName $name -Action $action -User 'SYSTEM' -Force -ErrorAction Stop | Out-Null
+            Start-ScheduledTask -TaskName $name -ErrorAction Stop
+            for ($i = 0; $i -lt 60 -and [string](Get-ScheduledTask -TaskName $name).State -ne 'Running'; $i++) { Start-Sleep -Milliseconds 500 }
+            $read = { & (Get-Module WinJuicer) { param($n) Read-WinTask '\' $n; Read-WinShieldTask $n } $name }
+            @(& $read | ForEach-Object { $_.Enabled }) | Should -Be @($true, $true)
+            Disable-ScheduledTask -TaskName $name -ErrorAction Stop | Out-Null
+            Write-Host "    Windows dice de ella: $((Get-ScheduledTask -TaskName $name).State)"
+            @(& $read | ForEach-Object { $_.Enabled }) | Should -Be @($false, $false)
+        } finally {
+            Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+        }
     }
 
     It 'lee programas de inicio, bibliotecas y pantallas' {
@@ -539,6 +596,133 @@ Import-Module '$psm' -Force
         Remove-Item -LiteralPath (Split-Path -Parent $main), $out -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    It 'el texto del proceso elevado se ejecuta tal cual, con acentos, espacios y un apóstrofo en las rutas' {
+        # The text the launcher hands over for UAC, which nobody else runs: a package that only leaves a mark.
+        $base = Join-Path ([IO.Path]::GetTempPath()) ("wj Ñandú d'Àngel " + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path (Join-Path $base 'paquete') -Force | Out-Null
+        try {
+            $built = & (Join-Path (Split-Path -Parent $PSScriptRoot) 'build/Build-Release.ps1') -Out (Join-Path $base 'dist') -Version 'prueba'
+            Invoke-Expression (([IO.File]::ReadAllLines($built.Launcher) | Where-Object { $_ -notlike 'Start-WinJuicerOneLine *' }) -join "`n")
+            [IO.File]::WriteAllText((Join-Path $base 'paquete\WinJuicer.ps1'), '[IO.File]::WriteAllText((Join-Path $PSScriptRoot ''marca.txt''), ''hecho'')')
+            $zip = Join-Path $base 'paquete.zip'
+            Compress-Archive -Path (Join-Path $base 'paquete\*') -DestinationPath $zip
+            $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+            $to = Join-Path $base "Archivos d'aquí"
+            $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            # As Start-WinJuicerOneLine does it; -NonInteractive, or an error would wait for a key.
+            $run = {
+                param($Hash)
+                $package = @{ Zip = $zip; Sha256 = $Hash; Version = 'prueba'; Root = $to }
+                $cmd = Get-WinJuicerElevatedCommand @package
+                # The elevated process gets a fresh environment; from PowerShell 7, this one would inherit
+                # its module folders, and Windows PowerShell does not find Get-FileHash with them.
+                $modules = $env:PSModulePath
+                try {
+                    $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+                    $p = Start-Process -FilePath $ps -ArgumentList ('-NonInteractive -NoProfile -ExecutionPolicy Bypass -STA -Command "' + $cmd + '"') -PassThru -WindowStyle Hidden
+                } finally {
+                    $env:PSModulePath = $modules
+                }
+                if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'el proceso no ha terminado' }
+                @(Get-ChildItem -LiteralPath $to -Recurse -File -Filter 'marca.txt' -ErrorAction SilentlyContinue).Count
+            }
+            Copy-Item -LiteralPath $zip -Destination "$zip.copia"
+            & $run ('0' * 64) | Should -Be 0 -Because 'con otra huella no se ejecuta nada'
+            Copy-Item -LiteralPath "$zip.copia" -Destination $zip -Force
+            & $run $sha | Should -Be 1
+        } finally {
+            Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'cómo se llaman aquí las tareas de compatibilidad de Windows' {
+        # Only to read it in the log: Windows has changed their names before (see privacidad.telemetria).
+        $tasks = @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\' -ErrorAction SilentlyContinue)
+        Write-Host "    Windows $([Environment]::OSVersion.Version)"
+        foreach ($t in $tasks) { Write-Host "    $($t.TaskName): $($t.State)" }
+        $tasks.Count | Should -BeGreaterOrEqual 0
+    }
+
+    It 'las animaciones de otra cuenta se leen donde Windows las guarda' {
+        # Assert-JuicerOtherSpi reads them from UserPreferencesMask: that Windows writes them there.
+        $b = Get-JuicerBackend
+        $mod = Get-Module WinJuicer
+        $was = [bool](& $b.SpiGet 0x1042)
+        try {
+            foreach ($on in (-not $was), $was) {
+                & $b.SpiSet 0x1043 $on
+                Mock -ModuleName WinJuicer Get-JuicerAccountPath { $Path }
+                $same = @{ Id = 'Spi|4163'; Get = 0x1042; Set = 0x1043; Old = $on; Sid = 'S-1-5-21-1-2-3-1001' }
+                { & $mod { param($c) Assert-JuicerOtherSpi $c } $same } | Should -Not -Throw
+                $same.Old = -not $on
+                { & $mod { param($c) Assert-JuicerOtherSpi $c } $same } | Should -Throw '*Efectos de animación*'
+            }
+        } finally {
+            & $b.SpiSet 0x1043 $was
+        }
+    }
+
+    It 'los cambios de otra cuenta vuelven a su registro, y no al de quien ejecuta' {
+        # A real second account, with its own registry, removed at the end.
+        $user = 'wjprueba' + [guid]::NewGuid().ToString('N').Substring(0, 4)
+        $net = Join-Path $env:SystemRoot 'System32\net.exe'
+        $regExe = Join-Path $env:SystemRoot 'System32\reg.exe'
+        $sid = ''
+        $loaded = $false
+        $key = 'Software\WinJuicerPrueba'
+        try {
+            & $net user $user ('Wj1!' + [guid]::NewGuid().ToString('N').Substring(0, 10)) /add | Out-Null
+            if ($LASTEXITCODE -ne 0) { Set-ItResult -Skipped -Because 'este equipo no deja crear una cuenta'; return }
+            $sid = (New-Object Security.Principal.NTAccount $user).Translate([Security.Principal.SecurityIdentifier]).Value
+            if (-not ('WinJuicerTest.Profile' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+namespace WinJuicerTest {
+    public static class Profile {
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+        public static extern int CreateProfile(string sid, string user, StringBuilder path, uint size);
+    }
+}
+'@
+            }
+            $path = New-Object Text.StringBuilder 260
+            $code = [WinJuicerTest.Profile]::CreateProfile($sid, $user, $path, 260)
+            if ($code -ne 0) { Set-ItResult -Skipped -Because "Windows no ha creado su perfil ($code)"; return }
+
+            $capture = @{ Type = 'Registry'; Id = 'reg|hkcu\software\winjuicerprueba|valor'; Path = "HKCU\$key"; Name = 'Valor'; Old = $null; CreatedKeys = @("HKCU\$key"); Sid = $sid }
+            $entry = @{ Id = 'prueba.cuenta'; Title = 'Prueba'; Category = 'x'; Reboot = 'No'; AppliedAt = '2026-12-01T00:00:00'; Actions = @($capture) }
+            Save-JuicerJournal @($entry)
+            Write-JuicerReg "HKCU\$key" 'Valor' 'DWord' 7
+            # Its session is not open.
+            $r = Undo-JuicerTweak 'prueba.cuenta'
+            $r.Outcome | Should -Be 'Error'
+            $r.Message | Should -BeLike "*$user*sesión abierta*"
+            (Read-JuicerJournal).Count | Should -Be 1
+
+            & $regExe load "HKU\$sid" (Join-Path $path.ToString() 'NTUSER.DAT') 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Be 0
+            $loaded = $true
+            Write-JuicerReg "HKU\$sid\$key" 'Valor' 'DWord' 1
+            Get-JuicerEntryAccount (Read-JuicerJournal)[0] | Should -BeLike "*$user"
+            $r = Undo-JuicerTweak 'prueba.cuenta'
+            $r.Outcome | Should -Be 'Deshecho' -Because $r.Message
+            Test-JuicerRegKey "HKU\$sid\$key" | Should -BeFalse
+            (Read-JuicerReg "HKCU\$key" 'Valor').Value | Should -Be 7
+        } finally {
+            Save-JuicerJournal @()
+            Remove-JuicerReg "HKCU\$key" 'Valor'
+            [void](& (Get-JuicerBackend).KeyDelete "HKCU\$key")
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
+            if ($loaded) { & $regExe unload "HKU\$sid" 2>&1 | Out-Null }
+            if ($sid) { Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue | Remove-CimInstance -ErrorAction SilentlyContinue }
+            & $net user $user /delete 2>&1 | Out-Null
+            # The last program run must not leave its code to whoever asks for it next.
+            $global:LASTEXITCODE = 0
+        }
+    }
+
     It 'añade y quita una exclusión de Defender' {
         $dir = Join-Path ([IO.Path]::GetTempPath()) ('wj-def-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $dir | Out-Null
@@ -653,6 +837,10 @@ Import-Module '$psm' -Force
             (Get-ItemProperty 'HKLM:\SOFTWARE\WinJuicer\Proteccion').Tarea | Should -Be 2
             # All in place: only the pretend adapter, which keeps nothing, is redone.
             @(Repair-JuicerShield | Where-Object { $_ -notlike 'DNS filtrado*' -and $_ -notlike 'Cortafuegos de Windows*' }) | Should -BeNullOrEmpty
+            # Its task, switched off from Windows, is made again.
+            Disable-ScheduledTask -TaskName $t.TaskName | Out-Null
+            @(Repair-JuicerShield) | Should -Contain 'La tarea que la mantiene'
+            [string](Get-ScheduledTask -TaskName $t.TaskName).State | Should -Not -Be 'Disabled'
             # The copy the task runs answers, from Windows PowerShell.
             $copy = Join-Path $env:ProgramFiles 'WinJuicer\WinJuicer.ps1'
             Test-Path -LiteralPath $copy | Should -BeTrue
@@ -660,6 +848,7 @@ Import-Module '$psm' -Force
             $LASTEXITCODE | Should -Be 0
             ($out -join ' ') | Should -BeLike '*ACTIVA*'
             ($out -join ' ') | Should -BeLike '*ejemplo.com*'
+            Test-HelpAsStandardUser $copy
         } finally {
             foreach ($k in 'DnsSet', 'FwSet', 'FwRules', 'FwOn') { $b[$k] = $saved[$k] }
             $b.NetAdaptersAll = $saved.All

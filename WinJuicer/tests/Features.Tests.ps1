@@ -729,11 +729,44 @@ Describe 'Diario dañado en la ventana, usuario distinto y caché del hardware' 
         $m = Get-JuicerUserMismatch -Me 'PC\yo'
         $m.Me | Should -Be 'PC\yo'
         $m.Session | Should -Be 'OTRO\persona'
-        Get-JuicerUserMismatchText $m | Should -BeLike '*se aplicarán a la cuenta*'
+        # It must not send anybody to make their account administrator: that takes a brake off the content protection.
+        $text = Get-JuicerUserMismatchText $m
+        $text | Should -BeLike '*permisos de PC\yo*sesión es de OTRO\persona*no se aplican*'
+        $text | Should -Not -BeLike '*administrador*'
         Mock -ModuleName WinJuicer Get-JuicerSessionUser { @{ Domain = 'PC'; User = 'yo' } }
         Get-JuicerUserMismatch -Me 'PC\yo' | Should -BeNullOrEmpty
         Mock -ModuleName WinJuicer Get-JuicerSessionUser { $null }
         Get-JuicerUserMismatch -Me 'PC\yo' | Should -BeNullOrEmpty
+    }
+
+    It 'la cuenta de la sesión se decide por su SID, una vez, y lo que no se sabe se vuelve a preguntar' {
+        if (-not (Test-JuicerWindows)) { Set-ItResult -Skipped -Because 'sólo en Windows'; return }
+        $mod = Get-Module WinJuicer
+        $was = [AppDomain]::CurrentDomain.GetData('WinJuicer.Cuenta')
+        try {
+            [AppDomain]::CurrentDomain.SetData('WinJuicer.Cuenta', $null)
+            Mock -ModuleName WinJuicer Get-JuicerSessionUser { @{ Domain = 'PC'; User = 'ana'; Sid = '' } }
+            $a = & $mod { Get-WinAccount }
+            $a.Known | Should -BeFalse -Because 'sin SID no se sabe'
+            $a.Mismatch | Should -BeNullOrEmpty
+            # Still fresh: it is not asked again for each tweak.
+            Mock -ModuleName WinJuicer Get-JuicerSessionUser { @{ Domain = 'PC'; User = 'ana'; Sid = 'S-1-5-21-1-2-3-1001' } }
+            (& $mod { Get-WinAccount }).Known | Should -BeFalse
+            $a.At = [DateTime]::UtcNow.AddMinutes(-2)
+            $b = & $mod { Get-WinAccount }
+            $b.Mismatch.Session | Should -Be 'PC\ana'
+            # The Explorer restarting now does not change the answer.
+            Mock -ModuleName WinJuicer Get-JuicerSessionUser { throw 'sin explorador' }
+            $b.At = [DateTime]::UtcNow.AddMinutes(-2)
+            (& $mod { Get-WinAccount }).Mismatch.Session | Should -Be 'PC\ana'
+            # An error is not a mismatch.
+            [AppDomain]::CurrentDomain.SetData('WinJuicer.Cuenta', $null)
+            $c = & $mod { Get-WinAccount }
+            $c.Mismatch | Should -BeNullOrEmpty
+            $c.Error | Should -BeLike '*sin explorador*'
+        } finally {
+            [AppDomain]::CurrentDomain.SetData('WinJuicer.Cuenta', $was)
+        }
     }
 
     It 'el perfil de hardware leído una vez se reutiliza sin volver a leerlo' {

@@ -229,14 +229,94 @@ function Set-WinServiceStart {
     if ($r.Code -ne 0) { throw "sc.exe no pudo cambiar $Name ($($r.Code)): $($r.Output)" }
 }
 
+# Stop-Service and Start-Service wait for ever for a service that is stuck halfway, and with them the
+# window, which does not close while something is being changed. These ask Windows for the same and wait
+# only so long. After a stop that did not finish, the service may still be stopping: it is not stopped.
 function Stop-WinService {
-    param([string]$Name)
-    Stop-Service -Name $Name -Force -ErrorAction Stop -WarningAction SilentlyContinue
+    param([string]$Name, [int]$TimeoutSec = 30)
+    $svc = Get-Service -Name $Name -ErrorAction Stop
+    try {
+        # The ones that need it are stopped first, by Stop itself (each with a limit of its own).
+        if ([string]$svc.Status -notin 'Stopped', 'StopPending') { $svc.Stop() }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $svc.Refresh()
+            if ([string]$svc.Status -eq 'Stopped') { return }
+            if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) { break }
+            Start-Sleep -Milliseconds 250
+        }
+    } catch {
+        throw $_.Exception.GetBaseException().Message
+    } finally {
+        $svc.Dispose()
+    }
+    throw "no se ha detenido en $TimeoutSec segundos."
 }
 
 function Start-WinService {
-    param([string]$Name)
-    Start-Service -Name $Name -ErrorAction Stop -WarningAction SilentlyContinue
+    param([string]$Name, [int]$TimeoutSec = 30)
+    $svc = Get-Service -Name $Name -ErrorAction Stop
+    $status = ''
+    try {
+        if ([string]$svc.Status -notin 'Running', 'StartPending') { $svc.Start() }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $svc.Refresh()
+            $status = [string]$svc.Status
+            if ($status -eq 'Running') { return }
+            # Neither running nor on its way: it has given up, and waiting longer changes nothing.
+            if ($status -ne 'StartPending' -or $watch.Elapsed.TotalSeconds -ge $TimeoutSec) { break }
+            Start-Sleep -Milliseconds 250
+        }
+    } catch {
+        throw $_.Exception.GetBaseException().Message
+    } finally {
+        $svc.Dispose()
+    }
+    if ($status -eq 'StartPending') { throw "no ha arrancado en $TimeoutSec segundos." }
+    throw 'no ha arrancado.'
+}
+
+# --- Whose account it is -----------------------------------------------------
+
+# The account Win Juicer runs with and the one of this session, in the shape of Get-JuicerAccountState
+# (Engine.ps1). They are told apart by SID, which names a single account whatever it is called.
+function Read-WinAccount {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $a = @{ Known = $false; Mismatch = $null; Me = [string]$me.Name; MySid = [string]$me.User.Value; SessionSid = ''; Error = ''; At = [DateTime]::UtcNow }
+    try {
+        $owner = Get-JuicerSessionUser
+        if ($owner -and $owner.Sid) {
+            $a.Known = $true
+            $a.SessionSid = [string]$owner.Sid
+            if ($a.SessionSid -ne $a.MySid) { $a.Mismatch = @{ Me = $a.Me; Session = "$($owner.Domain)\$($owner.User)" } }
+        }
+    } catch {
+        $a.Error = "$_"
+    }
+    $a
+}
+
+# Decided once and shared by every session of this process (each task of the window has one of its own):
+# the Explorer restarting in between must not make two of them answer differently. In the memory of the
+# process and not in a variable that another program could leave set. What could not be told is asked
+# again a minute later.
+$script:AccountKey = 'WinJuicer.Cuenta'
+function Get-WinAccount {
+    $domain = [AppDomain]::CurrentDomain
+    $known = $domain.GetData($script:AccountKey)
+    if ($known -and ($known.Known -or ([DateTime]::UtcNow - $known.At).TotalSeconds -lt 60)) { return $known }
+    $now = Read-WinAccount
+    $known = $domain.GetData($script:AccountKey)
+    if ($known -and $known.Known) { return $known }
+    $domain.SetData($script:AccountKey, $now)
+    $now
+}
+
+# «EQUIPO\cuenta» of a SID. Throws when no account has it any more.
+function Get-WinSidName {
+    param([string]$Sid)
+    (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value
 }
 
 # One argument as CreateProcess wants it: .NET Framework (Windows PowerShell
@@ -329,11 +409,27 @@ function Get-WinDefenderExclusions {
     , ([string[]]@($p.ExclusionPath | Where-Object { $_ }))
 }
 
+# Whether a scheduled task is switched on. Its State does not say it: one that is still running says
+# Running although it has just been switched off.
+function Test-WinTaskEnabled {
+    param([Parameter(Mandatory)]$Task)
+    if ($Task.Settings -and $Task.Settings.Enabled -is [bool]) { return [bool]$Task.Settings.Enabled }
+    [string]$Task.State -ne 'Disabled'
+}
+
 function Read-WinTask {
     param([string]$Path, [string]$Name)
     $t = Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction SilentlyContinue
     if ($null -eq $t) { return $null }
-    @{ Enabled = ($t.State -ne 'Disabled') }
+    @{ Enabled = (Test-WinTaskEnabled $t) }
+}
+
+# The content protection's own task, with what it runs. Null when it is not there.
+function Read-WinShieldTask {
+    param([string]$Name)
+    $t = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $t) { return $null }
+    @{ Enabled = (Test-WinTaskEnabled $t); Arguments = [string]@($t.Actions)[0].Arguments }
 }
 
 function Set-WinTask {
@@ -447,9 +543,6 @@ function Get-WinNetAdapters {
         })
 }
 
-# Every physical adapter that can carry traffic, connected or not, and
-# whether IPv6 is on in it: the content protection covers them all, so that
-# a Wi-Fi that connects later is already filtered.
 # GetSystemPowerStatus through the native helper, as ConvertFrom-JuicerPowerStatus shapes it.
 # Null when it cannot be read (not Windows, or the call failed): callers fall back to WMI.
 function Get-WinPowerStatus {
@@ -464,11 +557,20 @@ function Get-WinPowerStatus {
     }
 }
 
+# Every physical adapter that can carry traffic, connected or not, and
+# whether IPv4 and IPv6 are on in it: the content protection covers them all, so that
+# a Wi-Fi that connects later is already filtered.
 function Get-WinNetAdaptersAll {
     , @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -in 'Up', 'Disconnected' } | ForEach-Object {
+            # One that serves another adapter (a virtual switch, Azure's fast path) has neither of the two.
+            $v4 = $true
             $v6 = $true
-            try { $v6 = [bool](Get-NetAdapterBinding -Name $_.Name -ComponentID 'ms_tcpip6' -ErrorAction Stop).Enabled } catch { Write-Verbose "Sin datos de IPv6 de $($_.Name)" }
-            @{ Guid = [string]$_.InterfaceGuid; Name = [string]$_.Name; Description = [string]$_.InterfaceDescription; Ipv6 = $v6; Up = ([string]$_.Status -eq 'Up') }
+            try {
+                $on = @(Get-NetAdapterBinding -Name $_.Name -ErrorAction Stop | Where-Object { $_.Enabled } | ForEach-Object { [string]$_.ComponentID })
+                $v4 = $on -contains 'ms_tcpip'
+                $v6 = $on -contains 'ms_tcpip6'
+            } catch { Write-Verbose "Sin datos de IPv4 e IPv6 de un adaptador: $_" }
+            @{ Guid = [string]$_.InterfaceGuid; Name = [string]$_.Name; Description = [string]$_.InterfaceDescription; Ipv4 = $v4; Ipv6 = $v6; Up = ([string]$_.Status -eq 'Up') }
         })
 }
 
@@ -483,10 +585,30 @@ function Test-WinDnsServer {
     }
 }
 
+# The DNS servers Windows uses on an adapter now, wherever they come from: @{ V4; V6 },
+# or null when it cannot be told.
+function Get-WinDnsInUse {
+    param([string]$Interface)
+    try {
+        $a = Get-NetAdapter -ErrorAction Stop | Where-Object { [string]$_.InterfaceGuid -eq $Interface } | Select-Object -First 1
+        if (-not $a) { return $null }
+        $out = @{}
+        foreach ($family in @(@('V4', 'IPv4'), @('V6', 'IPv6'))) {
+            $out[$family[0]] = [string[]]@(Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily $family[1] -ErrorAction Stop | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ })
+        }
+        $out
+    } catch {
+        Write-Verbose "Sin el DNS que usa ${Interface}: $_"
+        $null
+    }
+}
+
 # Clearing first and then setting is the only way to bring back exactly what
 # was there: Set-DnsClientServerAddress leaves alone a family it is not given.
+# -Keep: without clearing, for the content protection, when only one part is
+# missing: what is already in place never goes, not even for a moment.
 function Set-WinDns {
-    param([string]$Interface, [string[]]$V4, [string[]]$V6)
+    param([string]$Interface, [string[]]$V4, [string[]]$V6, [switch]$Keep)
     # Looked at before clearing: with a wrong address the first step works and the second does not,
     # and the adapter would be left without the DNS it had.
     $all = @(@($V4) + @($V6) | Where-Object { $_ })
@@ -496,7 +618,7 @@ function Set-WinDns {
     }
     $a = Get-NetAdapter -ErrorAction Stop | Where-Object { [string]$_.InterfaceGuid -eq $Interface } | Select-Object -First 1
     if (-not $a) { throw (New-Object System.Management.Automation.ItemNotFoundException "No encuentro el adaptador $Interface.") }
-    Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop
+    if (-not $Keep -or $all.Count -eq 0) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop }
     if ($all.Count -gt 0) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $all -ErrorAction Stop }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
 }
@@ -588,6 +710,19 @@ function Resolve-WinName {
     }
 }
 
+# The text records of a name, asked straight to one server: @{ Texts; Error; NxDomain }.
+function Resolve-WinText {
+    param([string]$Name, [string]$Server)
+    try {
+        $r = Resolve-DnsName -Name $Name -Server $Server -Type TXT -DnsOnly -QuickTimeout -ErrorAction Stop
+        @{ Texts = @($r | Where-Object { $_.Type -eq 'TXT' } | ForEach-Object { @($_.Strings) -join '' } | Where-Object { $_ }); Error = ''; NxDomain = $false }
+    } catch {
+        $code = $_.Exception.NativeErrorCode
+        if ($null -eq $code -and $_.Exception.InnerException) { $code = $_.Exception.InnerException.NativeErrorCode }
+        @{ Texts = @(); Error = "$($_.Exception.Message)"; NxDomain = ([int]$code -eq 9003) }
+    }
+}
+
 # How long an address takes to answer, Count times: milliseconds, and $null for each one that got no
 # answer. Through .NET and not ping.exe, whose text changes with the language of Windows. It stops when
 # MaxMs have gone by, or after five in a row at the start without an answer: there will be none.
@@ -616,6 +751,15 @@ function Invoke-WinPingSeries {
         $ping.Dispose()
     }
     , $times.ToArray()
+}
+
+# A shortcut (.lnk) to a program with what it is opened with.
+function New-WinShortcut {
+    param([string]$Path, [string]$Target, [string]$Arguments)
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+    $s.TargetPath = $Target
+    $s.Arguments = $Arguments
+    $s.Save()
 }
 
 # The browsers running now, each with when its oldest process started: one
@@ -1272,6 +1416,9 @@ function New-JuicerWindowsBackend {
         SvcStop      = ${function:Stop-WinService}
         SvcStart     = ${function:Start-WinService}
         Run          = ${function:Invoke-WinNative}
+        MySid        = { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+        Account      = ${function:Get-WinAccount}
+        SidName      = ${function:Get-WinSidName}
         SpiGet       = { param([uint32]$Action) Initialize-JuicerNative; [WinJuicer.Native]::SpiGetBool($Action) }
         SpiSet       = { param([uint32]$Action, [bool]$Value) Initialize-JuicerNative; [WinJuicer.Native]::SpiSetBool($Action, $Value) }
         DefList      = ${function:Get-WinDefenderExclusions}
@@ -1305,10 +1452,14 @@ function New-JuicerWindowsBackend {
         DnsRoute     = ${function:Get-WinDnsRoute}
         PingSeries   = ${function:Invoke-WinPingSeries}
         ResolveName  = ${function:Resolve-WinName}
+        DnsText      = ${function:Resolve-WinText}
+        DnsInUse     = ${function:Get-WinDnsInUse}
+        ShieldTaskRead = ${function:Read-WinShieldTask}
         Browsers     = ${function:Get-WinBrowserProcesses}
         PolicyRefresh = ${function:Invoke-WinPolicyRefresh}
         LocalAdmins  = ${function:Get-WinLocalAdmins}
         DomainJoined = { [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain }
+        ShortcutNew  = ${function:New-WinShortcut}
         LockPc       = { Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\rundll32.exe') -ArgumentList 'user32.dll,LockWorkStation' -ErrorAction Stop }
         DnsFlush     = { Clear-DnsClientCache -ErrorAction SilentlyContinue }
         FeatRead     = ${function:Read-WinFeature}
@@ -1388,7 +1539,7 @@ function New-JuicerMemoryBackend {
         Tasks    = @{}   # 'path|name' -> @{ Enabled }
         Appx     = @{}   # name -> @{ Installed; Provisioned }
         StoreGone = New-Object System.Collections.ArrayList   # Store ids Microsoft no longer offers
-        Adapters = New-Object System.Collections.ArrayList   # @{ Guid; Name; Description; Wireless; LinkSpeed }, and Ipv6 = $false (its box unticked) or Up = $false (not connected)
+        Adapters = New-Object System.Collections.ArrayList   # @{ Guid; Name; Description; Wireless; LinkSpeed }, and Ipv4 or Ipv6 = $false (its box unticked) or Up = $false (not connected)
         RemovedAdapters = New-Object System.Collections.ArrayList   # interface GUIDs taken out of the machine: setting their DNS fails
         Features = @{}   # name -> @{ Enabled }
         FpsBackend = ''   # 'nvidia', 'rtss' or '' for none
@@ -1438,6 +1589,10 @@ function New-JuicerMemoryBackend {
         WifiHelper = @{ Installed = $false; Running = $false; Answer = @{ Ok = $true; Error = 0; ReadBack = $true } }   # the task «wifi sin parones»; Answer: how its first try goes
         Turns    = @{}                                       # how many of each «one after another» have been given
         Resolve  = @{}                                       # 'name|server' ('' for Windows) -> IPs
+        DnsText  = @{}                                       # 'name|server' -> its text records; 'NXDOMAIN'; one that is not here does not answer
+        DnsInUse = @{}                                       # adapter GUID -> @{ V4; V6 }, what Windows really uses; one that is not here cannot be read
+        NoIpv6Dns = New-Object System.Collections.ArrayList  # GUIDs of adapters that refuse a DNS list with IPv6 in it
+        ShieldTask = $null                                   # the content protection's task: @{ Enabled; Arguments }; null = as it should be; 'NoEsta'
         Browsers = New-Object System.Collections.ArrayList   # @{ Name; Started }
         LocalAdmins = $null   # what LocalAdmins answers: @{ Name; Sid; Enabled } each; null = unreadable
         DomainJoined = $false   # whether the PC belongs to a company's domain
@@ -1447,6 +1602,7 @@ function New-JuicerMemoryBackend {
         FpsEngines = $null  # engines the PC has; null = just FpsBackend
         Pacer = @{ RtssInstalled = $false; RtssRunning = $false; RtssGlobal = 0; RtssGames = @{}; NvGlobal = 0; NvVrrMode = -1; NvShaderCache = -1; NvShaderCacheMb = -1 }
         PowerMode = '00000000-0000-0000-0000-000000000000'   # the «Power mode» overlay (all zeros = none, i.e. Balanced)
+        PowerModeDc = $null   # the one on battery, when it is kept apart as Windows does; null = one for everything
         Drivers  = New-Object System.Collections.ArrayList   # @{ Class; Name; Manufacturer; Provider; Version; Date }
         MemoryState = @{ Compression = $null; CommitPct = $null }   # what MemoryState answers
         # What Hiberfile answers, in bytes: 16 GB of RAM, a full file (40 % of it) and 200 GB free. $null = unreadable.
@@ -1456,6 +1612,8 @@ function New-JuicerMemoryBackend {
         Power    = $null   # what PowerStatus answers (see ConvertFrom-JuicerPowerStatus); null = unreadable, the WMI fallback applies
         Audio    = $null   # the default output, as ConvertTo-JuicerAudioInfo gives it; null = no device
         AudioHelper = @{ Installed = $false; Running = $false }   # the low-latency task and its script
+        Account  = $null   # @{ Me; MySid; Session; SessionSid }: who runs Win Juicer and whose session it is; null = not known
+        SidNames = @{}     # SID -> «EQUIPO\cuenta»
         Calls    = New-Object System.Collections.ArrayList
         Run      = $Run
     }
@@ -1491,6 +1649,17 @@ function New-JuicerMemoryBackend {
             [void]$script:Mem.Calls.Add(($File + ' ' + ($Arguments -join ' ')).Trim())
             & $script:Mem.Run $File $Arguments
         }
+        MySid       = { if ($script:Mem.Account) { [string]$script:Mem.Account.MySid } else { '' } }
+        Account     = {
+            $a = $script:Mem.Account
+            if (-not $a) { return $null }
+            $other = $a.SessionSid -and $a.SessionSid -ne $a.MySid
+            @{
+                Known = [bool]$a.SessionSid; Me = [string]$a.Me; MySid = [string]$a.MySid; SessionSid = [string]$a.SessionSid; Error = ''
+                Mismatch = $(if ($other) { @{ Me = [string]$a.Me; Session = [string]$a.Session } } else { $null })
+            }
+        }
+        SidName     = { param($Sid) if ($script:Mem.SidNames[$Sid]) { $script:Mem.SidNames[$Sid] } else { throw 'No hay ninguna cuenta con ese SID.' } }
         SpiGet      = { param($Action) [bool]$script:Mem.Spi[[uint32]$Action] }
         # Every SPI_SETx used here is its SPI_GETx plus one.
         SpiSet      = { param($Action, $Value) $script:Mem.Spi[[uint32]$Action - 1] = [bool]$Value }
@@ -1556,17 +1725,36 @@ function New-JuicerMemoryBackend {
             if ($v -eq 'NXDOMAIN') { return @{ Ips = @(); Error = 'no existe'; NxDomain = $true } }
             @{ Ips = @($v); Error = ''; NxDomain = $false }
         }
+        DnsText     = {
+            param($Name, $Server)
+            $k = "$Name|$Server"
+            if (-not $script:Mem.DnsText.ContainsKey($k)) { return @{ Texts = @(); Error = 'sin respuesta'; NxDomain = $false } }
+            $v = $script:Mem.DnsText[$k]
+            if ($v -eq 'NXDOMAIN') { return @{ Texts = @(); Error = 'no existe'; NxDomain = $true } }
+            @{ Texts = @($v); Error = ''; NxDomain = $false }
+        }
+        DnsInUse    = { param($Interface) $script:Mem.DnsInUse[$Interface] }
+        ShieldTaskRead = {
+            param($Name)
+            $null = $Name
+            $t = $script:Mem.ShieldTask
+            if ($null -eq $t) { return @{ Enabled = $true; Arguments = (Get-JuicerShieldTaskArguments) } }
+            if ($t -is [hashtable]) { $t } else { $null }
+        }
         Browsers    = { , @($script:Mem.Browsers) }
         PolicyRefresh = { [void]$script:Mem.Calls.Add('RefreshPolicyEx') }
         LocalAdmins = { if ($null -eq $script:Mem.LocalAdmins) { return $null }; , @($script:Mem.LocalAdmins) }
         DomainJoined = { [bool]$script:Mem.DomainJoined }
+        ShortcutNew = { param($Path, $Target, $Arguments) [void]$script:Mem.Calls.Add("shortcut $Path|$Target|$Arguments") }
         LockPc      = { [void]$script:Mem.Calls.Add('LockWorkStation') }
         DnsFlush    = { [void]$script:Mem.Calls.Add('Clear-DnsClientCache') }
         # What Windows does: the static servers live in NameServer, empty when
         # they come from DHCP.
         DnsSet      = {
-            param($Interface, $V4, $V6)
+            param($Interface, $V4, $V6, [switch]$Keep)
             if (@($script:Mem.RemovedAdapters) -contains $Interface) { throw (New-Object System.Management.Automation.ItemNotFoundException "No encuentro el adaptador $Interface.") }
+            [void]$script:Mem.Calls.Add("dns $Interface $(@(@($V4) + @($V6) | Where-Object { $_ }) -join ',')$(if ($Keep) { ' -Keep' })")
+            if (@($V6 | Where-Object { $_ }).Count -gt 0 -and @($script:Mem.NoIpv6Dns) -contains $Interface) { throw 'El adaptador no admite DNS por IPv6.' }
             Write-MemRegValue "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$Interface" 'NameServer' 'String' (@($V4) -join ',')
             Write-MemRegValue "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$Interface" 'NameServer' 'String' (@($V6) -join ',')
         }
@@ -1654,8 +1842,12 @@ function New-JuicerMemoryBackend {
         MemCompressionGet = { $script:Mem.Compression }
         MemCompressionSet = { param([bool]$On) $script:Mem.Compression = $On }
         Responsiveness = { $script:Mem.Responsiveness }
-        PowerModeGet = { $script:Mem.PowerMode }
-        PowerModeSet = { param([string]$Scheme) [void]$script:Mem.Calls.Add("powermode $Scheme"); $script:Mem.PowerMode = $Scheme }
+        PowerModeGet = { if ($null -ne $script:Mem.PowerModeDc -and $script:Mem.Power -and $script:Mem.Power.OnBattery) { $script:Mem.PowerModeDc } else { $script:Mem.PowerMode } }
+        PowerModeSet = {
+            param([string]$Scheme)
+            [void]$script:Mem.Calls.Add("powermode $Scheme")
+            if ($null -ne $script:Mem.PowerModeDc -and $script:Mem.Power -and $script:Mem.Power.OnBattery) { $script:Mem.PowerModeDc = $Scheme } else { $script:Mem.PowerMode = $Scheme }
+        }
         AudioInfo   = { $script:Mem.Audio }
         AudioHelperState = { @{ Installed = [bool]$script:Mem.AudioHelper.Installed; Running = [bool]$script:Mem.AudioHelper.Running } }
         AudioHelperInstall = {

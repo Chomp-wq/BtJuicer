@@ -310,6 +310,7 @@ function Test-JuicerUpkeep {
 # ones. «Optimizar los marcados» is for the ones already installed.
 function Register-JuicerUpkeep {
     if (-not (Test-JuicerWindows)) { return }
+    $user = Get-JuicerTaskUser
     $dir = Install-JuicerCopy
     $state = Read-JuicerUpkeepState
     # Hidden ones included, so un-hiding one later does not make it «new».
@@ -318,7 +319,6 @@ function Register-JuicerUpkeep {
     try { $m = Get-JuicerPrimaryMonitor } catch { Write-JuicerLog "Sin monitor: $_" }
     $state.Signature = Get-JuicerLimitSignature $m
     Save-JuicerUpkeepState $state
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-JuicerHiddenTaskAction -Script (Join-Path $dir 'WinJuicer.ps1') -Arguments '-Mantener'
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $trigger.Delay = 'PT2M'
@@ -352,7 +352,12 @@ function Update-JuicerCopy {
             if (-not (Test-JuicerCopyComplete (Get-JuicerInstallDir))) { return }
         }
     }
-    if ((Test-JuicerShield) -and (Test-JuicerShieldTask)) {
+    if (-not (Test-JuicerShield)) { return }
+    # Switched off or gone, it cannot put itself back: here it is made again.
+    if (-not (Test-JuicerShieldTask)) {
+        try { [void](Repair-JuicerShieldTask) } catch { Write-JuicerLog "Protección: no se pudo crear su tarea: $_" }
+    }
+    if (Test-JuicerShieldTask) {
         try { Start-ScheduledTask -TaskName $script:ShieldTask -ErrorAction Stop } catch { Write-JuicerLog "Protección: su tarea no se pudo poner en marcha ahora: $_" }
     }
 }

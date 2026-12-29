@@ -2,6 +2,23 @@
 
 Qué ha cambiado en cada versión, la más nueva primero.
 
+## 29 de diciembre de 2026
+
+- El diagnóstico ya no llama avería a lo que no lo es, como la seguridad basada en virtualización o que la BIOS frene un poco el procesador. Y al repetirlo te dice qué ha cambiado en el equipo: Windows, el driver de la gráfica, la BIOS o la velocidad de la RAM.
+- En Windows 10 te dice si te están llegando los parches de seguridad y qué le falta a tu equipo para Windows 11. Y, en cualquier Windows, si tienes el arranque seguro y el TPM 2.0, que algunos juegos piden para abrirse.
+- Antes de aplicar un perfil entero avisa de lo que no conviene a tu equipo y por qué. Y el informe para pedir ayuda incluye lo que Win Juicer ha cambiado.
+- Para decirte si el frame pacer te ayuda en un juego, pide dos medidas con él y dos sin él: así no confunde la casualidad con una mejora.
+- Un ritmo de FPS que elegiste tú no se cambia sin que lo aceptes. Y si tu PC no llega ni al más bajo recomendable, te lo dice y te aconseja bajar la calidad gráfica.
+- Al medir dentro del juego, un pitido dice que empieza, dos que ha acabado y tres que algo no ha salido como pediste.
+- «Vigilar mientras juego» ya no culpa a tu PC por tener puesto un vídeo. Al terminar te dice qué hacer primero y si hubo menos parones que la vez anterior, por ejemplo tras mover el repetidor.
+- Si sales a internet por un móvil, «Mi red» no gasta sus datos para medir sin avisarte antes.
+- «Comprobar que funciona» mira ahora cada pieza de la protección contra contenido adulto y dice cuál falta. También explica qué pasa si en un hotel o en el trabajo no se abre ninguna web. Y en Windows 11 24H2 ya no se vuelve a poner el DNS en cada revisión, sin motivo.
+- Si parece que tu red contesta en lugar del filtro y las webs para adultos se abren, «Comprobar» lo dice, y también se avisa antes de activar la protección.
+- Si algún día falta la protección contra contenido adulto que tenías, al abrir Win Juicer te lo dice y te ofrece volver a ponerla como estaba: el mismo nivel, las webs que bloqueaste y los días que llevabas.
+- «Necesito ayuda ahora» puede tener su propio acceso directo en el escritorio, y se abre sin la contraseña de administrador.
+- Si pegas un enlace de un resultado de Google para bloquear una web, se bloquea esa web y no Google.
+- Si das permisos con la contraseña de otra cuenta, Win Juicer ya no cambia los ajustes de usuario de esa cuenta.
+
 ## 28 de diciembre de 2026 (tercera versión)
 
 - Nueva pestaña «Mi red»: mide tu conexión en calma y con la línea ocupada, te dice dónde falla y qué hacer primero, empezando por lo gratis. Antes de medir dice cuántos datos gasta.

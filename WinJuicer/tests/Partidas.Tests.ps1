@@ -241,13 +241,62 @@ Describe 'Una medida de principio a fin, con un PresentMon de mentira' {
         $i = [Array]::IndexOf($PlayArgs, '--delay')
         $i | Should -BeGreaterThan 0
         $PlayArgs[$i + 1] | Should -Be 20
-        @($f | Where-Object { $_.Title -eq 'Esa combinación la usa otro programa: se empieza con una cuenta atrás de 20 segundos' }).Count | Should -Be 1
-        @($M.Backend.State.Beeps) | Should -Be @(2)
+        $taken = @($f | Where-Object { $_.Title -eq 'Esa combinación la usa otro programa: se empieza con una cuenta atrás de 20 segundos' })
+        $taken.Count | Should -Be 1
+        $taken[0].Detail | Should -BeLike '*cierra ese programa*elige la cuenta atrás.'
+        # In the game, that window is not seen: it is heard and shown over it. This countdown never ends, so there is no start.
+        @($M.Backend.State.Beeps) | Should -Be @(3, 2)
+        $PlayToasts[0] | Should -Be 'La tecla la usa otro programa: se mide solo dentro de 20 segundos.'
         @(Read-JuicerFrameHistory).Count | Should -Be 1
         Test-JuicerGameNoKey 'juego.exe' | Should -BeFalse
     }
 
+    It 'el final de la cuenta atrás se oye: un pitido al empezar y dos al acabar' {
+        # A clock of its own: each wait takes ten seconds.
+        $script:PlayClock = [datetime]'2026-10-09T20:00:00'
+        Mock -ModuleName WinJuicer Get-Date { $script:PlayClock } -ParameterFilter { -not $Format }
+        Mock -ModuleName WinJuicer Start-Sleep { $script:PlayClock = $script:PlayClock.AddSeconds(10) }
+        [void]@(Invoke-JuicerFrameCapture -Seconds 5 -Delay 10 -Process 'juego.exe')
+        @($M.Backend.State.Beeps) | Should -Be @(1, 2)
+        # And the one of twenty seconds that there is instead of the key.
+        $M.Backend.State.Beeps.Clear()
+        $M.Backend.State.HotKeyOk = $false
+        [void]@(Invoke-JuicerFrameCapture -Seconds 5 -Process 'juego.exe' -WaitKey)
+        @($M.Backend.State.Beeps) | Should -Be @(3, 1, 2)
+    }
+
+    It 'si el juego se cierra antes de pulsarla, deja de esperar y no se la apunta' {
+        [void]$M.Backend.State.Running.Add('juego.exe')
+        Mock -ModuleName WinJuicer Start-Sleep { $script:PlayNaps++; if ($script:PlayNaps -eq 30) { $script:M.Backend.State.Running.Clear() } }
+        $f = @(Invoke-JuicerFrameCapture -Seconds 5 -Process 'juego.exe' -WaitKey)
+        $PlayNaps | Should -BeLessThan 100
+        $f.Count | Should -Be 1
+        $f[0].Title | Should -Be 'El juego se ha cerrado antes de empezar: no se ha medido nada'
+        @($PlayToasts) | Should -Be @('El juego se ha cerrado antes de empezar: no se ha medido nada.')
+        @($M.Backend.State.Beeps) | Should -Be @(3)
+        $PlayArgs.Count | Should -Be 0
+        $M.Backend.State.HotKeyOn | Should -BeFalse
+        Test-JuicerGameNoKey 'juego.exe' | Should -BeFalse
+    }
+
+    It 'un juego que no llegó a abrirse no es uno que no deja pasar la tecla' {
+        & $Wj { $script:HotKeyPolls = 60 }
+        try {
+            $f = @(Invoke-JuicerFrameCapture -Seconds 5 -Process 'juego.exe' -WaitKey)
+            Test-JuicerGameNoKey 'juego.exe' | Should -BeFalse
+            # Not being able to look is not having seen it closed: it waits to the end.
+            $M.Backend.ProcRunning = { throw 'sin procesos' }
+            $blind = @(Invoke-JuicerFrameCapture -Seconds 5 -Process 'juego.exe' -WaitKey)
+        } finally {
+            & $Wj { $script:HotKeyPolls = 1500 }
+        }
+        $f[0].Title | Should -Be 'El juego no estaba abierto: no se ha medido nada'
+        $f[0].Detail | Should -BeLike '*Ábrelo y vuelve a medir.'
+        $blind[0].Title | Should -Be 'No se pulsó la tecla en 5 minutos: no se ha medido nada'
+    }
+
     It 'si nadie la pulsa, no mide nada y se acuerda de ese juego' {
+        [void]$M.Backend.State.Running.Add('juego.exe')
         & $Wj { $script:HotKeyPolls = 3 }
         try {
             $f = @(Invoke-JuicerFrameCapture -Seconds 5 -Process 'Juego.exe' -WaitKey)
@@ -261,7 +310,9 @@ Describe 'Una medida de principio a fin, con un PresentMon de mentira' {
         # Without a game there is nobody to remember it for, and it is not promised.
         $any[0].Detail | Should -BeLike '*elige la cuenta atrás.'
         $PlayArgs.Count | Should -Be 0
-        $M.Backend.State.Beeps.Count | Should -Be 0
+        # Three beeps and a notification each: in the game there is no other way to know.
+        @($M.Backend.State.Beeps) | Should -Be @(3, 3)
+        @($PlayToasts) | Should -Be @('No se pulsó la tecla en 5 minutos: no se ha medido nada.', 'No se pulsó la tecla en 5 minutos: no se ha medido nada.')
         $M.Backend.State.HotKeyOn | Should -BeFalse
         @(Read-JuicerFrameHistory).Count | Should -Be 0
         Test-JuicerGameNoKey 'juego.exe' | Should -BeTrue
@@ -619,6 +670,55 @@ Describe 'Lo que cuenta cada medida: clics, tirones y fotogramas largos' {
         Clear-PlayState
     }
 
+    It 'cuenta los enganches y no sus fotogramas: seis largos seguidos son uno' {
+        $t = [double[]](@(10.0) * 100 + @(20.0) * 6 + @(10.0) * 100)
+        $r = Measure-JuicerFrames @(New-PlaySeries $t)
+        $r.SlowFrames[1] | Should -Be 6
+        @($r.SlowEvents) | Should -Be @(1, 1, 0, 0, 0, 0, 0)
+        # Another one a second later is another; one 300 ms later is the same.
+        $apart = [double[]](@(10.0) * 100 + 20 + @(10.0) * 30 + 20 + @(10.0) * 100 + 60 + @(10.0) * 100)
+        @((Measure-JuicerFrames @(New-PlaySeries $apart)).SlowEvents) | Should -Be @(2, 2, 1, 1, 1, 1, 0)
+        # Ten seconds of them without a break are not one hitch: that would come out better than two.
+        $all = [double[]](@(8.0, 17.0) * 400)
+        @((Measure-JuicerFrames @(New-PlaySeries $all)).SlowEvents)[1] | Should -Be 10
+        Clear-PlayState
+        $r.Remove('Series'); $r.Remove('Events')
+        Save-JuicerFrameResult $r
+        @(@(Read-JuicerFrameHistory)[0].SlowEvents) | Should -Be @(1, 1, 0, 0, 0, 0, 0)
+        Clear-PlayState
+    }
+
+    It 'sin parones no habla de tirones: dice que el ritmo varía' {
+        $even = {
+            param([double]$Tail, [hashtable]$Over = @{})
+            $r = Measure-JuicerFrames @(New-PlaySeries ([double[]](@(5.85) * 980 + @($Tail) * 20)))
+            $r.Cap = 0; $r.Power = 'AC'
+            foreach ($k in $Over.Keys) { $r[$k] = $Over[$k] }
+            @(Get-JuicerFrameFindings $r $null 180 | Where-Object { $_.Title -like '*1 % bajo es el*' })
+        }
+        $f = @(& $even 9.2)
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'Bajo'
+        $f[0].Title | Should -Be 'Sin tirones, pero el ritmo varía: el 1 % bajo es el 64 % de la media'
+        $f[0].Detail | Should -BeLike 'Ningún fotograma se alargó*prueba con el frame pacer.'
+        "$($f[0].Title) $($f[0].Detail)" | Should -Not -BeLike '*shaders*'
+        @(& $even 9.2 @{ Cap = 171 })[0].Detail | Should -BeLike '*calibra su frame pacer.'
+        $f = @(& $even 12.0)
+        $f[0].Severity | Should -Be 'Medio'
+        $f[0].Title | Should -Be 'Sin tirones, pero el ritmo es irregular: el 1 % bajo es el 50 % de la media'
+        # Where the limiter waits, the times vary by design.
+        foreach ($tail in 9.2, 12.0) {
+            $f = @(& $even $tail @{ Cap = 178; Hz = 180; LimiterWait = 'Reflex'; LimiterFps = 171.0 })
+            $f[0].Severity | Should -Be 'Info'
+            $f[0].Detail | Should -BeLike '*por diseño: no hay nada que arreglar.'
+        }
+        # With one a minute they are stutters; with one in five minutes, the number would say 0.
+        $one = New-PlayHint 0 0 0 0 @{ Stutters = 1; Low1 = 40.0 }
+        @(Get-JuicerFrameFindings $one $null 144 | Where-Object { $_.Title -like '*1 % bajo es el*' })[0].Title | Should -Be 'Frametimes irregulares: 1 tirón por minuto, y el 1 % bajo es el 40 % de la media'
+        $one.Seconds = 300.0
+        @(Get-JuicerFrameFindings $one $null 144 | Where-Object { $_.Title -like '*1 % bajo es el*' })[0].Title | Should -Be 'Casi sin tirones, pero el ritmo es irregular: el 1 % bajo es el 40 % de la media'
+    }
+
     It 'sabe si un tirón vino de la gráfica o del procesador, aunque el procesador parezca llenar el fotograma' {
         # 300 frames of 10 ms: a hitch at 1 s that the card fills in the next frame, and one at 2 s that it does not.
         $t = [double[]](@(10.0) * 300)
@@ -693,17 +793,23 @@ Describe 'Lo que cuenta cada medida: clics, tirones y fotogramas largos' {
 Describe 'Con y sin el frame pacer, según tus medidas' {
     BeforeAll {
         $script:ProofAt = [datetime]'2026-10-10T12:00:00'
-        # A minute at that rate; Slow, how many frames went over 16 ms (and 12); Late, the clicks' median.
+        # A minute at that rate; Slow, how many hitches went over 16 ms (and 12), of one frame each; Late, the clicks' median.
         function New-PlaySide {
             param([int]$Cap, [int]$Slow, $Late = $null, [hashtable]$Over = @{})
             $r = @{
                 Application = 'juego.exe'; Cap = $Cap; Signature = $script:PlaySig; Power = 'AC'; Throttled = $false; Interrupted = $false; Generated = 0; Seconds = 60.0
                 GpuDriver = '32.0.15.9144'; GameBuild = 'steam:1'; Date = '2026-10-09T20:00:00'; ClickLatency = $Late
                 AvgFps = $(if ($Cap -gt 0) { [double]$Cap } else { 250.0 }); MedianMs = $(if ($Cap -gt 0) { 1000 / $Cap } else { 4.0 })
-                SlowFrames = @(($Slow + 10), $Slow, 0, 0, 0, 0, 0)
+                SlowFrames = @(($Slow + 10), $Slow, 0, 0, 0, 0, 0); SlowEvents = @(($Slow + 10), $Slow, 0, 0, 0, 0, 0); Clicks = 40
             }
             foreach ($k in $Over.Keys) { if ($null -eq $Over[$k]) { $r.Remove($k) } else { $r[$k] = $Over[$k] } }
             $r
+        }
+        # Two runs alike: with one there is no verdict.
+        function New-PlaySides {
+            param([int]$Cap, [int]$Slow, $Late = $null, [hashtable]$Over = @{})
+            New-PlaySide $Cap $Slow $Late $Over
+            New-PlaySide $Cap $Slow $Late $Over
         }
         function Get-PlayProof {
             param([object[]]$List)
@@ -712,40 +818,39 @@ Describe 'Con y sin el frame pacer, según tus medidas' {
     }
 
     It 'mejor: menos tirones y menos latencia, con sus cifras' {
-        $p = Get-PlayProof @((New-PlaySide 0 30 24.0), (New-PlaySide 171 3 20.0))
+        $p = Get-PlayProof (@(New-PlaySides 0 30 24.0) + @(New-PlaySides 171 3 20.0))
         $p.Kind | Should -Be 'Mejor'
         $p.Severity | Should -Be 'Ok'
         $p.Title | Should -Be 'En tus medidas, con el frame pacer va mejor: 3 tirones por minuto en vez de 30 y 4 ms menos del clic a la pantalla'
-        $p.Detail | Should -BeLike ('Fotogramas de más de 16 ms: {0:N1} por minuto con el frame pacer y {1:N1} sin él. Del clic a la pantalla: {2:N1} ms con él y {3:N1} ms sin él.*' -f 3, 30, 20, 24)
-        $p.Detail | Should -BeLike '*Es una medida de cada: repite para estar seguro. Sólo vale si jugaste la misma escena.'
-        (Get-PlayProof @((New-PlaySide 0 30), (New-PlaySide 171 1))).Title | Should -BeLike '*va mejor: 1 tirón por minuto en vez de 30'
+        $p.Detail | Should -BeLike ('Tirones de más de 16 ms: {0:N1} por minuto con el frame pacer y {1:N1} sin él. Del clic a la pantalla: {2:N1} ms con él y {3:N1} ms sin él.*' -f 3, 30, 20, 24)
+        $p.Detail | Should -BeLike '*. Sólo vale si jugaste la misma escena.'
+        (Get-PlayProof (@(New-PlaySides 0 30) + @(New-PlaySides 171 1))).Title | Should -BeLike '*va mejor: 1 tirón por minuto en vez de 30'
     }
 
     It 'peor lo dice igual de claro' {
-        $p = Get-PlayProof @((New-PlaySide 171 30), (New-PlaySide 0 3))
+        $p = Get-PlayProof (@(New-PlaySides 171 30) + @(New-PlaySides 0 3))
         $p.Kind | Should -Be 'Peor'
         $p.Severity | Should -Be 'Medio'
         $p.Title | Should -Be 'En tus medidas va peor con el frame pacer: 30 tirones por minuto en vez de 3. Repite; si se confirma, quítaselo'
     }
 
     It 'menos de una cosa y más de la otra no es ni mejor ni peor' {
-        $p = Get-PlayProof @((New-PlaySide 0 30 20.0), (New-PlaySide 171 3 26.0))
+        $p = Get-PlayProof (@(New-PlaySides 0 30 20.0) + @(New-PlaySides 171 3 26.0))
         $p.Kind | Should -Be 'Mixto'
         $p.Title | Should -Be 'En tus medidas, menos tirones, pero 6 ms más de latencia'
-        $p = Get-PlayProof @((New-PlaySide 0 3 26.0), (New-PlaySide 171 30 20.0))
+        $p = Get-PlayProof (@(New-PlaySides 0 3 26.0) + @(New-PlaySides 171 30 20.0))
         $p.Kind | Should -Be 'Mixto'
         $p.Title | Should -Be 'En tus medidas, 6 ms menos de latencia, pero más tirones: 30 tirones por minuto en vez de 3'
     }
 
     It 'igual: poca diferencia, o que cambia tanto de una vez a otra como de tenerlo a no tenerlo' {
-        $p = Get-PlayProof @((New-PlaySide 0 1 20.0), (New-PlaySide 171 0 19.0))
+        $p = Get-PlayProof (@(New-PlaySides 0 1 20.0) + @(New-PlaySides 171 0 19.0))
         $p.Kind | Should -Be 'Igual'
         $p.Title | Should -Be 'En tus medidas no se nota diferencia: el juego ya iba parejo sin él'
         # 5 and 40 without, 6 and 12 with: they overlap. And it was not going evenly.
         $p = Get-PlayProof @((New-PlaySide 0 5), (New-PlaySide 0 40), (New-PlaySide 171 6), (New-PlaySide 171 12))
         $p.Kind | Should -Be 'Igual'
         $p.Title | Should -Be 'En tus medidas no se nota una diferencia clara con el frame pacer'
-        $p.Detail | Should -Not -BeLike '*repite para estar seguro*'
         # Apart, they do say something.
         (Get-PlayProof @((New-PlaySide 0 30), (New-PlaySide 0 40), (New-PlaySide 171 6), (New-PlaySide 171 12))).Kind | Should -Be 'Mejor'
     }
@@ -763,15 +868,69 @@ Describe 'Con y sin el frame pacer, según tus medidas' {
         # By each one's own median they are stutters only without the cap.
         $free.Stutters | Should -Be 20
         $paced.Stutters | Should -Be 0
-        $p = Get-PlayProof @($free, $paced)
+        $p = Get-PlayProof @($free, $free.Clone(), $paced, $paced.Clone())
         $p.Kind | Should -Be 'Igual'
+    }
+
+    It 'con una de cada no hay veredicto: las cifras, y lo que falta' {
+        $p = Get-PlayProof @((New-PlaySide 0 30 24.0), (New-PlaySide 171 3 20.0))
+        $p.Kind | Should -Be 'Falta'
+        $p.Severity | Should -Be 'Info'
+        $p.Title | Should -Be 'Ya tienes una medida con el frame pacer y otra sin él: haz una más de cada para saber si te ayuda'
+        $p.Detail | Should -BeLike ('Tirones de más de 16 ms: {0:N1} por minuto con el frame pacer y {1:N1} sin él. Del clic a la pantalla: {2:N1} ms con él y {3:N1} ms sin él. Con tan pocas, una carga puntual cambia el resultado. Sólo vale*' -f 3, 30, 20, 24)
+        $p = Get-PlayProof (@(New-PlaySides 0 30) + @(New-PlaySide 171 3))
+        $p.Kind | Should -Be 'Falta'
+        $p.Title | Should -Be 'Para saber si el frame pacer te ayuda falta otra medida con él'
+    }
+
+    It 'con dos de cada distingue lo que cambia de lo que es azar: <With> con él y <Without> sin él' -ForEach @(
+        @{ With = @(3, 5); Without = @(30, 34); Kind = 'Mejor' }
+        @{ With = @(30, 34); Without = @(3, 5); Kind = 'Peor' }
+        @{ With = @(2, 6); Without = @(9, 4); Kind = 'Igual' }
+        # Apart, and by a third: but two counts that small move that much with nothing changed.
+        @{ With = @(5, 6); Without = @(10, 11); Kind = 'Igual' }
+        @{ With = @(10, 11); Without = @(5, 6); Kind = 'Igual' }
+        @{ With = @(5, 6); Without = @(14, 15); Kind = 'Mejor' }
+        # Plenty of them, but under a third less.
+        @{ With = @(75, 76); Without = @(100, 101); Kind = 'Igual' }
+    ) {
+        (Get-PlayProof @(@($Without | ForEach-Object { New-PlaySide 0 $_ }) + @($With | ForEach-Object { New-PlaySide 171 $_ }))).Kind | Should -Be $Kind
+    }
+
+    It 'una carga de muchos fotogramas largos seguidos no es una medida peor' {
+        $load = @{ SlowFrames = @(70, 60, 0, 0, 0, 0, 0); SlowEvents = @(12, 4, 0, 0, 0, 0, 0) }
+        (Get-PlayProof (@(New-PlaySides 0 3) + @(New-PlaySides 171 4 $null $load))).Kind | Should -Be 'Igual'
+    }
+
+    It 'pocos clics no dan veredicto, sólo la cifra' {
+        $few = @{ Clicks = 12 }
+        $p = Get-PlayProof (@(New-PlaySides 0 3 26.0 $few) + @(New-PlaySides 171 3 20.0 $few))
+        $p.Kind | Should -Be 'Igual'
+        $p.Detail | Should -BeLike ('*Del clic a la pantalla: {0:N1} ms con él y {1:N1} ms sin él.*' -f 20, 26)
+        # One side with enough and the other without is the same.
+        (Get-PlayProof (@(New-PlaySides 0 3 26.0 $few) + @(New-PlaySides 171 3 20.0))).Kind | Should -Be 'Igual'
+        # Then any input, that both have.
+        $p = Get-PlayProof (@(New-PlaySides 0 3 26.0 @{ Clicks = 12; InputLatency = 30.0 }) + @(New-PlaySides 171 3 20.0 @{ InputLatency = 22.0 }))
+        $p.Title | Should -Be 'En tus medidas, con el frame pacer va mejor: 8 ms menos de ratón o teclado a la pantalla'
+    }
+
+    It 'las de antes de contar los enganches valen para la latencia y no para los tirones' {
+        $old = @{ SlowEvents = $null }
+        $p = Get-PlayProof (@(New-PlaySides 0 30 20.0 $old) + @(New-PlaySides 171 3 20.0))
+        $p.Kind | Should -Be 'Falta'
+        $p.Title | Should -Be 'Para saber si el frame pacer te ayuda faltan 2 medidas sin él'
+        $p.Detail | Should -BeLike 'Fotogramas de más de 16 ms:*no contaban los tirones así*'
+        $p = Get-PlayProof (@(New-PlaySides 0 30 24.0 $old) + @(New-PlaySides 171 3 20.0 $old))
+        $p.Kind | Should -Be 'Mejor'
+        $p.Title | Should -Be 'En tus medidas, con el frame pacer va mejor: 4 ms menos del clic a la pantalla'
     }
 
     It 'si falta uno de los dos lados, dice cuál' {
         $p = Get-PlayProof @((New-PlaySide 171 3))
         $p.Kind | Should -Be 'Falta'
-        $p.Title | Should -BeLike '*falta una medida sin él'
-        (Get-PlayProof @((New-PlaySide 0 3))).Title | Should -BeLike '*falta una medida con él'
+        $p.Title | Should -Be 'Para saber si el frame pacer te ayuda falta otra medida con él y faltan 2 medidas sin él'
+        (Get-PlayProof @((New-PlaySide 0 3))).Title | Should -Be 'Para saber si el frame pacer te ayuda faltan 2 medidas con él y falta otra medida sin él'
+        (Get-PlayProof (@(New-PlaySides 171 3))).Title | Should -Be 'Para saber si el frame pacer te ayuda faltan 2 medidas sin él'
         Get-PlayProof @() | Should -BeNullOrEmpty
         # A cap that did not act is no measurement with it.
         Get-PlayProof @((New-PlaySide 171 3 $null @{ AvgFps = 250.0 })) | Should -BeNullOrEmpty
@@ -788,26 +947,26 @@ Describe 'Con y sin el frame pacer, según tus medidas' {
         @{ Name = 'de antes de contar los fotogramas largos'; Over = @{ SlowFrames = $null } }
         @{ Name = 'de hace más de 30 días'; Over = @{ Date = '2026-09-01T20:00:00' } }
     ) {
-        (Get-PlayProof @((New-PlaySide 0 30 $null $Over), (New-PlaySide 171 3))).Kind | Should -Be 'Falta'
+        (Get-PlayProof (@(New-PlaySides 0 30 $null $Over) + @(New-PlaySides 171 3))).Kind | Should -Be 'Falta'
         # And when it is the last one, there is no verdict on it (one of another driver, screen or version is as good as any).
         if ($Over.Keys -notcontains 'GpuDriver' -and $Over.Keys -notcontains 'GameBuild' -and $Over.Keys -notcontains 'Signature') {
-            Get-PlayProof @((New-PlaySide 171 3), (New-PlaySide 0 30 $null $Over)) | Should -BeNullOrEmpty
+            Get-PlayProof (@(New-PlaySides 171 3) + @(New-PlaySides 0 30 $null $Over)) | Should -BeNullOrEmpty
         }
     }
 
     It 'sin saber la versión del juego en una de las dos, cuenta; y la latencia de un solo lado no se nombra' {
-        $p = Get-PlayProof @((New-PlaySide 0 30 24.0 @{ GameBuild = '' }), (New-PlaySide 171 3))
+        $p = Get-PlayProof (@(New-PlaySides 0 30 24.0 @{ GameBuild = '' }) + @(New-PlaySides 171 3))
         $p.Kind | Should -Be 'Mejor'
         "$($p.Title) $($p.Detail)" | Should -Not -BeLike '*a la pantalla*'
         # With clicks on one side only, what both have.
-        $p = Get-PlayProof @((New-PlaySide 0 3 24.0 @{ InputLatency = 30.0 }), (New-PlaySide 171 3 $null @{ InputLatency = 22.0 }))
+        $p = Get-PlayProof (@(New-PlaySides 0 3 24.0 @{ InputLatency = 30.0 }) + @(New-PlaySides 171 3 $null @{ InputLatency = 22.0 }))
         $p.Title | Should -Be 'En tus medidas, con el frame pacer va mejor: 8 ms menos de ratón o teclado a la pantalla'
     }
 
     It 'en la medida, el veredicto ocupa el sitio del «no es comparable», con las cifras detrás' {
         $was = New-PlayResult -Ms 4 -Over @{ Cap = 0 }
         $now = New-PlayResult -Ms 5.85 -Over @{ Cap = 171 }
-        $proof = Get-PlayProof @((New-PlaySide 0 30), (New-PlaySide 171 3))
+        $proof = Get-PlayProof (@(New-PlaySides 0 30) + @(New-PlaySides 171 3))
         $f = @(Get-JuicerFrameFindings $now $was 240 -Proof $proof)
         @($f | Where-Object { $_.Title -like '*no es comparable*' }).Count | Should -Be 0
         $v = @($f | Where-Object { $_.Title -eq $proof.Title })
@@ -817,7 +976,11 @@ Describe 'Con y sin el frame pacer, según tus medidas' {
         # Only half of it known: today's title, and what is missing apart.
         $f = @(Get-JuicerFrameFindings $now $was 240 -Proof (Get-PlayProof @((New-PlaySide 171 3))))
         @($f | Where-Object { $_.Title -like '*no es comparable (antes sin límite, ahora a 171 FPS)' }).Count | Should -Be 1
-        @($f | Where-Object { $_.Title -like '*falta una medida sin él' }).Count | Should -Be 1
+        @($f | Where-Object { $_.Title -like '*faltan 2 medidas sin él' }).Count | Should -Be 1
+        # With one of each, the same: there is no verdict to put there.
+        $f = @(Get-JuicerFrameFindings $now $was 240 -Proof (Get-PlayProof @((New-PlaySide 0 30), (New-PlaySide 171 3))))
+        @($f | Where-Object { $_.Title -like '*no es comparable (antes sin límite, ahora a 171 FPS)' }).Count | Should -Be 1
+        @($f | Where-Object { $_.Title -like 'Ya tienes una medida con el frame pacer*' }).Count | Should -Be 1
     }
 
     It 'la prueba de rendimiento del juego se propone sólo donde se sabe que la hay' {
@@ -1269,6 +1432,20 @@ Describe 'Cuando el .exe de un juego pasa a ser otro' {
         $M.Backend.State.FpsLimits['mi juego launcher.exe'] | Should -Be 138
     }
 
+    It 'con los permisos de otra cuenta, la gráfica elegida no se pierde: espera a la suya' {
+        Set-FakeAccount $M 'A' 'A'
+        [void](Invoke-JuicerTweak (New-JuicerGpuTweak $WasExe))
+        [void](Get-JuicerGames -Collectors @($OneGame) -FindExe $FindGame)
+        Set-FakeAccount $M 'B' 'A'
+        [void](Repair-JuicerGameSetups)
+        Get-PlayIds | Should -Be @("juego:gpu:$($WasExe.ToLowerInvariant())")
+        (Read-JuicerLibraryState).Moved.Count | Should -Be 1
+        Set-FakeAccount $M 'A' 'A'
+        [void](Repair-JuicerGameSetups)
+        Get-PlayIds | Should -Be @("juego:gpu:$($NowExe.ToLowerInvariant())")
+        (Read-JuicerLibraryState).Moved.Count | Should -Be 0
+    }
+
     It 'dos cambios seguidos van directos al último' {
         $a = @(Add-JuicerGameMove @() 'x' 'C:\a.exe' 'C:\b.exe')
         $b = @(Add-JuicerGameMove $a 'x' 'C:\b.exe' 'C:\c.exe')
@@ -1358,6 +1535,37 @@ Describe 'Juegos que no estaban en la lista' {
         Get-JuicerPacerFps 'javaw.exe' | Should -Be 0
         $M.Backend.State.FpsLimits.Count | Should -Be 0
         Get-PlayIds | Should -Be @("juego:gpu:$($g[0].Exe.ToLowerInvariant())")
+    }
+
+    It 'los programas instalados se leen una vez por búsqueda, y salen los mismos juegos y carpetas' {
+        $lib = Join-Path $NewRoot 'steamapps'
+        $folder = Join-Path (Join-Path $lib 'common') 'Bueno'
+        $other = Join-Path (Join-Path $NewRoot 'EA Games') 'Otro'
+        foreach ($one in $folder, $other) { [void](New-PlayFile (Join-Path $one 'juego.exe')) }
+        [IO.File]::WriteAllText((Join-Path $lib 'appmanifest_1.acf'), '"AppState" { "appid" "1" "name" "Bueno" "installdir" "Bueno" }')
+        $root = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+        Write-JuicerReg 'HKCU\Software\Valve\Steam' 'SteamPath' 'String' $NewRoot
+        Write-JuicerReg "$root\Otro" 'Publisher' 'String' 'Electronic Arts'
+        Write-JuicerReg "$root\Otro" 'DisplayName' 'String' 'Otro'
+        Write-JuicerReg "$root\Otro" 'InstallLocation' 'String' $other
+        $script:PlayWalks = 0
+        $script:PlayKeys = $M.Backend.KeyChildren
+        $M.Backend.KeyChildren = {
+            param($Path)
+            if ($Path -like 'HKLM\SOFTWARE\Microsoft\*\Uninstall') { $script:PlayWalks++ }
+            & $script:PlayKeys $Path
+        }
+        Mock -ModuleName WinJuicer Get-JuicerXboxFolders { return }
+        $steam = { Get-JuicerSteamGames }
+        $xbox = { Get-JuicerXboxGames }
+        $rest = { Get-JuicerPublisherGames }
+        $exe = { param($Folder) Join-Path $Folder 'juego.exe' }
+        $g = @(Get-JuicerGames -Collectors @($steam, $xbox, $rest) -FindExe $exe)
+        $PlayWalks | Should -Be 1
+        @($g | ForEach-Object { $_.Name }) | Should -Be @('Bueno', 'Otro')
+        $libs = @(Get-JuicerGameLibraries)
+        @($libs | Where-Object { $_.Launcher -eq 'Steam' } | ForEach-Object { $_.Path }) | Should -Be @($lib)
+        @($libs | ForEach-Object { $_.Path }) | Should -Contain (Split-Path -Parent $other)
     }
 
     It 'más editores, y sus lanzadores no salen como juegos' {

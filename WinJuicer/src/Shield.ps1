@@ -190,6 +190,8 @@ $script:ShieldBroadSites = @('google.com', 'microsoft.com', 'live.com', 'office.
 # «com.es», «co.uk»: the first half of an ending of two, under which sites that
 # have nothing to do with one another are registered.
 $script:ShieldSuffixLabels = @('com', 'org', 'net', 'edu', 'gob', 'gov', 'gub', 'mil', 'co', 'nom', 'ac')
+# What the name of a site looks like, already in ASCII and lower case.
+$script:ShieldNameRule = '^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\z'
 # What Chrome, Edge, Brave and Firefox take in their list of blocked sites.
 $script:ShieldUrlMax = 1000
 
@@ -284,11 +286,12 @@ function Get-JuicerShieldInfo {
 
 # The adapters it covers: every physical one, connected or not, so that a
 # Wi-Fi that connects later is filtered from the start. Virtual ones (VPNs,
-# virtual machines) are left alone: setting their DNS breaks them.
+# virtual machines) are left alone: setting their DNS breaks them. One with neither
+# IPv4 nor IPv6 serves another adapter: it has no DNS, and Windows refuses to set it.
 function Get-JuicerShieldAdapters {
     $b = Get-JuicerBackend
     $list = if ($b.NetAdaptersAll) { & $b.NetAdaptersAll } else { & $b.NetAdapters }
-    @($list | Where-Object { $_ })
+    @($list | Where-Object { $_ -and -not ($_.Ipv4 -eq $false -and $_.Ipv6 -eq $false) })
 }
 
 # Whether one of a filter's servers answers now.
@@ -933,6 +936,7 @@ function Get-JuicerShieldBlockNotice {
     $names = @()
     $whole = @()
     $other = @()
+    $first = @()
     foreach ($s in @($Sites | Where-Object { $_ })) {
         $site = $s.Trim()
         $preset = @($script:ShieldPresets.Keys | Where-Object { $_ -eq $site })
@@ -946,12 +950,17 @@ function Get-JuicerShieldBlockNotice {
         $names += $mine
         $domain = Get-JuicerShieldSiteDomain $site
         if ($domain) { $whole += $domain }
+        if (Test-JuicerShieldSearchLink $site) { $first += 'Has pegado una búsqueda de Google, no la web que has encontrado: abre esa web y copia su dirección.' }
+        elseif ((Expand-JuicerShieldLink $site) -cne $site) { $first += "Del enlace que has pegado hemos cogido la web a la que lleva: $($mine[0])." }
+        $loss = Get-JuicerShieldLoss $site
+        # What is lost comes before anything else, and no more addresses are suggested.
+        if ($loss) { $first += "ATENCIÓN: ${loss}. No se puede deshacer desde Win Juicer."; continue }
         # The mobile address alone leaves the rest of the site open.
         if ($mine[0] -like 'm.*') { $other += $mine[0].Substring(2) } elseif (-not $domain) { $other += "m.$($mine[0])" }
     }
     $names = @($names | Select-Object -Unique)
     $whole = @($whole | Select-Object -Unique)
-    $text = @($costs | Select-Object -Unique)
+    $text = @($first | Select-Object -Unique) + @($costs | Select-Object -Unique)
     if ($names.Count -gt 0) {
         $text += "Se bloquean $(Join-JuicerShieldNames $names)."
         if ($whole.Count -gt 0) {
@@ -967,8 +976,14 @@ function Get-JuicerShieldBlockNotice {
 
 # A site as typed or pasted (a name, an address, a link) into the names the
 # hosts file needs: the site and its www, in ASCII. Nothing for what is not
-# the name of a site.
+# the name of a site. A link of Google's and the like, that only leads to
+# another page, is that other page.
 function ConvertTo-JuicerBlockHosts {
+    param([string]$Site)
+    ConvertTo-JuicerSiteNames (Expand-JuicerShieldLink $Site)
+}
+
+function ConvertTo-JuicerSiteNames {
     param([string]$Site)
     $s = ([string]$Site).Trim().ToLowerInvariant()
     $s = $s -replace '^[a-z][a-z0-9+.-]*://', ''
@@ -978,10 +993,73 @@ function ConvertTo-JuicerBlockHosts {
     if ($s.StartsWith('*.')) { $s = $s.Substring(2) }
     if (-not $s) { return }
     try { $s = (New-Object Globalization.IdnMapping).GetAscii($s) } catch { return }
-    if ($s -notmatch '^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$') { return }
+    if ($s -notmatch $script:ShieldNameRule) { return }
     $base = $s -replace '^www\.', ''
     $base
     "www.$base"
+}
+
+# The host and the path of an address as pasted, lower case and without www:
+# @{ Host; Path; Query }, or null when it is only a name.
+function Split-JuicerShieldLink {
+    param([string]$Text)
+    if (([string]$Text).Trim() -notmatch '^(?:https?://)?(?:www\.)?(?<site>[^/?#@:\s]+)(?::\d+)?(?<path>/[^?#\s]*)?(?:\?(?<query>[^#\s]*))?') { return $null }
+    if (-not $Matches['path'] -and -not $Matches['query']) { return $null }
+    @{ Host = $Matches['site'].ToLowerInvariant(); Path = ([string]$Matches['path']).ToLowerInvariant(); Query = [string]$Matches['query'] }
+}
+
+# The links that only lead to another page, and where in them that page is. Copied from the results
+# of a search or from a social network, blocking their site would close Google and not the page.
+$script:ShieldRedirects = @(
+    @{ Site = '^google\.[a-z]{2,3}(\.[a-z]{2})?$'; Path = '^/(url|imgres)$'; Names = @('q', 'url', 'imgrefurl') }
+    @{ Site = '^duckduckgo\.com$'; Path = '^/l/?$'; Names = @('uddg') }
+    @{ Site = '^(l|lm)\.facebook\.com$|^l\.instagram\.com$'; Path = '^/'; Names = @('u') }
+    @{ Site = '^out\.reddit\.com$'; Path = '^/'; Names = @('url') }
+)
+
+# The address one of those links leads to, or the text as it is. Once: what is inside is not opened too.
+function Expand-JuicerShieldLink {
+    param([string]$Text)
+    $link = Split-JuicerShieldLink $Text
+    if (-not $link) { return $Text }
+    foreach ($r in $script:ShieldRedirects) {
+        if ($link.Host -notmatch $r.Site -or $link.Path -notmatch $r.Path) { continue }
+        foreach ($name in $r.Names) {
+            foreach ($pair in $link.Query.Split('&')) {
+                $p = $pair.Split([char[]]'=', 2)
+                if ($p.Count -ne 2 -or $p[0] -ne $name) { continue }
+                $target = [Uri]::UnescapeDataString($p[1])
+                if ($target -match '^https?://' -and @(ConvertTo-JuicerSiteNames $target).Count -gt 0) { return $target }
+            }
+        }
+    }
+    $Text
+}
+
+# Whether it is a page of Google's itself, and not the one that was found with it.
+function Test-JuicerShieldSearchLink {
+    param([string]$Text)
+    if ((Expand-JuicerShieldLink $Text) -cne $Text) { return $false }
+    $link = Split-JuicerShieldLink $Text
+    [bool]($link -and $link.Host -match '^google\.[a-z]{2,3}(\.[a-z]{2})?$' -and $link.Path -match '^/(search|amp|url|imgres)(/|$)')
+}
+
+# Names that hold up something else, and what is lost with them. Blocking them is not refused:
+# it is said, because it is for good. Matched against the name without its www.
+$script:ShieldEssential = @(
+    @{ Like = '^google\.[a-z.]+$'; Loss = 'te quedas sin el buscador de Google en este PC' }
+    @{ Like = '(^|\.)(live|microsoft|microsoftonline|windows|office)\.com$'; Loss = 'pueden dejar de funcionar el inicio de sesión de Microsoft, Xbox, OneDrive o partes de Windows' }
+    @{ Like = '^(api\.)?github\.com$|(^|\.)githubusercontent\.com$'; Loss = 'Win Juicer no podrá actualizarse' }
+    @{ Like = '(^|\.)(steampowered|steamcommunity)\.com$'; Loss = 'Steam puede dejar de funcionar bien' }
+    @{ Like = '^(apple|icloud|amazon|cloudflare)\.com$'; Loss = 'muchas webs y apps dependen de esa web' }
+)
+
+# What is lost by blocking a site as typed, or ''.
+function Get-JuicerShieldLoss {
+    param([string]$Site)
+    $name = @(ConvertTo-JuicerBlockHosts $Site)[0]
+    if ($name) { foreach ($e in $script:ShieldEssential) { if ($name -match $e.Like) { return $e.Loss } } }
+    ''
 }
 
 # Adds names to the hosts' list and domains to the browsers' one, and says
@@ -1125,9 +1203,64 @@ function Repair-JuicerShieldUrlRules {
 
 # --- Putting it in place ----------------------------------------------------------------
 
-# The filtered DNS on every adapter, and only where it is not.
+# What an adapter did not take, so that it is not asked again on every round: each
+# time resets its DNS and empties the cache. Two lists of 'guid|servers|date':
+# DnsSinIpv6, the filter's IPv6 addresses did not stay, tried again after a day (with
+# them goes what the adapter has instead: if that changes, it is tried at once);
+# DnsNoTomado, Windows uses other servers with the filter's in place, after six
+# hours. With other servers, or once the time is up, it counts as never tried.
+$script:ShieldDnsWait = @{ DnsSinIpv6 = 24; DnsNoTomado = 6 }
+
+# What there is noted of an adapter with these servers: '' (nothing), 'Vieja' or 'Fresca'.
+function Get-JuicerShieldDnsMark {
+    param([string]$Mark, [string]$Guid, [string[]]$Servers, [datetime]$Now = (Get-Date))
+    $v = Read-JuicerReg $script:ShieldKey $Mark
+    foreach ($line in @(if ($v) { $v.Value })) {
+        $p = ([string]$line).Split('|')
+        if ($p.Count -ne 3 -or $p[0] -ne $Guid -or $p[1] -ne ($Servers -join ',')) { continue }
+        $when = ConvertTo-JuicerShieldDate $p[2]
+        # A clock set back would make it last for ever.
+        if ($null -eq $when -or $when -gt $Now -or ($Now - $when).TotalHours -ge $script:ShieldDnsWait[$Mark]) { return 'Vieja' }
+        return 'Fresca'
+    }
+    ''
+}
+
+# Notes an adapter in one of those lists (On), or takes it out of it.
+function Update-JuicerShieldDnsMark {
+    param([string]$Mark, [string]$Guid, [string[]]$Servers, [bool]$On, [datetime]$Now = (Get-Date))
+    $v = Read-JuicerReg $script:ShieldKey $Mark
+    $had = @(if ($v) { $v.Value | Where-Object { $_ } })
+    $list = @($had | Where-Object { ([string]$_).Split('|')[0] -ne $Guid })
+    if ($On) { $list += "$Guid|$($Servers -join ',')|$($Now.ToString('s', [Globalization.CultureInfo]::InvariantCulture))" }
+    if ($list.Count -eq 0) {
+        if ($v) { Remove-JuicerReg $script:ShieldKey $Mark }
+    } elseif (($list -join ' ') -ne ($had -join ' ')) {
+        Write-JuicerReg $script:ShieldKey $Mark 'MultiString' $list
+    }
+}
+
+# Whether Windows is using other servers than the filter's on an adapter that has
+# them: Windows can keep a DNS for an adapter in more than one place, and the one it
+# really uses is what counts. $false when it cannot be read or there are none in use.
+function Test-JuicerShieldDnsOther {
+    param([hashtable]$Adapter, [hashtable]$Dns, [bool]$Ipv6)
+    $b = Get-JuicerBackend
+    if (-not $b.DnsInUse -or $Adapter.Up -eq $false) { return $false }
+    $use = $null
+    try { $use = & $b.DnsInUse $Adapter.Guid } catch { Write-JuicerLog "Protección: sin leer el DNS que usa $($Adapter.Name): $_" }
+    if (-not $use) { return $false }
+    $v4 = @($use.V4 | Where-Object { $_ })
+    # fec0:0:0:ffff::1 and the like: what Windows shows when there is no IPv6 DNS at all.
+    $v6 = @($use.V6 | Where-Object { $_ -and $_ -notlike 'fec0:*' })
+    if ($v4.Count -gt 0 -and -not (Test-JuicerIpListEqual $v4 $Dns.V4)) { return $true }
+    $Ipv6 -and $v6.Count -gt 0 -and -not (Test-JuicerIpListEqual $v6 $Dns.V6)
+}
+
+# The filtered DNS on every adapter, and only where it is not. What was set is read
+# again: an adapter that does not take a part of it is noted and left for later.
 function Repair-JuicerShieldDns {
-    param([int]$Level = (Get-JuicerShieldLevel))
+    param([int]$Level = (Get-JuicerShieldLevel), [datetime]$Now = (Get-Date))
     $b = Get-JuicerBackend
     $key = Select-JuicerShieldDns $Level
     $dns = $script:ShieldDns[$key]
@@ -1136,14 +1269,49 @@ function Repair-JuicerShieldDns {
     foreach ($a in (Get-JuicerShieldAdapters)) {
         $has = Get-JuicerDnsServers $a.Guid
         $v6 = $a.Ipv6 -ne $false
-        if ((Test-JuicerIpListEqual $has.V4 $dns.V4) -and (-not $v6 -or (Test-JuicerIpListEqual $has.V6 $dns.V6))) { continue }
+        $all = @($dns.V4) + @($dns.V6)
+        $v4ok = Test-JuicerIpListEqual $has.V4 $dns.V4
+        $v6ok = -not $v6 -or (Test-JuicerIpListEqual $has.V6 $dns.V6)
+        $noV6 = Get-JuicerShieldDnsMark 'DnsSinIpv6' $a.Guid ($all + '+' + $has.V6) $Now
+        $written = $v4ok -and ($v6ok -or $noV6 -eq 'Fresca')
+        if ($written) {
+            if ($v6ok) { Update-JuicerShieldDnsMark 'DnsSinIpv6' $a.Guid $all $false $Now }
+            $other = Test-JuicerShieldDnsOther $a $dns ($v6 -and $v6ok)
+            $noted = Get-JuicerShieldDnsMark 'DnsNoTomado' $a.Guid $all $Now
+            if (-not $other) {
+                if ($noted) { Update-JuicerShieldDnsMark 'DnsNoTomado' $a.Guid $all $false $Now }
+                continue
+            }
+            if ($noted -eq 'Fresca') { continue }
+        }
+        $failed = $false
         try {
-            & $b.DnsSet $a.Guid $dns.V4 $(if ($v6) { $dns.V6 } else { @() })
+            # With only the IPv6 ones missing it does not start by clearing the others. Unless there
+            # are somebody else's: those have to go, also when this adapter takes none of ours.
+            & $b.DnsSet $a.Guid $dns.V4 $(if ($v6) { $dns.V6 } else { @() }) -Keep:($v4ok -and -not $written -and $has.V6.Count -eq 0)
         } catch {
             # An adapter that will not take the IPv6 ones gets the IPv4 ones.
-            try { & $b.DnsSet $a.Guid $dns.V4 @() } catch { Write-JuicerLog "Protección: no se pudo poner el DNS en $($a.Name): $_"; continue }
+            Write-JuicerLog "Protección: $($a.Name) no admite el DNS entero: $_"
+            $left = Get-JuicerDnsServers $a.Guid
+            if (-not (Test-JuicerIpListEqual $left.V4 $dns.V4) -or $left.V6.Count -gt 0) {
+                try { & $b.DnsSet $a.Guid $dns.V4 @() } catch { Write-JuicerLog "Protección: no se pudo poner el DNS en $($a.Name): $_"; $failed = $true }
+            }
         }
-        "DNS filtrado ($($dns.Title)) en $($a.Name)"
+        if ($failed) { continue }
+        $got = Get-JuicerDnsServers $a.Guid
+        # Somebody else's IPv6 ones gone is something put right too, although ours did not stay.
+        $put = -not $v4ok -or ($has.V6.Count -gt 0 -and $got.V6.Count -eq 0)
+        if (Test-JuicerIpListEqual $got.V4 $dns.V4) {
+            $gotV6 = -not $v6 -or (Test-JuicerIpListEqual $got.V6 $dns.V6)
+            if ($gotV6 -and -not $v6ok) { $put = $true }
+            Update-JuicerShieldDnsMark 'DnsSinIpv6' $a.Guid ($all + '+' + $got.V6) (-not $gotV6) $Now
+            if (-not $gotV6 -and -not $noV6) { Write-JuicerLog "Protección: $($a.Name) no se queda con el DNS filtrado por IPv6; por IPv4 sí. Se vuelve a intentar mañana" }
+            $other = Test-JuicerShieldDnsOther $a $dns ($v6 -and $gotV6)
+            Update-JuicerShieldDnsMark 'DnsNoTomado' $a.Guid $all $other $Now
+            if ($other) { Write-JuicerLog "Protección: el DNS filtrado está puesto en $($a.Name), pero Windows usa otro. Se vuelve a intentar en unas horas" }
+            elseif ($written) { $put = $true }
+        }
+        if ($put) { "DNS filtrado ($($dns.Title)) en $($a.Name)" }
     }
 }
 
@@ -1161,13 +1329,16 @@ function Repair-JuicerShield {
     if ($b.FwRules) {
         try { foreach ($x in @(Repair-JuicerShieldFirewall $level)) { [void]$fixed.Add($x) } } catch { Write-JuicerLog "Protección: cortafuegos: $_" }
     }
+    # Only what the browsers read counts for them: what Windows' search gets when somebody new signs in
+    # does not make the open ones old.
     $policies = 0
-    foreach ($p in @(Get-JuicerShieldPolicies $level) + @(Get-JuicerShieldUserPolicies)) {
+    $users = @(Get-JuicerShieldUserPolicies)
+    foreach ($p in @(Get-JuicerShieldPolicies $level) + $users) {
         try {
             if (Test-JuicerAction $p) { continue }
             Invoke-JuicerAction $p @{}
             [void]$fixed.Add($p.Label)
-            $policies++
+            if ($p.Path -notlike 'HKU\*') { $policies++ }
         } catch {
             Write-JuicerLog "Protección: no se pudo poner «$($p.Label)»: $_"
         }
@@ -1186,16 +1357,7 @@ function Repair-JuicerShield {
         try { foreach ($x in @(Repair-JuicerShieldHosts)) { [void]$fixed.Add($x) } } catch { Write-JuicerLog "Protección: archivo hosts: $_" }
     }
     if ($b.Name -eq 'Windows') {
-        try {
-            $v = Read-JuicerReg $script:ShieldKey 'Tarea'
-            if (-not (Test-JuicerShieldTask) -or -not $v -or [int]$v.Value -lt $script:ShieldTaskVersion) {
-                Register-JuicerShieldTask
-                Write-JuicerReg $script:ShieldKey 'Tarea' 'DWord' $script:ShieldTaskVersion
-                [void]$fixed.Add('La tarea que la mantiene')
-            }
-        } catch {
-            Write-JuicerLog "Protección: no se pudo crear su tarea: $_"
-        }
+        try { foreach ($x in @(Repair-JuicerShieldTask)) { [void]$fixed.Add($x) } } catch { Write-JuicerLog "Protección: no se pudo crear su tarea: $_" }
     }
     $list = @($fixed | Select-Object -Unique)
     if ($list.Count -gt 0) {
@@ -1203,6 +1365,7 @@ function Repair-JuicerShield {
         if ($b.DnsFlush) { try { & $b.DnsFlush } catch { Write-JuicerLog "Protección: no se pudo vaciar la caché de DNS: $_" } }
         Write-JuicerLog ('Protección puesta al día: ' + ($list -join '; '))
     }
+    Write-JuicerShieldWitness
     $list
 }
 
@@ -1230,18 +1393,196 @@ function Invoke-JuicerShieldUpkeep {
     $all | Select-Object -Unique
 }
 
+# --- Going back to how Windows was before ------------------------------------------------
+#
+# Restoring Windows to an earlier point replaces the registry, where all of it is
+# noted: it would be gone without a word. So the level, the date and the sites are
+# also kept in a file next to the journal, where only an administrator can write.
+# With that, whoever opens Win Juicer is told and offered to put it back. It is
+# never put back on its own, and the protection never depends on this file.
+
+function Get-JuicerShieldWitnessPath { Join-Path (Get-JuicerHome) 'proteccion.json' }
+
+# Written only when it says something else: this runs on every round.
+function Write-JuicerShieldWitness {
+    try {
+        if (-not (Test-JuicerShield)) { return }
+        $since = Read-JuicerReg $script:ShieldKey 'Desde'
+        $text = ConvertTo-JuicerJson @{
+            Version = 1; Level = (Get-JuicerShieldLevel); Since = $(if ($since) { [string]$since.Value } else { '' })
+            Blocked = @(Get-JuicerShieldBlocked | Sort-Object); Whole = @(Get-JuicerShieldWholeSites | Sort-Object)
+        }
+        $path = Get-JuicerShieldWitnessPath
+        if ((Test-Path -LiteralPath $path) -and (Read-JuicerText $path) -ceq $text) { return }
+        Write-JuicerTextAtomic $path $text
+    } catch {
+        Write-JuicerLog "Protección: no se pudo guardar cómo está puesta: $_"
+    }
+}
+
+# The protection this PC had and has no more: @{ Level; Since; Blocked; Whole }, or null: it is on, it
+# never was, or what is kept cannot be trusted.
+function Get-JuicerShieldLost {
+    try {
+        if (Test-JuicerShield) { return $null }
+        $path = Get-JuicerShieldWitnessPath
+        if (-not (Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -gt 1048576) { return $null }
+        $w = ConvertTo-JuicerHashtable ((Read-JuicerText $path) | ConvertFrom-Json)
+        if ($w -isnot [hashtable] -or [string]$w.Level -notin '1', '2') { return $null }
+        # PowerShell 7 makes a date of it; Windows PowerShell leaves the text.
+        $when = if ($w.Since -is [datetime]) { $w.Since } else { ConvertTo-JuicerShieldDate ([string]$w.Since) }
+        if ($null -eq $when) { return $null }
+        $names = @($w.Blocked | Where-Object { $_ -is [string] -and $_ -cmatch $script:ShieldNameRule })
+        if ($names.Count -gt 3000) { return $null }
+        $whole = @($w.Whole | Where-Object { $_ -is [string] -and (Get-JuicerShieldSiteDomain $_) -ceq $_ })
+        @{ Level = [int]$w.Level; Since = $when.ToString('s', [Globalization.CultureInfo]::InvariantCulture); Blocked = $names; Whole = $whole }
+    } catch {
+        Write-JuicerLog "Protección: no se pudo leer cómo estaba puesta: $_"
+        $null
+    }
+}
+
+# What the window, the console and the command line say about it. '' without one.
+function Get-JuicerShieldLostText {
+    param([hashtable]$Lost)
+    if (-not $Lost) { return '' }
+    $level = $script:ShieldLevels[[int]$Lost.Level].Title.ToLowerInvariant()
+    "Tenías puesta la protección ($level, desde el $(Format-JuicerReleaseDate (ConvertTo-JuicerShieldDate $Lost.Since))) y ya no está. Suele pasar al restaurar Windows a un punto anterior."
+}
+
+# Puts it back as it was: its level, its sites and the day it was turned on. For after the
+# same look at the network and the same question as turning it on: it is for good again.
+function Restore-JuicerShieldLost {
+    $lost = Get-JuicerShieldLost
+    if (-not $lost) { throw 'No hay ninguna protección que volver a poner.' }
+    Enable-JuicerShield -Level $lost.Level
+}
+
 # --- Checking that it works ------------------------------------------------------------
 
+# A text name of CleanBrowsing's that says who has answered, to tell its filter from
+# a network that answers in its place:
+# https://cleanbrowsing.org/support/troubleshooting/firewall-dns-requirements
+$script:ShieldTextName = 'iptest.whois.dnscontest.cleanbrowsing.org'
+# Another one, which names it («CleanBrowsing: dns-edge-…»): asked before saying that it is somebody
+# else, because nowhere is it written that the first one always does.
+$script:ShieldTextPlace = 'mylocation.whois.dnscontest.cleanbrowsing.org'
+
+# Whether it is CleanBrowsing who answers at its addresses: $true, $false (somebody
+# else does) or $null (it cannot be told, or the filter in use is another one).
+function Test-JuicerShieldRealFilter {
+    param([string]$Key)
+    $b = Get-JuicerBackend
+    if ($Key -notlike 'CleanBrowsing*' -or -not $b.DnsText) { return $null }
+    foreach ($ip in $script:ShieldDns[$Key].V4) {
+        $said = $false
+        foreach ($name in $script:ShieldTextName, $script:ShieldTextPlace) {
+            $r = $null
+            try { $r = & $b.DnsText $name $ip } catch { Write-JuicerLog "Protección: sin saber quién contesta en ${ip}: $_" }
+            $texts = @(if ($r) { $r.Texts | Where-Object { $_ } })
+            if (($texts -join ' ') -match 'cleanbrowsing') { return $true }
+            if ($texts.Count -eq 0) { break }
+            $said = $true
+        }
+        if ($said) { return $false }
+    }
+    $null
+}
+
+# With a connection but no answer from anybody: whether this network keeps the filter's DNS in
+# ('RedCierra': the same machines, or the spare one, can be reached by the web's port, which no rule of
+# ours closes), goes nowhere ('NoSe': only the router answers) or there is none ('SinRed').
+function Get-JuicerShieldNetState {
+    param([hashtable]$Route, [int]$Level = (Get-JuicerShieldLevel))
+    $b = Get-JuicerBackend
+    $list = $script:ShieldLevels[$Level].Dns
+    # Both use 443 for DNS over HTTPS: the filter's two, and one of Cloudflare's for families
+    # (https://developers.cloudflare.com/1.1.1.1/setup/).
+    foreach ($ip in @($script:ShieldDns[$list[0]].V4) + @($script:ShieldDns[$list[-1]].V4[0])) {
+        if ($b.TcpConnectTime -and $null -ne (& $b.TcpConnectTime $ip 443 1500)) { return 'RedCierra' }
+    }
+    $gateway = [string]$Route.Gateway
+    if ($gateway -and $gateway -notin '0.0.0.0', '::' -and $b.PingSeries) {
+        $times = & $b.PingSeries $gateway 3 200 3000
+        if (@($times | Where-Object { $null -ne $_ }).Count -gt 0) { return 'NoSe' }
+    }
+    'SinRed'
+}
+
+# Each piece looked at on its own: @{ Part; Name; Ok; Title; Detail }. Ok is $true, $false (it is not as it
+# should be) or $null (somebody else's). It only reads: nothing is asked of the network, written or put back.
+function Get-JuicerShieldParts {
+    param([int]$Level = (Get-JuicerShieldLevel))
+    $b = Get-JuicerBackend
+    $new = { param($Part, $Name) @{ Part = $Part; Name = $Name; Ok = $true; Title = ''; Detail = '' } }
+    $task = Get-JuicerShieldTaskState
+    $kept = $task.Exists -and $task.Enabled -and $task.Points
+    # Who puts it back, if somebody does.
+    $soon = if ($kept) { 'La tarea de la protección lo vuelve a poner sola en unos minutos. Si sigue igual, otro programa lo está cambiando.' } else { 'Se arregla al abrir Win Juicer. Si ya lo tienes abierto, ciérralo y vuelve a abrirlo.' }
+
+    $dns = & $new 'Dns' 'DNS'
+    $want = $script:ShieldDns[(Get-JuicerShieldProvider $Level)].V4
+    $bare = @(Get-JuicerShieldAdapters | Where-Object { $_.Up -ne $false -and -not (Test-JuicerIpListEqual (Get-JuicerDnsServers $_.Guid).V4 $want) } | ForEach-Object { $_.Name })
+    if ($bare.Count -gt 0) { $dns.Ok = $false; $dns.Title = "Falta el DNS filtrado en $(Join-JuicerShieldNames $bare)"; $dns.Detail = $soon }
+    $dns
+
+    if ($b.FwRules) {
+        $fw = & $new 'Cortafuegos' 'cortafuegos'
+        $state = & $b.FwState
+        $off = @($state.Off | Where-Object { $_ })
+        if ($state.ThirdParty -and $off.Count -gt 0) {
+            $fw.Ok = $null
+            $fw.Title = 'El cortafuegos lo lleva otro programa'
+            $fw.Detail = 'Sus bloqueos no los pone Win Juicer.'
+        } else {
+            $rules = @(Get-JuicerShieldFwRules $Level)
+            $have = @{}
+            foreach ($r in (& $b.FwRules @($rules | ForEach-Object { $_.Name }))) { if ($r) { $have[$r.Name] = $r } }
+            $bad = @($rules | Where-Object { -not (Test-JuicerShieldFwRule $_ $have[$_.Name]) })
+            if ($off.Count -gt 0) { $fw.Title = 'El cortafuegos de Windows está apagado' } elseif ($bad.Count -gt 0) { $fw.Title = 'Al cortafuegos le falta alguno de los bloqueos de la protección' }
+            if ($fw.Title) { $fw.Ok = $false; $fw.Detail = $soon }
+        }
+        $fw
+    }
+
+    $rules = & $new 'Navegadores' 'navegadores'
+    $names = @(Get-JuicerShieldPolicies $Level | Where-Object { -not (Test-JuicerAction $_) } | ForEach-Object { ([string]$_.Label).Split(':')[0] } | Select-Object -Unique)
+    if ($names.Count -gt 0) { $rules.Ok = $false; $rules.Title = "En $(Join-JuicerShieldNames $names) falta alguna regla de la protección"; $rules.Detail = $soon }
+    $rules
+
+    if ($b.HostsRead) {
+        $file = & $new 'Hosts' 'archivo hosts'
+        $there = @{}
+        foreach ($line in @(([string](& $b.HostsRead)) -split "`r?`n")) {
+            $e = ConvertFrom-JuicerHostsLine $line
+            if ($e -and $e.Ip -eq '0.0.0.0') { foreach ($n in $e.Names) { $there[$n] = $true } }
+        }
+        $gone = @(@($script:ShieldBypassHosts) + @($script:ShieldDohHosts) + @(Get-JuicerShieldBlocked) | Where-Object { $_ -and -not $there.ContainsKey($_) })
+        if ($gone.Count -gt 0) { $file.Ok = $false; $file.Title = 'Al archivo hosts le falta alguno de los nombres que bloquea'; $file.Detail = $soon }
+        $file
+    }
+
+    $own = & $new 'Tarea' 'su tarea'
+    if (-not $kept) {
+        $own.Ok = $false
+        $own.Title = if (-not $task.Exists) { 'Falta la tarea que mantiene la protección' } elseif (-not $task.Enabled) { 'La tarea que mantiene la protección está desactivada' } else { 'La tarea que mantiene la protección no apunta a Win Juicer' }
+        $own.Detail = 'Se arregla al abrir Win Juicer. Si ya lo tienes abierto, ciérralo y vuelve a abrirlo.'
+    }
+    $own
+}
+
 # Whether the protection actually filters on this PC, as a list of
-# @{ Ok; Title; Detail; Key }: Ok is $true, $false (that is why it fails) or $null
+# @{ Ok; Title; Detail; Key; End }: Ok is $true, $false (that is why it fails) or $null
 # (could not tell). It looks at the way traffic really leaves, asks Windows for
 # a name every filter blocks (Key 'Prueba') and for Google's (Key 'Busqueda'),
-# compares the lists of blocked sites, and lists the browsers opened before the
-# rules. What the list says as a whole is Get-JuicerShieldVerdict's to tell.
+# looks at each piece (Key 'Piezas'), compares the lists of blocked sites, and
+# lists the browsers opened before the rules. End: what to finish with instead of
+# the usual, when nothing could be proven. What the list says as a whole is
+# Get-JuicerShieldVerdict's to tell.
 function Get-JuicerShieldCheck {
     $b = Get-JuicerBackend
     $out = New-Object System.Collections.ArrayList
-    $add = { param($Ok, $Title, $Detail = '', $Key = '') [void]$out.Add(@{ Ok = $Ok; Title = $Title; Detail = $Detail; Key = $Key }) }
+    $add = { param($Ok, $Title, $Detail = '', $Key = '', $End = '') [void]$out.Add(@{ Ok = $Ok; Title = $Title; Detail = $Detail; Key = $Key; End = $End }) }
     if (-not (Test-JuicerShield)) {
         & $add $false 'La protección no está activada' 'Actívala primero.'
         return $out.ToArray()
@@ -1254,8 +1595,8 @@ function Get-JuicerShieldCheck {
         & $add $null 'Sin conexión a internet ahora mismo' 'Conéctate y vuelve a comprobarlo.'
     } else {
         # IPv6 can leave by another adapter: a VPN that only takes IPv4, or the other way round.
-        $ways = @(@{ Route = $route; By = 'Tu conexión' })
-        if ($route.Ipv6) { $ways += @{ Route = $route.Ipv6; By = 'Tu conexión por IPv6' } }
+        $ways = @(@{ Route = $route; By = 'Tu conexión'; Family = 'V4' })
+        if ($route.Ipv6) { $ways += @{ Route = $route.Ipv6; By = 'Tu conexión por IPv6'; Family = 'V6' } }
         foreach ($way in $ways) {
             $via = $way.Route
             $servers = @($via.Servers | Where-Object { $_ })
@@ -1266,24 +1607,44 @@ function Get-JuicerShieldCheck {
                 $dns = if ($other.Count -gt 0) { $other -join ', ' } else { 'su propio DNS' }
                 $desc = if ($via.Description) { " ($($via.Description))" } else { '' }
                 & $add $false "$($way.By) sale por «$($via.Name)», un adaptador virtual sin el DNS filtrado" "Es una VPN o un adaptador de Hyper-V$desc, y usa $dns. Mientras salgas por ahí, nada se filtra. Desconecta la VPN, o, si es Hyper-V, quita el conmutador virtual externo."
+            } elseif ($other.Count -gt 0 -and $via.Guid -and (Test-JuicerIpListEqual (Get-JuicerDnsServers $via.Guid)[$way.Family] $script:ShieldDns[(Get-JuicerShieldProvider)][$way.Family])) {
+                # Its own is in place, and Windows uses another one all the same: nothing will correct it by itself.
+                & $add $false "$($way.By) ($($via.Name)) no usa el DNS filtrado" "Windows sigue usando $($other -join ', ') en esta conexión aunque la protección ya ha puesto el suyo. Reinicia el PC; si sigue igual, mira si un programa de VPN o de red lo cambia." 'Dns'
             } else {
-                & $add $false "$($way.By) ($($via.Name)) no usa el DNS filtrado" ('Usa ' + $(if ($other.Count -gt 0) { $other -join ', ' } else { 'uno que no se pudo leer' }) + '. La tarea de la protección lo corrige sola; si vuelve a pasar, otro programa está cambiando el DNS.')
+                & $add $false "$($way.By) ($($via.Name)) no usa el DNS filtrado" ('Usa ' + $(if ($other.Count -gt 0) { $other -join ', ' } else { 'uno que no se pudo leer' }) + '. La tarea de la protección lo corrige sola; si vuelve a pasar, otro programa está cambiando el DNS.') 'Dns'
             }
         }
     }
 
+    $answered = $false
     if ($b.ResolveName) {
         $probe = $script:ShieldProbeName
-        $filter = $script:ShieldDns[(Select-JuicerShieldDns)].V4[0]
+        $key = Select-JuicerShieldDns
+        $filter = $script:ShieldDns[$key].V4[0]
         $viaFilter = & $b.ResolveName $probe $filter
         $viaWindows = & $b.ResolveName $probe ''
         $filterBlocks = @($viaFilter.Ips | Where-Object { Test-JuicerPublicIp $_ }).Count -eq 0
-        $leak = @($viaWindows.Ips | Where-Object { (Test-JuicerPublicIp $_) -and @($viaFilter.Ips) -notcontains $_ })
+        $open = @($viaWindows.Ips | Where-Object { Test-JuicerPublicIp $_ })
         # «No such name» is how the filter blocks; any other error is no answer, and proves nothing.
         $windowsSilent = $viaWindows.Error -and -not $viaWindows.NxDomain
         $filterSilent = $viaFilter.Error -and -not $viaFilter.NxDomain
-        if ($leak.Count -gt 0) {
-            & $add $false "Windows todavía abre $probe ($($leak -join ', '))" 'El DNS de esta conexión no es el filtrado (mira el punto anterior), o algo responde por él.' 'Prueba'
+        $answered = -not ($windowsSilent -and $filterSilent)
+        if ($open.Count -gt 0) {
+            # That it opens is a fact. What is at the filter's address decides what to say of it: what
+            # blocks it there leaves the connection's DNS as the reason; what does not may not be the filter.
+            $why = if ($filterSilent -or $filterBlocks) { 'El DNS de esta conexión no es el filtrado (mira el punto anterior), o algo responde por él.' }
+            elseif ((Test-JuicerShieldRealFilter $key) -eq $false) { 'Parece que en esta red contesta otro en lugar del filtro: puede que tu operador o tu router se queden con las preguntas de DNS. Mira si tu router tiene una opción de DNS, «DNS seguro» o control parental que obligue a usar el suyo, o pregunta a tu operador cómo quitarlo.' }
+            else { 'El filtro no la ha bloqueado. Vuelve a comprobarlo en unos minutos; si sigue igual, puede que tu red conteste en su lugar.' }
+            & $add $false "Windows todavía abre $probe ($($open -join ', '))" $why 'Prueba'
+        } elseif ($windowsSilent -and $filterSilent -and $route) {
+            $net = Get-JuicerShieldNetState $route
+            $here = $script:ShieldDns[$script:ShieldLevels[(Get-JuicerShieldLevel)].Dns[0]].V4 -join ' y '
+            $why = switch ($net) {
+                'RedCierra' { "Esta red no parece dejar salir al DNS del filtro. Por eso aquí no se abren webs; no es una avería, y en otra red volverá a funcionar solo. Prueba con los datos del móvil (compartir internet) o pregunta en recepción si pueden permitir $here." }
+                'NoSe' { 'Estás conectado, pero no se llega a internet. Si es un wifi con página de acceso, puede que con la protección no se abra. Usa los datos del móvil.' }
+                default { 'Puede que ahora no haya conexión.' }
+            }
+            & $add $null 'No se pudo hacer la prueba con una web para adultos' $why 'Prueba' $(if ($net -ne 'SinRed') { 'La protección sigue puesta. Aquí manda la red.' } else { '' })
         } elseif ($windowsSilent -or $filterSilent) {
             $why = if ($windowsSilent -and $filterSilent) { 'Puede que ahora no haya conexión.' }
             elseif ($filterSilent) { 'El servidor del filtro no ha contestado.' } else { 'Windows no ha tenido respuesta de su DNS.' }
@@ -1305,6 +1666,28 @@ function Get-JuicerShieldCheck {
             & $add $true 'La búsqueda segura de Google la pone el DNS en todos los navegadores' '' 'Busqueda'
         } else {
             & $add $null 'Google no sale con su búsqueda segura por el DNS' 'En Chrome, Edge y Brave la obliga su regla; en otros navegadores, ahora mismo no.' 'Busqueda'
+        }
+    }
+
+    # Every piece, in one line when they are all in place. The DNS, only if nothing was wrong with it above.
+    $parts = @()
+    try { $parts = @(Get-JuicerShieldParts) } catch { Write-JuicerLog "Protección: sin mirar sus piezas: $_"; & $add $null 'No se han podido mirar todas las piezas de la protección' '' 'Piezas' }
+    $all = $parts.Count
+    if (@($out | Where-Object { $_.Ok -eq $false -and $_.Key -eq 'Dns' }).Count -gt 0) { $parts = @($parts | Where-Object { $_.Part -ne 'Dns' }) }
+    foreach ($p in @($parts | Where-Object { $_.Ok -ne $true })) { & $add $p.Ok $p.Title $p.Detail 'Piezas' }
+    $good = @($parts | Where-Object { $_.Ok -eq $true } | ForEach-Object { $_.Name })
+    if ($good.Count -gt 1 -and @($parts | Where-Object { $_.Ok -eq $false }).Count -eq 0) {
+        $what = if ($good.Count -eq $all) { 'Todas sus piezas están en su sitio' } else { 'Las demás piezas están en su sitio' }
+        & $add $true "${what}: $(Join-JuicerShieldNames $good)" '' 'Piezas'
+    }
+    # The proof of the firewall: a DNS without a filter must not answer in this PC. That it says nothing
+    # proves nothing, so only an answer is told; and only when the others have answered.
+    $wall = @($parts | Where-Object { $_.Part -eq 'Cortafuegos' })
+    if ($answered -and $wall.Count -gt 0 -and $wall[0].Ok -ne $false) {
+        $free = & $b.ResolveName $script:ShieldProbeName '8.8.8.8'
+        if (@($free.Ips | Where-Object { Test-JuicerPublicIp $_ }).Count -gt 0) {
+            $ok = if ($null -eq $wall[0].Ok) { $null } else { $false }
+            & $add $ok 'Un DNS sin filtro contesta en este PC' $(if ($null -eq $ok) { 'Lo tendría que cortar el cortafuegos, y aquí lo lleva otro programa.' } else { 'El cortafuegos no lo está cortando, aunque sus bloqueos están puestos. Reinicia el PC y vuelve a comprobarlo.' }) 'Piezas'
         }
     }
 
@@ -1358,7 +1741,7 @@ function Get-JuicerShieldCheck {
     # Said, not judged: the rules inside each browser are written for the ones Win Juicer knows.
     $bare = @(Get-JuicerShieldOtherBrowsers)
     if ($bare.Count -gt 0) {
-        $list = $bare -join ' y '
+        $list = Join-JuicerShieldNames $bare
         & $add $null "$list, sin las reglas de navegador de Win Juicer" ('Win Juicer no pone reglas propias dentro. El filtro del DNS y el cortafuegos sí ' + $(if ($bare.Count -gt 1) { 'les afectan' } else { 'le afectan' }) + '. No actives en su configuración el «DNS seguro».')
     }
     $out.ToArray()
@@ -1378,17 +1761,38 @@ function Get-JuicerShieldVerdict {
     if (@($list | Where-Object { $_.Key -eq 'Prueba' -and $_.Ok -eq $true }).Count -gt 0) {
         return @{ Ok = $true; Title = 'La protección funciona'; End = 'Si aun así una web carga, cierra el navegador del todo y vuelve a abrirlo.' }
     }
-    @{ Ok = $null; Title = 'No se ha podido comprobar si la protección funciona'; End = 'La protección sigue puesta. Vuelve a comprobarlo en unos minutos.' }
+    $end = @($list | ForEach-Object { [string]$_.End } | Where-Object { $_ })
+    @{ Ok = $null; Title = 'No se ha podido comprobar si la protección funciona'; End = $(if ($end.Count -gt 0) { $end[0] } else { 'La protección sigue puesta. Vuelve a comprobarlo en unos minutos.' }) }
 }
 
-# Installed browsers that get no rules of their own: Opera, Opera GX and Vivaldi.
+# Installed browsers that get no rules of their own: Opera, Opera GX and Vivaldi by the name they
+# install with, and whatever is noted as a browser in Windows, for the whole PC and for each user
+# signed in now: https://learn.microsoft.com/en-us/windows/win32/shell/start-menu-reg
 function Get-JuicerShieldOtherBrowsers {
-    $found = @(foreach ($n in @(Get-JuicerInstalledPrograms)) {
-            if ($n -match '^Opera GX\b') { 'Opera GX' }
-            elseif ($n -match '^Opera( Stable| beta| developer)?( \d|$)') { 'Opera' }
-            elseif ($n -match '^Vivaldi\b') { 'Vivaldi' }
-        })
-    $found | Sort-Object -Unique
+    $tidy = {
+        param($Name)
+        $n = ([string]$Name -replace '[\x00-\x1f\x7f]', ' ' -replace '\s+', ' ').Trim()
+        if ($n -match '^Opera ?GX') { return 'Opera GX' }
+        if ($n -match '^Opera ?(Stable|beta|developer)?( \d|$)') { return 'Opera' }
+        if ($n -match '^Vivaldi\b') { return 'Vivaldi' }
+        if ($n.Length -gt 40) { $n = $n.Substring(0, 40).TrimEnd() }
+        $n
+    }
+    $found = @(foreach ($n in @(Get-JuicerInstalledPrograms)) { if ($n -match '^(Opera|Vivaldi)\b') { $x = & $tidy $n; if ($x -in 'Opera', 'Opera GX', 'Vivaldi') { $x } } })
+    $roots = @('HKLM\SOFTWARE\Clients\StartMenuInternet', 'HKLM\SOFTWARE\WOW6432Node\Clients\StartMenuInternet')
+    foreach ($sid in (Get-JuicerRegChildren 'HKU')) { if ($sid -match '^S-1-5-21-[\d-]+$') { $roots += "HKU\$sid\Software\Clients\StartMenuInternet" } }
+    foreach ($root in $roots) {
+        foreach ($k in (Get-JuicerRegChildren $root)) {
+            # The ones with rules, in any of their channels, and Windows' own old one.
+            if ($k -match '^(Google Chrome|Microsoft Edge|Brave|Firefox[-.]|IEXPLORE)') { continue }
+            $name = Get-JuicerRegString (Read-JuicerReg "$root\$k" '')
+            if (-not $name.Trim() -or $name.StartsWith('@')) { $name = Get-JuicerRegString (Read-JuicerReg "$root\$k\Capabilities" 'ApplicationName') }
+            # «@…» is a reference to a text that only the program has.
+            if (-not $name.Trim() -or $name.StartsWith('@')) { continue }
+            $found += & $tidy $name
+        }
+    }
+    $found | Where-Object { $_ } | Sort-Object -Unique
 }
 
 # Consumer VPNs, by the start of the name they install with. Not the ones that
@@ -1451,9 +1855,20 @@ function Get-JuicerShieldPreflight {
     $items = @()
     $stop = $false
     try {
-        $up = $false
-        foreach ($k in $script:ShieldLevels[$Level].Dns) { if (Test-JuicerShieldDnsUp $k) { $up = $true; break } }
-        if (-not $up) {
+        $up = ''
+        foreach ($k in $script:ShieldLevels[$Level].Dns) { if (Test-JuicerShieldDnsUp $k) { $up = $k; break } }
+        if ($up) {
+            # That something answers there does not make it the filter: a network can keep the questions and
+            # answer them itself. The name every filter blocks tells; who answers is asked only if it opens.
+            $r = & $b.ResolveName $script:ShieldProbeName $script:ShieldDns[$up].V4[0]
+            if (@($r.Ips | Where-Object { Test-JuicerPublicIp $_ }).Count -gt 0) {
+                $real = Test-JuicerShieldRealFilter $up
+                $what = if ($real -eq $false) { 'Parece que en esta red contesta otro en lugar del filtro: si la activas, aquí puede que no bloquee casi nada hasta que lo arregles en el router o con tu operador.' }
+                elseif ($real) { 'En esta prueba el filtro ha contestado, pero no ha bloqueado una web para adultos. Después de activarla, compruébalo otra vez.' }
+                else { 'En esta prueba no se ha bloqueado una web para adultos: puede que en esta red conteste otro en lugar del filtro, y entonces aquí no bloquearía casi nada. Después de activarla, compruébalo.' }
+                $items += @{ Key = 'Interceptado'; Text = $what }
+            }
+        } else {
             # The name Windows itself asks for to know whether there is internet.
             $r = & $b.ResolveName 'www.msftconnecttest.com' ''
             if (@($r.Ips | Where-Object { Test-JuicerPublicIp $_ }).Count -gt 0) {
@@ -1504,14 +1919,22 @@ function Add-JuicerShieldStrictSites {
 # Turns it on, at a level (2, estricta, unless asked otherwise), or raises it:
 # the marks first, so that even a start cut halfway is finished by the task or
 # the next time Win Juicer opens; then every part. There is no function that
-# turns it off or lowers it: that is the point of it.
+# turns it off or lowers it: that is the point of it. Over one that was lost
+# (Get-JuicerShieldLost), from whichever button, its sites and its day come back
+# too: what was blocked for good is not forgotten, nor is it written over.
 function Enable-JuicerShield {
     param([ValidateSet(1, 2)][int]$Level = 2)
     if (-not (Test-JuicerShield)) {
+        $since = (Get-Date).ToString('s', [Globalization.CultureInfo]::InvariantCulture)
+        $lost = Get-JuicerShieldLost
+        if ($lost) {
+            $since = $lost.Since
+            try { [void](Add-JuicerShieldNames $lost.Blocked $lost.Whole) } catch { Write-JuicerLog "Protección: sin los sitios que tenía: $_" }
+        }
         if ($Level -ge 2) { Add-JuicerShieldStrictSites }
         Write-JuicerReg $script:ShieldKey 'Nivel' 'DWord' $Level
         Write-JuicerReg $script:ShieldKey 'Activada' 'DWord' 1
-        Write-JuicerReg $script:ShieldKey 'Desde' 'String' ((Get-Date).ToString('s', [Globalization.CultureInfo]::InvariantCulture))
+        Write-JuicerReg $script:ShieldKey 'Desde' 'String' $since
         Write-JuicerLog "Protección contra contenido adulto activada ($($script:ShieldLevels[$Level].Title.ToLowerInvariant()))"
     } elseif ($Level -gt (Get-JuicerShieldLevel)) {
         Add-JuicerShieldStrictSites
@@ -1521,9 +1944,42 @@ function Enable-JuicerShield {
     @(Repair-JuicerShield)
 }
 
+function Get-JuicerShieldTaskArguments {
+    param([string]$Dir = (Get-JuicerInstallDir))
+    "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$(Join-Path $Dir 'WinJuicer.ps1')`" -ProteccionAdultos Mantener"
+}
+
+# How the task is: @{ Exists; Enabled; Points }. Points: it still runs the
+# protection, and from the copy in Program Files. One question to Windows, because
+# it is asked on every round.
+function Get-JuicerShieldTaskState {
+    $t = & (Get-JuicerBackend).ShieldTaskRead $script:ShieldTask
+    if (-not $t) { return @{ Exists = $false; Enabled = $false; Points = $false } }
+    $does = [string]$t.Arguments
+    $points = $false
+    # Windows PowerShell of 32 bits has another folder for Program Files.
+    foreach ($dir in @((Get-JuicerInstallDir), $(if ($env:ProgramW6432) { Join-Path $env:ProgramW6432 'WinJuicer' })) | Where-Object { $_ }) {
+        if ($does.IndexOf("`"$(Join-Path $dir 'WinJuicer.ps1')`" -ProteccionAdultos Mantener", [StringComparison]::OrdinalIgnoreCase) -ge 0) { $points = $true }
+    }
+    @{ Exists = $true; Enabled = [bool]$t.Enabled; Points = $points }
+}
+
+# Whether it is there, on, and doing its work: one that is switched off keeps nothing.
 function Test-JuicerShieldTask {
     if (-not (Test-JuicerWindows)) { return $false }
-    $null -ne (Get-ScheduledTask -TaskName $script:ShieldTask -ErrorAction SilentlyContinue)
+    $s = Get-JuicerShieldTaskState
+    $s.Exists -and $s.Enabled -and $s.Points
+}
+
+# Made again when it is missing, switched off, pointing somewhere else or of an
+# earlier version. Switched off it cannot run itself: this is for whoever opens Win
+# Juicer.
+function Repair-JuicerShieldTask {
+    $v = Read-JuicerReg $script:ShieldKey 'Tarea'
+    if ((Test-JuicerShieldTask) -and $v -and [int]$v.Value -ge $script:ShieldTaskVersion) { return }
+    Register-JuicerShieldTask
+    Write-JuicerReg $script:ShieldKey 'Tarea' 'DWord' $script:ShieldTaskVersion
+    'La tarea que la mantiene'
 }
 
 # As SYSTEM, from the copy in Program Files that only an administrator can
@@ -1534,7 +1990,7 @@ function Test-JuicerShieldTask {
 function Register-JuicerShieldTask {
     $dir = Install-JuicerCopy
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $action = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$(Join-Path $dir 'WinJuicer.ps1')`" -ProteccionAdultos Mantener"
+    $action = New-ScheduledTaskAction -Execute $ps -Argument (Get-JuicerShieldTaskArguments $dir)
     $triggers = @(
         (New-ScheduledTaskTrigger -AtStartup)
         (New-ScheduledTaskTrigger -AtLogOn)
@@ -1579,14 +2035,14 @@ function Get-JuicerShieldExplanation {
             'Estricta, la recomendada si es para dejar el porno. Bloquea las webs para adultos en todo el equipo, en cualquier navegador, app o juego, con el filtro familiar de CleanBrowsing, que además cierra proxies y VPN, y Reddit y otras webs con contenido mixto. Obliga a la búsqueda segura de Google y Bing, pone YouTube en modo restringido estricto y quita las ventanas privadas y de invitado de Chrome, Edge, Brave y Firefox. En Brave también las de Tor, y su buscador, Brave Search, sólo funciona con la búsqueda segura. También se bloquean Qwant y Mojeek, dos buscadores a los que Win Juicer no puede fijarles la búsqueda segura; Google, Bing y Brave siguen funcionando.'
             'Y cierra los atajos: el DNS sólo puede ir al filtro (el cortafuegos de Windows bloquea cualquier otro, también el cifrado de Google, Cloudflare y compañía), los navegadores no usan ni su propio DNS ni un proxy, Firefox no ofrece su VPN, la de Opera no conecta, y lo que se añada al archivo hosts para saltárselo se desactiva. Además puedes bloquear para siempre X, Reddit, Tumblr o la web que quieras, entera en Chrome, Edge, Brave y Firefox. Nada filtra dentro de tu PC: sólo la primera visita a cada web puede tardar un poco más.'
             'Es para siempre: una vez activada, Win Juicer no te deja desactivarla ni bajarla de nivel. No hay botón para quitarla, «Deshacer todo» no la toca y, si algo la cambia, una tarea la vuelve a poner sola, en segundos si es el cortafuegos.'
-            'Lo que no puede: una VPN o Tor instalados como programa, ni apps que sirven ese contenido desde sus propios dominios. Una VPN que traiga su propio DNS, también la del trabajo, no resolverá nombres, y alguna Wi-Fi de hotel con página de acceso puede no abrirla. Con Hyper-V y un conmutador externo, el filtro puede no llegar a tu conexión y dejarte sin webs. Chrome y Edge dirán que «los administra tu organización»: son estas reglas. Para el móvil, en Android: Ajustes, Red, DNS privado: family-filter-dns.cleanbrowsing.org.'
+            'Lo que no puede: una VPN o Tor instalados como programa, ni apps que sirven ese contenido desde sus propios dominios. Una VPN que traiga su propio DNS, también la del trabajo, no resolverá nombres, y alguna Wi-Fi de hotel con página de acceso puede no abrirla. Con Hyper-V y un conmutador externo, el filtro puede no llegar a tu conexión y dejarte sin webs. Si vuelves a un punto de restauración de antes de activarla, se quita: abre Win Juicer y te ofrecerá volver a ponerla si puede. Chrome y Edge dirán que «los administra tu organización»: son estas reglas. Para el móvil, en Android: Ajustes, Red, DNS privado: family-filter-dns.cleanbrowsing.org.'
         )
     } else {
         @(
             'Equilibrada. Bloquea las webs para adultos en todo el equipo, en cualquier navegador, app o juego, con el filtro de adultos de CleanBrowsing, y obliga a la búsqueda segura de Google y Bing y al modo restringido de YouTube en Chrome, Edge y Brave. En Brave, además, quita las ventanas de Tor y obliga a la búsqueda segura de su buscador, Brave Search. Reddit, las VPN y las ventanas privadas normales siguen funcionando.'
             'Cierra los atajos más comunes: el DNS de Google, Cloudflare, Quad9 y otros públicos no responde (tampoco el cifrado), los navegadores no usan su propio DNS, la VPN de Opera no conecta, y lo que se añada al archivo hosts para saltárselo se desactiva. Puedes bloquear para siempre X, Reddit, Tumblr o la web que quieras, entera en Chrome, Edge, Brave y Firefox. Nada filtra dentro de tu PC: sólo la primera visita a cada web puede tardar un poco más.'
             'Es para siempre: una vez activada, Win Juicer no te deja desactivarla. No hay botón para quitarla, «Deshacer todo» no la toca y, si algo la cambia, una tarea la vuelve a poner sola. Más adelante puedes pasar a la estricta, pero no volver.'
-            'Lo que no puede: una VPN, un proxy o Tor, ni apps que sirven ese contenido desde sus propios dominios. En Firefox, la búsqueda segura de Google y Bing la pone el filtro de CleanBrowsing, no una regla del navegador. El modo restringido de YouTube no se obliga ahí. Con Hyper-V y un conmutador externo, el filtro puede no llegar a tu conexión. Chrome y Edge dirán que «los administra tu organización»: son estas reglas. Para el móvil, en Android: Ajustes, Red, DNS privado: adult-filter-dns.cleanbrowsing.org.'
+            'Lo que no puede: una VPN, un proxy o Tor, ni apps que sirven ese contenido desde sus propios dominios. En Firefox, la búsqueda segura de Google y Bing la pone el filtro de CleanBrowsing, no una regla del navegador. El modo restringido de YouTube no se obliga ahí. Con Hyper-V y un conmutador externo, el filtro puede no llegar a tu conexión. Si vuelves a un punto de restauración de antes de activarla, se quita: abre Win Juicer y te ofrecerá volver a ponerla si puede. Chrome y Edge dirán que «los administra tu organización»: son estas reglas. Para el móvil, en Android: Ajustes, Red, DNS privado: adult-filter-dns.cleanbrowsing.org.'
         )
     }
 }
@@ -1627,6 +2083,79 @@ function Get-JuicerShieldAccounts {
 # Locks the session, as Windows + L does. Nothing is closed.
 function Lock-JuicerPc {
     & (Get-JuicerBackend).LockPc
+}
+
+# --- Its own shortcut ---
+#
+# Whoever leaves the administrator's password with somebody else cannot open Win Juicer
+# any more, and this is what they may need. The shortcut opens only the help, which asks for no
+# permission (see WinJuicer.ps1), from the copy in Program Files. Only with the protection on:
+# that copy is then there to stay. Made when it is asked for, never by the task, and with a name that tells
+# nothing to whoever sees the desktop.
+
+# Where it goes: @{ Path; There }, on the desktop of whoever is at the screen, which is not always
+# the account Win Juicer runs with, also when that desktop is in OneDrive. Path is '' when it cannot be told.
+function Get-JuicerShieldHelpShortcut {
+    try {
+        $who = Get-JuicerSessionUser
+        if (-not $who -or -not $who.Sid) { return @{ Path = ''; There = $false } }
+        $desktop = Get-JuicerRegString (Read-JuicerReg "HKU\$($who.Sid)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" 'Desktop')
+        $userHome = Get-JuicerRegString (Read-JuicerReg "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($who.Sid)" 'ProfileImagePath')
+        # Its own profile first: expanded here it would be the administrator's.
+        if ($userHome) { $desktop = $desktop -replace '(?i)%USERPROFILE%', $userHome.Replace('$', '$$') }
+        if (-not $desktop -or $desktop -match '(?i)%(USERPROFILE|USERNAME|HOMEPATH|APPDATA|LOCALAPPDATA|OneDrive\w*)%') { return @{ Path = ''; There = $false } }
+        $desktop = [Environment]::ExpandEnvironmentVariables($desktop)
+        if (-not (Test-Path -LiteralPath $desktop -PathType Container)) { return @{ Path = ''; There = $false } }
+        $path = Join-Path $desktop 'Un momento.lnk'
+        @{ Path = $path; There = [bool](Test-Path -LiteralPath $path) }
+    } catch {
+        Write-Verbose "Sin saber cuál es el escritorio: $_"
+        @{ Path = ''; There = $false }
+    }
+}
+
+# Puts it there: @{ Ok; Path; Text }, Text to tell the person.
+function New-JuicerShieldHelpShortcut {
+    if (-not (Test-JuicerShield)) { return @{ Ok = $false; Path = ''; Text = 'El acceso directo se puede poner cuando la protección está activada.' } }
+    $s = Get-JuicerShieldHelpShortcut
+    if (-not $s.Path) { return @{ Ok = $false; Path = ''; Text = 'No se ha podido saber cuál es tu escritorio, así que no se ha creado nada.' } }
+    if ($s.There) { return @{ Ok = $true; Path = $s.Path; Text = 'Ya está en tu escritorio, con el nombre «Un momento».' } }
+    $launcher = Join-Path (Get-JuicerInstallDir) 'WinJuicer.ps1'
+    if (-not (Test-Path -LiteralPath $launcher)) { return @{ Ok = $false; Path = ''; Text = 'Falta la copia de Win Juicer de la que depende. Cierra Win Juicer, vuelve a abrirlo y prueba otra vez.' } }
+    try {
+        & (Get-JuicerBackend).ShortcutNew $s.Path (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') "-NoProfile -ExecutionPolicy Bypass -File `"$launcher`" -ProteccionAdultos Ayuda"
+        @{ Ok = $true; Path = $s.Path; Text = 'Ya está en tu escritorio, con el nombre «Un momento». Se abre sin pedir la contraseña de administrador. Si no lo quieres, bórralo como cualquier otro.' }
+    } catch {
+        Write-Verbose "Sin el acceso directo: $_"
+        @{ Ok = $false; Path = ''; Text = 'No se ha podido crear el acceso directo.' }
+    }
+}
+
+# Whether this console was opened only for this, from a shortcut, and closes when it ends.
+function Test-JuicerOwnConsole {
+    if (-not (Test-JuicerWindows) -or [Console]::IsInputRedirected) { return $false }
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        (Get-Process -Id ([int]$me.ParentProcessId) -ErrorAction Stop).ProcessName -eq 'explorer'
+    } catch {
+        Write-Verbose "Sin saber de quién es la consola: $_"
+        $false
+    }
+}
+
+# The end of the help opened from its shortcut: the text stays until it is closed, and the PC can be
+# locked from there. Anywhere else, nothing: nobody asked it to wait.
+function Wait-JuicerShieldHelpEnd {
+    if (-not (Test-JuicerOwnConsole)) { return }
+    Write-Host ''
+    $said = [string](Read-Host '  Pulsa Intro para cerrar, o escribe B y pulsa Intro para bloquear el PC y levantarte')
+    if ($said.Trim() -ne 'B') { return }
+    try {
+        Lock-JuicerPc
+    } catch {
+        Write-Verbose "Sin bloquear el PC: $_"
+        [void](Read-Host '  No se ha podido bloquear desde aquí: pulsa a la vez la tecla Windows y la L. Intro para cerrar')
+    }
 }
 
 # The sections, in the order they are read: @{ Key; Title; Lines }, and with
@@ -1674,7 +2203,9 @@ function Get-JuicerShieldHelp {
             'Antes de hacerlo:'
             '- Si se pierde esa contraseña, puede que haya que reinstalar Windows.'
             '- Los instaladores, algunos juegos con antitrampas y Win Juicer la pedirán. Los programas que no necesitan instalarse se abrirán igual.'
-            '- Si se abre Win Juicer con esa contraseña, los ajustes de usuario van a esa cuenta, no a la tuya.'
+            # Its shortcut is only made with the protection on: see New-JuicerShieldHelpShortcut.
+            if ($on) { '- «Necesito ayuda ahora» no la pedirá si se abre con su propio acceso directo: ponlo antes en el escritorio.' }
+            '- Si se abre Win Juicer con esa contraseña, los ajustes de usuario van a esa cuenta, no a la tuya. Por eso no los aplica desde ahí.'
             '- Hazlo sólo si lo decides tú, con alguien que te trate bien.'
             'Los pasos:'
             '1. Guarda tu clave de BitLocker, si lo usas, y una copia de tus archivos.'

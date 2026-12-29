@@ -21,7 +21,7 @@ BeforeAll {
     # WinJuicer.ps1 cannot be loaded without running it: its functions, from its syntax tree.
     $script:DistMain = Join-Path $script:DistRoot 'WinJuicer.ps1'
     $script:DistAst = [System.Management.Automation.Language.Parser]::ParseFile($script:DistMain, [ref]$null, [ref]$null)
-    foreach ($distFn in 'ConvertTo-JuicerCommandLineArgument', 'Get-JuicerRelaunchArguments', 'Get-JuicerHeadlessWindowCommand', 'Open-JuicerHeadlessWindow', 'Repair-JuicerSourceFolder') {
+    foreach ($distFn in 'ConvertTo-JuicerCommandLineArgument', 'Get-JuicerRelaunchArguments', 'Get-JuicerHeadlessWindowCommand', 'Get-JuicerWindowWait', 'Open-JuicerHeadlessWindow', 'Repair-JuicerSourceFolder') {
         $distFound = $script:DistAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $distFn }, $true)
         . ([scriptblock]::Create($distFound.Extent.Text))
     }
@@ -206,6 +206,16 @@ Describe 'Novedades' {
         $third = @($new | Where-Object { $_.Title -eq '28 de diciembre de 2026 (tercera versión)' })[0]
         @($third.Lines).Count | Should -BeLessOrEqual 14
         $third.Lines[0] | Should -BeLike '*«Mi red»*'
+    }
+
+    It 'quien vio la última publicada ve la nueva, y sólo la nueva; cabe en una tarjeta' {
+        $own = @(Get-JuicerNews $DistRoot)
+        $titles = @($own | ForEach-Object { $_.Title })
+        $titles | Should -Contain '29 de diciembre de 2026'
+        $seen = @(Select-JuicerUnseenNews $own '28 de diciembre de 2026 (tercera versión)' | ForEach-Object { $_.Title })
+        $seen | Should -Contain '29 de diciembre de 2026'
+        $seen | Should -Not -Contain '28 de diciembre de 2026 (tercera versión)'
+        @($own[0].Lines).Count | Should -BeLessOrEqual 14
     }
 }
 
@@ -462,6 +472,43 @@ Describe 'Volver a abrirse, y la ventana sin consola' {
             $env:WINJUICER_SINCONSOLA | Should -BeNullOrEmpty
         }
 
+        It 'mientras dé señales de que carga, espera más de lo que esperaba; si calla, la para' -Skip:(-not $DistWindows) {
+            $sign = "`$l = [Threading.EventWaitHandle]::OpenExisting('Local\WinJuicer-cargando-' + `$env:WINJUICER_SINCONSOLA); `$w = [Threading.EventWaitHandle]::OpenExisting('Local\WinJuicer-ventana-' + `$env:WINJUICER_SINCONSOLA); [void]`$l.Set(); "
+            Open-JuicerHeadlessWindow (New-DistChild ($sign + 'Start-Sleep -Seconds 14; [void]$w.Set(); Start-Sleep -Seconds 120')) -TimeoutSec 12 -AfterSignSec 60 | Should -BeTrue
+            Get-DistChild | Stop-Process -Force -ErrorAction SilentlyContinue
+            Open-JuicerHeadlessWindow (New-DistChild ($sign + 'Start-Sleep -Seconds 300')) -TimeoutSec 60 -AfterSignSec 3 | Should -BeFalse
+            Get-DistChild | Should -BeNullOrEmpty
+        }
+
+        It 'si sale justo cuando se acaba el tiempo, no la cierra' -Skip:(-not $DistWindows) {
+            $script:DistPid = Join-Path $TestDrive 'ninguno.txt'
+            Mock Start-Process {
+                $script:DistSeen = $env:WINJUICER_SINCONSOLA
+                [pscustomobject]@{ Id = 999999999; HasExited = $false }
+            }
+            Mock Get-JuicerWindowWait {
+                $late = [Threading.EventWaitHandle]::OpenExisting("Local\WinJuicer-ventana-$($script:DistSeen)")
+                [void]$late.Set()
+                $late.Dispose()
+                @{ Stop = $true; Text = '' }
+            }
+            Open-JuicerHeadlessWindow @{ Execute = 'x'; Argument = '-x' } | Should -BeTrue
+        }
+
+        It 'cuánto se espera y qué se dice: <name>' -TestCases @(
+            @{ name = 'sin señales, 40 s, como siempre'; e = 39; q = 39; s = 0; stop = $false; text = '*Sigue abriéndose*' }
+            @{ name = 'sin señales, se acabó'; e = 40; q = 40; s = 0; stop = $true; text = '*Sigue abriéndose*' }
+            @{ name = 'recién abierta, nada que decir'; e = 3; q = 3; s = 1; stop = $false; text = '' }
+            @{ name = 'lenta pero viva'; e = 80; q = 75; s = 1; stop = $false; text = '*Sigue abriéndose*' }
+            @{ name = 'con todo leído, falta poco'; e = 30; q = 2; s = 2; stop = $false; text = '*Ya falta poco*' }
+            @{ name = 'viva y luego callada'; e = 95; q = 90; s = 1; stop = $true; text = '*' }
+            @{ name = 'dando señales sin parar, tampoco para siempre'; e = 180; q = 1; s = 50; stop = $true; text = '*' }
+        ) {
+            $w = Get-JuicerWindowWait -Elapsed $e -Quiet $q -Signs $s
+            $w.Stop | Should -Be $stop
+            $w.Text | Should -BeLike $text
+        }
+
         It 'si ni siquiera arranca, lo dice y no falla' -Skip:(-not $DistWindows) {
             $script:DistPid = Join-Path $TestDrive 'ninguno.txt'
             Open-JuicerHeadlessWindow @{ Execute = (Join-Path $TestDrive 'no-existe.exe'); Argument = '-x' } -TimeoutSec 30 | Should -BeFalse
@@ -491,6 +538,25 @@ Describe 'Volver a abrirse, y la ventana sin consola' {
                 $ready.Dispose()
             }
             { Send-JuicerWindowSignal $null } | Should -Not -Throw
+        }
+
+        It 'dice que sigue cargando a quien espera, y a nadie más' -Skip:(-not $DistWindows) {
+            { Send-JuicerLoadingSignal } | Should -Not -Throw
+            $load = New-Object Threading.EventWaitHandle ($false, [Threading.EventResetMode]::AutoReset, "Local\WinJuicer-cargando-$DistToken")
+            try {
+                Set-JuicerWindowSignal $DistToken
+                $load.WaitOne(0) | Should -BeTrue -Because 'con los archivos ya leídos'
+                Send-JuicerLoadingSignal
+                $load.WaitOne(0) | Should -BeTrue
+                & $DistMod { $script:WindowSignal = '' }
+                Send-JuicerLoadingSignal
+                $load.WaitOne(0) | Should -BeFalse -Because 'la ventana ya está en pantalla'
+            } finally {
+                $load.Dispose()
+            }
+            # Whoever waits did not make that event (or is gone): nothing happens.
+            Set-JuicerWindowSignal $DistToken
+            { Send-JuicerLoadingSignal } | Should -Not -Throw
         }
 
         It 'lo que no tiene la forma de su aviso no cuenta' {
@@ -534,6 +600,60 @@ Describe 'Volver a abrirse, y la ventana sin consola' {
             if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
             foreach ($x in (& $mine)) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
             foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+        }
+    }
+
+    It 'de verdad: lo que se publica, instalado por el arrancador en Program Files, abre su ventana' -Tag 'Windows' -Skip:(-not $DistReal) {
+        $names = 'WINJUICER_SIN_COMPROBAR', 'WINJUICER_CONSOLA_VISIBLE'
+        $saved = @{}
+        foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+        $version = '0.0.0.' + (Get-Random -Minimum 1000 -Maximum 9999)
+        $root = Join-Path $env:ProgramFiles 'WinJuicer-descarga'
+        $hadRoot = Test-Path -LiteralPath $root
+        # From a release it only uses its own data folder, whatever WINJUICER_HOME says.
+        $data = Join-Path $env:ProgramData 'WinJuicer'
+        $hadData = Test-Path -LiteralPath $data
+        $mine = { @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains("\WinJuicer-descarga\$version-") }) }
+        try {
+            $env:WINJUICER_SIN_COMPROBAR = '1'
+            $env:WINJUICER_CONSOLA_VISIBLE = $null
+            $built = & (Join-Path $DistRoot 'build/Build-Release.ps1') -Out (Join-Path $TestDrive 'dist-ventana') -Version $version
+            # The launcher as it is published, but for its last line: the zip is the one just built.
+            Invoke-Expression (([IO.File]::ReadAllLines($built.Launcher) | Where-Object { $_ -notlike 'Start-WinJuicerOneLine *' }) -join "`n")
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $package = @{ Source = $built.Zip; Sha256 = $built.Sha256; Version = $version }
+            Start-WinJuicerOneLine @package
+            $shell = $null
+            while (-not $shell -and $watch.Elapsed.TotalSeconds -lt 180) {
+                Start-Sleep -Milliseconds 500
+                foreach ($x in @(& $mine | Where-Object { $_.Name -eq 'powershell.exe' })) {
+                    $proc = Get-Process -Id $x.ProcessId -ErrorAction SilentlyContinue
+                    $parent = Get-Process -Id $x.ParentProcessId -ErrorAction SilentlyContinue
+                    if ($proc -and $parent -and $parent.ProcessName -eq 'conhost' -and $proc.MainWindowTitle -like 'Win Juicer*') { $shell = $x }
+                }
+            }
+            $seconds = [int]$watch.Elapsed.TotalSeconds
+            foreach ($x in (& $mine)) { Write-Host "    $($x.Name) $($x.ProcessId), abierto por $($x.ParentProcessId)" }
+            $shell | Should -Not -BeNullOrEmpty -Because 'la ventana de la versión publicada tiene que salir, y sin consola'
+            Write-Host "    del arrancador a la ventana: $seconds s"
+            if ($seconds -gt 20) { Write-Host "::warning::Win Juicer ha tardado $seconds s en abrir su ventana desde el arrancador" }
+            # Everything the module asks for is in what gets published: a missing file is only skipped.
+            $dir = @(Get-ChildItem -LiteralPath $root -Directory -Filter "$version-*")
+            $dir.Count | Should -Be 1
+            $list = [regex]::Match([IO.File]::ReadAllText((Join-Path $dir[0].FullName 'WinJuicer.psm1')), '(?s)foreach \(\$file in (.+?)\) \{').Groups[1].Value
+            $wanted = @([regex]::Matches($list, "'(\w+)'") | ForEach-Object { $_.Groups[1].Value })
+            $wanted.Count | Should -BeGreaterThan 20
+            foreach ($f in $wanted) { Test-Path -LiteralPath (Join-Path $dir[0].FullName "src\$f.ps1") | Should -BeTrue -Because "$f.ps1" }
+            $log = @(Get-Content -LiteralPath (Join-Path $data 'registro.log') -Encoding UTF8 -Tail 40)
+            foreach ($line in $log) { Write-Host "    $line" }
+            @($log | Where-Object { $_ -like '*Error en la ventana*' }) | Should -BeNullOrEmpty
+        } finally {
+            foreach ($x in (& $mine)) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
+            foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+            Start-Sleep -Seconds 1
+            if ($hadRoot) { Get-ChildItem -LiteralPath $root -Directory -Filter "$version-*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
+            elseif (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+            if (-not $hadData -and (Test-Path -LiteralPath $data)) { Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
 }
@@ -752,6 +872,50 @@ Describe 'Quitar Win Juicer' {
         $DistTasks.Upkeep | Should -BeTrue
         $DistCleanup | Should -BeNullOrEmpty
         (Read-JuicerJournal).Count | Should -Be 1
+    }
+
+    It 'si lo único que queda es una app que la Tienda ya no tiene, dice cómo seguir' {
+        $M.Backend.State.Appx['Microsoft.Print3D'] = @{ Installed = $true; Provisioned = $false }
+        [void]$M.Backend.State.StoreGone.Add('9PBPCH085S3S')
+        [void](Invoke-JuicerTweak (New-JuicerAppxTweak (Find-JuicerDebloatApp 'Microsoft.Print3D')))
+        [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
+        $r = Invoke-JuicerUninstall
+        $r.Ok | Should -BeFalse
+        $r.OnlyGone | Should -BeTrue
+        $r.Gone | Should -Be @('app:Microsoft.Print3D')
+        $r.Message | Should -BeLike '*no se ha quitado*Print 3D*Lo demás ya está deshecho*lista de Deshacer, podrás quitar Win Juicer*'
+        $DistCleanup | Should -BeNullOrEmpty
+        [void](Clear-JuicerRemovedApp 'app:Microsoft.Print3D')
+        (Invoke-JuicerUninstall).Ok | Should -BeTrue
+    }
+
+    It 'con otro fallo además, no se da por resuelto' {
+        Mock -ModuleName WinJuicer Undo-JuicerAll {
+            @{ Id = 'app:Microsoft.Print3D'; Title = 'Quitar Print 3D'; Outcome = 'Error'; Message = (Format-JuicerAppGone 'Microsoft.Print3D'); Reboot = 'No'; Changes = @() }
+            @{ Id = 'x'; Title = 'Otro'; Outcome = 'Error'; Message = 'Acceso denegado'; Reboot = 'No'; Changes = @() }
+        }
+        $r = Invoke-JuicerUninstall
+        $r.Ok | Should -BeFalse
+        $r.OnlyGone | Should -BeFalse
+        $r.Gone | Should -Be @('app:Microsoft.Print3D')
+        $r.Message | Should -BeLike '*Quedan cambios sin deshacer*Otro (Acceso denegado)*'
+    }
+
+    It 'con cambios de otra cuenta que ahora no se pueden devolver, dice cuáles y por qué, y no se quita' {
+        $M.Backend.State.Spi[[uint32]0x1042] = $true
+        Set-FakeAccount $M 'A' 'A'
+        foreach ($id in 'juegos.raton', 'ui.animaciones', 'update.entrega') { [void](Invoke-JuicerTweak (Find-JuicerTweak $id)) }
+        Set-FakeAccount $M 'B' 'B'
+        $r = Invoke-JuicerUninstall
+        $r.Ok | Should -BeFalse
+        foreach ($id in 'juegos.raton', 'ui.animaciones') { $r.Message.Contains((Find-JuicerTweak $id).Title) | Should -BeTrue -Because $id }
+        $r.Message.Contains((Find-JuicerTweak 'update.entrega').Title) | Should -BeFalse -Because 'eso sí ha vuelto'
+        $r.Message | Should -BeLike '*cuenta «PC\Ana»*sesión abierta*'
+        $DistCleanup | Should -BeNullOrEmpty
+        $DistTasks.Upkeep | Should -BeTrue
+        # From Ana's own session, everything goes.
+        Set-FakeAccount $M 'A' 'A'
+        (Invoke-JuicerUninstall).Ok | Should -BeTrue
     }
 
     It 'con un juego abierto pide cerrarlo y no quita nada' {

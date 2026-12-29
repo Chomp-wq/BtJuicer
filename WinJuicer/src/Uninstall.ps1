@@ -72,6 +72,7 @@ function Test-JuicerInside {
 #   Tasks     Get-JuicerActiveTasks, plus Audio and Wifi when their helpers are there
 #   Copy, Downloads, Data   the folders, or '' when there is none (or, with Shield, when it stays)
 #   Own       the folder this Win Juicer was unzipped into, which is the person's: it is not removed
+#   Lost      the content protection this PC had and has no more (Get-JuicerShieldLost), or null
 function Get-JuicerUninstallPlan {
     $entries = Read-JuicerJournal
     $shield = [bool](Test-JuicerShield)
@@ -92,6 +93,7 @@ function Get-JuicerUninstallPlan {
         Downloads = $(if (Test-Path -LiteralPath $downloads) { $downloads } else { '' })
         Data = Get-JuicerHome
         Own = $own
+        Lost = Get-JuicerShieldLost
     }
 }
 
@@ -115,6 +117,7 @@ function Format-JuicerUninstallConfirm {
     if ($Plan.Downloads) { $gone += "lo que descargó la orden de una línea ($($Plan.Downloads))" }
     $gone += "sus datos ($($Plan.Data)): ajustes de tus juegos, medidas (también las de tu red), portadas y la copia de los perfiles de NVIDIA$(if ($KeepRecords) { '; el diario y el registro se quedan' } elseif ($Plan.Shield) { '; el registro se queda' } else { ', con el diario y el registro' })"
     $lines += "Después se quita:`n" + (@($gone | ForEach-Object { "· $_" }) -join "`n")
+    if ($Plan.Lost) { $lines += "$(Get-JuicerShieldLostText $Plan.Lost) Con los datos se borra también lo que hace falta para volver a ponerla como estaba: si la quieres, vuelve a ponerla antes de quitar Win Juicer." }
     $stay = @()
     if ($Plan.Shield) { $stay += 'La protección contra contenido adulto sigue puesta: es para siempre. Se quedan su tarea y su copia de Win Juicer en Archivos de programa, que la mantienen.' }
     $stay += 'Los programas que instalaste con winget (RivaTuner, por ejemplo), lo que limpiaste y los puntos de restauración.'
@@ -172,13 +175,20 @@ function Invoke-JuicerUninstall {
     $waiting = @($results | Where-Object { $_.Outcome -eq 'Pendiente' })
     $failed = @($results | Where-Object { $_.Outcome -notin 'Deshecho', 'NadaQueDeshacer', 'Pendiente' })
     if ($waiting.Count -gt 0 -or $failed.Count -gt 0 -or $left.Count -gt 0 -or $script:JournalReadError) {
+        # Apps that Microsoft no longer offers will never come back: trying again gives the same answer, and
+        # the way out is taking them off the list of Deshacer. Not for a failure that may work later.
+        $gone = @($failed | Where-Object { [string]$_.Id -like 'app:?*' -and ((Test-JuicerAppGone $_.Id) -or ([string]$_.Message).Contains((Format-JuicerAppGone ([string]$_.Id).Substring(4)))) } | ForEach-Object { [string]$_.Id })
+        $onlyGone = $gone.Count -gt 0 -and $gone.Count -eq $failed.Count -and $waiting.Count -eq 0
         $why = if ($waiting.Count -gt 0 -and $failed.Count -eq 0) {
             'Hay un juego abierto: ciérralo y vuelve a intentarlo.'
         } else {
             "Quedan cambios sin deshacer$(if ($failed.Count -gt 0) { ': ' + (@($failed | ForEach-Object { "$($_.Title) ($($_.Message))" }) -join '; ') }). Están en «Deshacer», para volver a intentarlo."
         }
+        if ($onlyGone) {
+            $why = "No se puede$(if ($gone.Count -gt 1) { 'n' }) reinstalar: $(@($failed | ForEach-Object { $_.Title }) -join ', '). Lo demás ya está deshecho. Si la$(if ($gone.Count -gt 1) { 's' }) quitas de la lista de Deshacer, podrás quitar Win Juicer: vuelve a intentarlo después."
+        }
         Write-JuicerLog "Quitar Win Juicer: parado. $why"
-        return @{ Ok = $false; Results = $results; Message = "Win Juicer no se ha quitado. $why" }
+        return @{ Ok = $false; Results = $results; Message = "Win Juicer no se ha quitado. $why"; Gone = $gone; OnlyGone = $onlyGone }
     }
 
     # The tasks before the files they run.
@@ -218,6 +228,8 @@ function Invoke-JuicerUninstall {
     $records = @()
     if ($KeepRecords -or $plan.Shield) { $records += 'registro*.log' }
     if ($KeepRecords) { $records += 'diario*.json' }
+    # How the protection is put, for when Windows goes back to a point from before it.
+    if ($plan.Shield) { $records += 'proteccion.json' }
     $folders = @($(if (-not $plan.Shield) { [string]$plan.Copy }), $downloads)
     $clear = ''
     if ($records.Count -gt 0) { $clear = $plan.Data } else { $folders += $plan.Data }

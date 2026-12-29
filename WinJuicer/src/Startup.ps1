@@ -143,7 +143,7 @@ function Get-JuicerStartupItems {
                 $cmd = if ($a -and $a.Execute) { ($a.Execute + ' ' + $a.Arguments).Trim() } else { '' }
                 [void]$items.Add(@{
                         Id = "tarea:$($t.TaskPath)$($t.TaskName)"; Name = $t.TaskName; Source = 'Tarea programada'; Kind = 'Tarea'
-                        Command = $cmd; TaskPath = $t.TaskPath; TaskName = $t.TaskName; Enabled = ($t.State -ne 'Disabled')
+                        Command = $cmd; TaskPath = $t.TaskPath; TaskName = $t.TaskName; Enabled = (Test-WinTaskEnabled $t)
                     })
             }
         }
@@ -174,8 +174,18 @@ function New-JuicerServiceItem {
     }
 }
 
+# The task that keeps the content protection, while it is on: listed like any other,
+# and never switched off from here.
+$script:ShieldStartupHow = 'Es la que mantiene la protección contra contenido adulto: no se desactiva desde aquí'
+
+function Test-JuicerShieldStartupItem {
+    param([hashtable]$Item)
+    $Item -and $Item.Kind -eq 'Tarea' -and $Item.TaskName -eq $script:ShieldTask -and (Test-JuicerShield)
+}
+
 function New-JuicerStartupTweak {
     param([Parameter(Mandatory)][hashtable]$Item, [Parameter(Mandatory)][bool]$Enable)
+    if (-not $Enable -and (Test-JuicerShieldStartupItem $Item)) { throw "$script:ShieldStartupHow." }
     if ($Item.Kind -eq 'Tienda') { throw "Win Juicer no cambia el inicio de las apps de la Tienda. $($Item.How)." }
     $verb = if ($Enable) { 'inicio-on' } else { 'inicio-off' }
     $title = if ($Enable) { "Inicio: activar $($Item.Name)" } else { "Inicio: desactivar $($Item.Name)" }
@@ -210,6 +220,10 @@ function Set-JuicerStartupItem {
     param([Parameter(Mandatory)][hashtable]$Item, [Parameter(Mandatory)][bool]$Enable)
     if ($Item.Kind -eq 'Tienda') {
         return (New-JuicerResult @{ Id = $Item.Id; Title = "Inicio: $($Item.Name)"; Reboot = 'No' } 'NoAplica' "Win Juicer no cambia el inicio de las apps de la Tienda. $($Item.How).")
+    }
+    # Before looking for a change of its own to undo: that would switch it off all the same.
+    if (-not $Enable -and (Test-JuicerShieldStartupItem $Item)) {
+        return (New-JuicerResult @{ Id = $Item.Id; Title = "Inicio: $($Item.Name)"; Reboot = 'No' } 'NoAplica' "$script:ShieldStartupHow.")
     }
     $opposite = if ($Enable) { "inicio-off:$($Item.Id)" } else { "inicio-on:$($Item.Id)" }
     if (Get-JuicerJournalEntry (Read-JuicerJournal) $opposite) { return (Undo-JuicerTweak $opposite) }
@@ -408,6 +422,14 @@ function Get-JuicerStartupReview {
         $d = Get-JuicerStartupDelay $i $delays
         if ($d -gt 0) { $i.BootDelay = [double]$d }
         if ($i.Kind -eq 'Servicio') { $i; continue }
+        if (Test-JuicerShieldStartupItem $i) {
+            $i.Verdict = 'Necesario'
+            $i.Why = "$script:ShieldStartupHow."
+            # Switched off by something else, it can still be switched on from the list.
+            if ($i.Enabled) { $i.ReadOnly = $true; $i.How = $script:ShieldStartupHow }
+            $i
+            continue
+        }
         $v = Get-JuicerStartupVerdict $i.Name $i.Command
         $i.Verdict = if ($v) { $v.Verdict } else { $null }
         $i.Why = if ($v) { $v.Why } else { $null }

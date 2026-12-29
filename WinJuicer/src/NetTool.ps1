@@ -10,11 +10,16 @@
 
 $script:NetBusyDownMbps = 2.0        # this PC is «using the line» above this, on average, receiving...
 $script:NetBusyUpMbps = 1.0          # ...or above this sending. The pings themselves are a few kb/s.
+$script:NetHeavyDownMbps = 20.0      # watch: only from here on is this PC to blame for a pause, while its line is not known...
+$script:NetHeavyUpMbps = 5.0         # ...or from here on sending. A video is under both
+$script:NetHeavyShare = 0.4          # ...and once it is known, from this part of what the line gives
 $script:NetLateMs = 10.0             # trial by blocks: an answer this much over the median is late
 $script:NetPauseMs = 50.0            # watch: an answer this much over the last minute's median is bad
 $script:NetPauseJoinMs = 5000        # watch: bad answers this near belong to the same pause, and a scan this near coincides
 $script:NetWatchMinMinutes = 10      # a shorter watch is not compared with another
-$script:NetMinPauses = 2             # pauses at home before «Menos parones del wifi» is offered: one can be chance
+$script:NetMinPauses = 2             # pauses of one kind before anything is advised or offered: one can be chance
+$script:NetPauseSpread = 2.0         # two watches differ by more than chance from this many times what a count of pauses varies by itself
+$script:NetPausesToTell = 4          # pauses that had to be expected with a tweak on before saying that it does not help
 $script:NetDropDays = 14             # how far back the drops of the cable are counted
 $script:NetMinDrops = 3              # drops before anything is said
 $script:NetQuietMinutes = 2          # drops this near a start, a sleep or our own restart of the card do not count
@@ -439,12 +444,14 @@ using System.Threading.Tasks;
 
 namespace WinJuicer {
     // One load at a time, its state in a static as the watch's. The sources are tried in order: the next one
-    // when no connection has carried data within two seconds, or when all of them have failed.
+    // when no connection has carried data within some seconds, or when all of them have failed.
     // It stops by itself at maxBytes (of all the sources together) or maxMs after the first data.
     public static class LineLoad {
         const int Connections = 8;
         const int Block = 64 * 1024;
-        const int FirstDataMs = 2000;
+        // The first source also pays for what Windows does only once (its proxy, the name, the first TLS).
+        const int FirstDataMs = 4000;
+        const int NextDataMs = 3000;
         const long UploadBytes = 10000000;
         // An answer shorter than this is not the file asked for (a sign-in page, an error said nicely).
         const long ShortestBody = 1000000;
@@ -543,6 +550,7 @@ namespace WinJuicer {
             }
             bool flowing = false;
             bool good = false;
+            int patience = index == 0 ? FirstDataMs : NextDataMs;
             var clock = Stopwatch.StartNew();
             while (true) {
                 if (r.Cancel.Token.WaitHandle.WaitOne(20) || r.Full) { good = true; break; }
@@ -554,7 +562,7 @@ namespace WinJuicer {
                 }
                 if (Interlocked.CompareExchange(ref a.Alive, 0, 0) == 0) break;
                 if (flowing && clock.ElapsedMilliseconds >= r.MaxMs) { good = true; break; }
-                if (!flowing && clock.ElapsedMilliseconds >= FirstDataMs) break;
+                if (!flowing && clock.ElapsedMilliseconds >= patience) break;
             }
             if (good) {
                 // A small load on a fast line is over before the loop above sees it start.
@@ -1334,10 +1342,20 @@ function Format-JuicerLinkLine {
 }
 
 # What the wifi itself tells. Never another band than 5 GHz: whether the PC and the router have 6 GHz is not
-# known here. Drivers: Get-JuicerPnpDrivers, for the age of the wifi's; leave it out where it was already said.
+# known here. Drivers: Get-JuicerPnpDrivers, for the age of the wifi's; leave it out where it was already said. Setup:
+# what this PC is joined to, as the person said ('' when it is not known).
 function Get-JuicerWifiFindings {
-    param([AllowNull()][hashtable]$Info, [bool]$Usb = $false, [object[]]$Drivers = @())
+    param([AllowNull()][hashtable]$Info, [bool]$Usb = $false, [object[]]$Drivers = @(), [string]$Setup = '')
     $area = 'Conexión'
+    $closer = 'Acércate al router o pon un repetidor a medio camino.'
+    $five = 'Si tu router tiene 5 GHz'
+    switch ($Setup) {
+        # Somebody who already goes through a repeater is not told to buy one, nor to come near a router that is not the one.
+        'Repetidor' { $closer = 'Acerca el PC al repetidor.'; $five = 'Si tu repetidor tiene 5 GHz' }
+        'Mesh' { $closer = 'Acerca el PC al aparato mesh.'; $five = 'Si tu mesh tiene 5 GHz' }
+        'Plc' { $closer = 'Acerca el PC al PLC.'; $five = 'Si tu PLC tiene 5 GHz' }
+        'Movil' { $closer = 'Acerca el móvil al PC.'; $five = 'Si tu móvil puede compartir en 5 GHz' }
+    }
     if ($Info) {
         $parts = @(
             if ($Info.Band) { $Info.Band }
@@ -1346,10 +1364,10 @@ function Get-JuicerWifiFindings {
         )
         if ($parts.Count -gt 0) { New-JuicerFinding $area 'Info' "Wifi: $($parts -join ', ')" }
         if ($null -ne $Info.Dbm -and $Info.Dbm -le $script:NetWeakDbm) {
-            New-JuicerFinding $area 'Medio' "Te llega poca señal ($($Info.Dbm) dBm)" 'Acércate al router o pon un repetidor a medio camino. Ningún ajuste de Windows sube la señal.'
+            New-JuicerFinding $area 'Medio' "Te llega poca señal ($($Info.Dbm) dBm)" "$closer Ningún ajuste de Windows sube la señal."
         }
         if ($Info.Band -eq '2,4 GHz') {
-            New-JuicerFinding $area 'Bajo' 'Estás en la red de 2,4 GHz, la más llena de vecinos y Bluetooth' 'Si tu router tiene 5 GHz y te llega bien, úsala.'
+            New-JuicerFinding $area 'Bajo' 'Estás en la red de 2,4 GHz, la más llena de vecinos y Bluetooth' "$five y te llega bien, úsala."
         }
     }
     if ($Usb) { New-JuicerFinding $area 'Info' 'Tu wifi es un adaptador USB' 'Aléjalo de puertos y discos USB 3 con un alargador: su ruido cae en 2,4 GHz.' }
@@ -1473,9 +1491,22 @@ function Get-JuicerOwnNicTimes {
     }
 }
 
+# The drivers that note a lost link, by the name and the number of their events. The two of
+# Realtek are only known from people's logs (event 1, «is disconnected from network»,
+# https://www.dell.com/community/Laptops-General-Read-Only/Wired-network-Constantly-disconnected-rt640x64/td-p/5006458):
+# its newer drivers use other names that are not known here, so silence with one of those cards proves nothing.
+$script:NetDropEvents = @(
+    @{ P = 'e2fexpress'; I = 27 }
+    @{ P = 'e2fnexpress'; I = 27 }
+    @{ P = 'e1dexpress'; I = 27 }
+    @{ P = 'e1rexpress'; I = 27 }
+    @{ P = 'rt640x64'; I = 1 }
+    @{ P = 'RTL8167'; I = 1 }
+)
+
 # When the cable has lost its link in the last days, by the providers and numbers of the events, never by their
-# text: Windows resetting a wired card (NDIS, 10400) and the Intel drivers losing the link (27). Returned as one
-# array; $null when the log cannot be read, which is not «no drops».
+# text: Windows resetting a wired card (NDIS, 10400) and the drivers of NetDropEvents. Returned as one array;
+# $null when the log cannot be read, which is not «no drops».
 function Read-JuicerLinkDrops {
     param([datetime]$Now = (Get-Date), [int]$Days = $script:NetDropDays)
     $since = $Now.AddDays(-$Days)
@@ -1491,8 +1522,8 @@ function Read-JuicerLinkDrops {
             if ($mine.Count -gt 0) { $times += $e.TimeCreated }
         }
     }
-    foreach ($provider in 'e2fexpress', 'e2fnexpress', 'e1dexpress', 'e1rexpress') {
-        $events = Get-JuicerEvents @{ LogName = 'System'; ProviderName = $provider; Id = 27; StartTime = $since }
+    foreach ($source in $script:NetDropEvents) {
+        $events = Get-JuicerEvents @{ LogName = 'System'; ProviderName = $source.P; Id = $source.I; StartTime = $since }
         if ($null -eq $events) { return $null }
         foreach ($e in $events) { $times += $e.TimeCreated }
     }
@@ -1506,14 +1537,18 @@ function Read-JuicerLinkDrops {
     , @(Select-JuicerLinkDrops -Drops $times -Quiet $quiet)
 }
 
-# Drops: Read-JuicerLinkDrops. Links: NetLinks, to know the card.
+# Drops: Read-JuicerLinkDrops. Links: NetLinks, to know the card. Setup: what the cable goes to, '' when it is not known;
+# while the traffic leaves by the wifi, what the person said is of the wifi, and must not be given here.
 function Get-JuicerLinkDropFindings {
-    param([AllowNull()][object[]]$Drops, [AllowNull()][object[]]$Links)
+    param([AllowNull()][object[]]$Drops, [AllowNull()][object[]]$Links, [string]$Setup = '')
     $n = @($Drops | Where-Object { $_ }).Count
     if ($n -lt $script:NetMinDrops) { return }
     $card = @($Links | Where-Object { $_ -and -not $_.Wireless -and [string]$_.Description -match $script:NetDropCards }) | Select-Object -First 1
-    $how = 'Prueba otro cable y otro puerto del router. Si sigue, actualiza el driver de red desde la web del fabricante de la placa. Un reinicio del router también cuenta como corte.'
-    if ($card) { $how = "Tu tarjeta ($($card.Description)) tiene un fallo conocido que Intel intentó corregir en el driver: actualízalo primero. Si sigue cortándose, «Mi red» puede apagar el ahorro de energía del cable: a unos les sirve y a otros no. Un reinicio del router también cuenta como corte." }
+    $device = switch ($Setup) { 'Repetidor' { 'repetidor' } 'Mesh' { 'aparato mesh' } 'Plc' { 'PLC' } }
+    $also = "Un reinicio del $(if ($device) { $device } else { 'router' }), o desenchufar tú el cable, también cuenta como corte."
+    $how = "Prueba otro cable y otro puerto del router. Si sigue, actualiza el driver de red desde la web del fabricante de la placa. $also"
+    if ($device) { $how = "Prueba otro cable entre el PC y el $device, y mira si el $device se apaga o se reinicia solo. Si sigue, actualiza el driver de red desde la web del fabricante de la placa. $also" }
+    if ($card) { $how = "Tu tarjeta ($($card.Description)) tiene un fallo conocido que Intel intentó corregir en el driver: actualízalo primero. Si sigue cortándose, «Mi red» puede apagar el ahorro de energía del cable: a unos les sirve y a otros no. $also" }
     New-JuicerFinding 'Red' 'Medio' "La red por cable se ha cortado $n veces en dos semanas" $how
 }
 
@@ -1570,18 +1605,38 @@ function Format-JuicerPause {
     if ($Solid) { "parón de $long" } else { "tirones durante $long" }
 }
 
+# From how much use on this PC takes the blame for a pause, in Mb/s: @{ Down; Up }. Runs: the measurements kept of this
+# network (Get-JuicerNetRuns). The best that Win Juicer's own load got each way is what the line gives; the
+# person's own downloads do not tell it.
+function Get-JuicerBusyLimits {
+    param([AllowNull()][object[]]$Runs)
+    $limits = @{ Down = $script:NetHeavyDownMbps; Up = $script:NetHeavyUpMbps }
+    foreach ($way in @(@{ Id = 'Down'; Least = 0.5 }, @{ Id = 'Up'; Least = 0.3 })) {
+        $best = 0.0
+        foreach ($run in @($Runs | Where-Object { $_ -is [hashtable] })) {
+            $phase = $run[$way.Id]
+            if ($phase -is [hashtable] -and $phase.Valid -and -not $phase.Own -and [double]$phase.Mbps -gt $best) { $best = [double]$phase.Mbps }
+        }
+        if ($best -gt 0) { $limits[$way.Id] = [Math]::Max([double]$way.Least, $best * $script:NetHeavyShare) }
+    }
+    $limits
+}
+
 # What a watch saw. Watch: what WatchRead gives; Router and Internet, which of its addresses is which (by
 # default the first and the last; with only one, it is internet's). A bad moment is two ticks in a row, or
 # three in five seconds, lost or NetPauseMs over the median of the last minute. One alone is nothing, unless it
-# was bad in both places at once and a search for wifi networks ended beside it. Returns
+# was bad in both places at once and a search for wifi networks ended beside it. Limits: Get-JuicerBusyLimits, from
+# what is known of the line. Returns
 #   Moments   up to Max, the longest ones, in order of time: @{ At; Seconds; Kind; Scan; DownMbps; UpMbps; WorstMs; Text }.
-#             Kind: 'Casa' (the router too), 'Fuera' (the router was fine), 'PC' (this PC was using the line),
+#             Kind: 'Casa' (the router too), 'Fuera' (the router was fine), 'PC' (this PC was filling the line),
 #             'NoSe' (the router never answers). WorstMs: $null when there was no answer at all.
+#             A use under the limits (a video, a stream) takes no blame: it is only told beside the side it came from.
 #   Total, HomePauses, OutPauses, PcPauses, UnknownPauses, ScanPauses (the ones at home beside a search)
 #   Minutes, Scans (how many searches ended), ScansHeard, Answered, Summary (one or two sentences)
 function Get-JuicerWatchMoments {
-    param([AllowNull()][hashtable]$Watch, [string]$Router = '', [string]$Internet = '', [int]$Max = 10)
+    param([AllowNull()][hashtable]$Watch, [string]$Router = '', [string]$Internet = '', [int]$Max = 10, [AllowNull()][hashtable]$Limits)
     if (-not $Watch) { return $null }
+    if (-not $Limits) { $Limits = Get-JuicerBusyLimits }
     Initialize-JuicerNetProbe
     $list = @($Watch.Addresses)
     if (-not $Internet -and $list.Count -gt 0) { $Internet = [string]$list[$list.Count - 1] }
@@ -1630,7 +1685,20 @@ function Get-JuicerWatchMoments {
             $kind = if ($both * 2 -ge $g.Count) { 'Casa' } else { 'Fuera' }
         }
         $use = Get-JuicerWatchUse $Watch ($from - $script:NetPauseJoinMs) $to
-        if ($use -and $use.Busy) { $kind = 'PC' }
+        # The direction that is nearest its own limit, or furthest over it: a download has its uploads, and the other way round.
+        $doing = ''
+        $beside = ''
+        if ($use) {
+            $down = $use.DownMbps / $Limits.Down
+            $up = $use.UpMbps / $Limits.Up
+            $speed = Format-JuicerMbps $(if ($up -gt $down) { $use.UpMbps } else { $use.DownMbps })
+            if ([Math]::Max($down, $up) -ge 1) {
+                $kind = 'PC'
+                $doing = if ($up -gt $down) { "subía datos a $speed" } else { "descargaba a $speed" }
+            } elseif ($use.Busy) {
+                $beside = " (tu PC usaba $speed de $(if ($up -gt $down) { 'subida' } else { 'bajada' }))"
+            }
+        }
         $worst = $null
         foreach ($i in $g) { if ($main[$i] -ge 0 -and ($null -eq $worst -or $main[$i] -gt $worst)) { $worst = $main[$i] } }
         $m = @{
@@ -1640,11 +1708,11 @@ function Get-JuicerWatchMoments {
         $what = Format-JuicerPause $m.Seconds ($g.Count -ge 0.6 * ($g[$g.Count - 1] - $g[0] + 1))
         $m.Text = $m.At.ToString('HH\:mm', [Globalization.CultureInfo]::InvariantCulture) + ' · ' + $(
             switch ($kind) {
-                'PC' { if ($use.DownMbps -gt $script:NetBusyDownMbps) { "$what mientras tu PC descargaba a $(Format-JuicerMbps $use.DownMbps)" } else { "$what mientras tu PC subía datos a $(Format-JuicerMbps $use.UpMbps)" } }
+                'PC' { "$what mientras tu PC $doing" }
                 'Casa' { "$what, también en tu router: es de tu casa (wifi, repetidor o router)$(if ($scan) { ', y coincide con una búsqueda de redes wifi' })" }
                 'Fuera' { "$what; tu router iba bien: vino de tu router hacia fuera" }
                 default { "$what; tu router no contesta a esta prueba y no se puede saber de qué lado vino" }
-            })
+            }) + $beside
         [void]$moments.Add($m)
     }
     $r.Total = $moments.Count
@@ -1674,26 +1742,71 @@ function Get-JuicerWatchMoments {
 }
 
 # What is kept of a watch in conexion.json, figures only. Seen: Get-JuicerWatchMoments. Wireless: whether it was
-# by wifi. Tweak: whether «Menos parones del wifi» was on (Test-JuicerNetApplied 'red.wifiescaneo').
+# by wifi. Tweak: whether «Menos parones del wifi» was on (Test-JuicerNetApplied 'red.wifiescaneo'). Setup: what
+# the PC was connected to, '' when it is not known.
 function ConvertTo-JuicerWatchRecord {
-    param([Parameter(Mandatory)][hashtable]$Seen, [Parameter(Mandatory)][datetime]$At, [bool]$Wireless, [bool]$Tweak)
-    @{ At = $At.ToString('s', [Globalization.CultureInfo]::InvariantCulture); Minutes = [int]$Seen.Minutes; HomePauses = [int]$Seen.HomePauses; ScanPauses = [int]$Seen.ScanPauses; Tweak = $Tweak; Wireless = $Wireless }
+    param([Parameter(Mandatory)][hashtable]$Seen, [Parameter(Mandatory)][datetime]$At, [bool]$Wireless, [bool]$Tweak, [string]$Setup = '')
+    @{
+        At = $At.ToString('s', [Globalization.CultureInfo]::InvariantCulture); Minutes = [int]$Seen.Minutes; HomePauses = [int]$Seen.HomePauses; ScanPauses = [int]$Seen.ScanPauses
+        OutPauses = [int]$Seen.OutPauses; PcPauses = [int]$Seen.PcPauses; UnknownPauses = [int]$Seen.UnknownPauses
+        Tweak = $Tweak; Wireless = $Wireless; Medium = $(if ($Wireless) { 'Wifi' } else { 'Cable' }); Setup = $Setup
+    }
 }
 
-# With and without «Menos parones del wifi», from the kept watches of one network: the newest of each that lasted
-# NetWatchMinMinutes. Pauses per hour have to fall to half or less. $null when there is not one of each, or
-# there was nothing to improve.
+# The kept watches long enough to be compared, the newest first.
+function Get-JuicerLongWatches {
+    param([AllowNull()][object[]]$Watches)
+    @($Watches | Where-Object { $_ -and [int]$_.Minutes -ge $script:NetWatchMinMinutes } | Sort-Object { ConvertTo-JuicerSortDate $_.At } -Descending)
+}
+
+# Whether the pauses of one time are fewer (-1) or more (1) than those of another, or it can be chance (0). Pauses
+# that come when they come vary by the square root of how many there are, so two in an hour against none in ten
+# minutes says nothing. One of the two has to be half of the other or less, besides. The one rule for every comparison
+# of watches; the limits are our own choice.
+function Compare-JuicerPauseRate {
+    param([int]$Before, [double]$BeforeMinutes, [int]$Now, [double]$NowMinutes)
+    if ($BeforeMinutes -le 0 -or $NowMinutes -le 0) { return 0 }
+    $a = $Before / $BeforeMinutes
+    $b = $Now / $NowMinutes
+    if ($a -eq $b -or [Math]::Min($a, $b) -gt [Math]::Max($a, $b) / 2) { return 0 }
+    $chance = [Math]::Sqrt($Before / ($BeforeMinutes * $BeforeMinutes) + $Now / ($NowMinutes * $NowMinutes))
+    if ([Math]::Abs($a - $b) -lt $script:NetPauseSpread * $chance) { return 0 }
+    if ($b -lt $a) { -1 } else { 1 }
+}
+
+# With and without «Menos parones del wifi», from the kept watches of one network: the newest ones that are alike, and
+# the ones right before them that are not. Several in a row add up, so that «watch another match» is of use. $null when
+# there is not one of each, when there was nothing to improve, or when the last one was by cable. Helps: $null when so
+# few pauses tell nothing.
 function Compare-JuicerWatches {
     param([AllowNull()][object[]]$Watches)
-    $good = @($Watches | Where-Object { $_ -and $_.Wireless -ne $false -and [int]$_.Minutes -ge $script:NetWatchMinMinutes } | Sort-Object { ConvertTo-JuicerSortDate $_.At } -Descending)
-    $with = @($good | Where-Object { $_.Tweak }) | Select-Object -First 1
-    $without = @($good | Where-Object { -not $_.Tweak }) | Select-Object -First 1
-    if (-not $with -or -not $without -or [int]$without.HomePauses -lt 1) { return $null }
-    $a = [double]$without.HomePauses / [int]$without.Minutes
-    $b = [double]$with.HomePauses / [int]$with.Minutes
-    $helps = $b -le $a / 2
-    $text = "Sin el ajuste, $(Format-JuicerCount ([int]$without.HomePauses) 'parón' 'parones') en $([int]$without.Minutes) minutos; con él, $([int]$with.HomePauses) en $([int]$with.Minutes)."
-    @{ Helps = $helps; Text = $(if ($helps) { "$text Es poca muestra: si vuelves a notarlos, repite la prueba." } else { "$text No se nota mejora: puedes quitarlo." }) }
+    $good = @(Get-JuicerLongWatches $Watches)
+    if ($good.Count -eq 0 -or $good[0].Wireless -eq $false) { return $null }
+    $good = @($good | Where-Object { $_.Wireless -ne $false })
+    # Connected the same way: one by a repeater and one by the router would give the tweak what the change of device did.
+    $setup = [string]$good[0].Setup
+    if ($setup -notin '', 'NoSe') { $good = @($good | Where-Object { [string]$_.Setup -in '', 'NoSe', $setup }) }
+    $sum = @{ With = @{ Pauses = 0; Minutes = 0 }; Without = @{ Pauses = 0; Minutes = 0 } }
+    $turns = 0
+    $last = $null
+    foreach ($w in $good) {
+        $side = if ($w.Tweak) { 'With' } else { 'Without' }
+        if ($side -ne $last) { $turns++; $last = $side }
+        if ($turns -gt 2) { break }
+        $sum[$side].Pauses += [int]$w.HomePauses
+        $sum[$side].Minutes += [int]$w.Minutes
+    }
+    $without = $sum.Without
+    $with = $sum.With
+    if ($with.Minutes -eq 0 -or $without.Pauses -lt 1) { return $null }
+    $change = Compare-JuicerPauseRate $without.Pauses $without.Minutes $with.Pauses $with.Minutes
+    $expected = $without.Pauses / $without.Minutes * $with.Minutes
+    $text = "Sin el ajuste, $(Format-JuicerCount $without.Pauses 'parón' 'parones') en $($without.Minutes) minutos; con él, $($with.Pauses) en $($with.Minutes)."
+    if ($change -lt 0) { return @{ Helps = $true; Text = "$text Es poca muestra: si vuelves a notarlos, repite la prueba." } }
+    # Down to half or less, but it can be chance: neither is it known, and «no se nota mejora» would deny its own figures.
+    $fewer = 2 * $with.Pauses * $without.Minutes -le $without.Pauses * $with.Minutes
+    if ($change -eq 0 -and ($fewer -or $expected -lt $script:NetPausesToTell)) { return @{ Helps = $null; Text = "$text Con tan pocos no se puede saber si ayuda: vigila otra partida." } }
+    @{ Helps = $false; Text = "$text No se nota mejora: puedes quitarlo." }
 }
 
 # The watches kept in conexion.json, of every network. A file that is not there, is busy or is not right gives
@@ -2265,6 +2378,7 @@ function Get-WinWifiHelperState {
 
 function Install-WinWifiHelper {
     if (-not (Test-JuicerWindows)) { return }
+    $user = Get-JuicerTaskUser
     $dir = Get-JuicerAudioHelperDir
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $file = Join-Path $dir $script:WifiHelperFile
@@ -2272,7 +2386,6 @@ function Install-WinWifiHelper {
     Remove-Item -LiteralPath $answer -Force -ErrorAction SilentlyContinue
     # Everything as the audio's helper does it: with a BOM, no window, as the person and not elevated.
     [IO.File]::WriteAllText($file, (Get-JuicerWifiHelperScript), (New-Object Text.UTF8Encoding $true))
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-JuicerHiddenTaskAction -Script $file
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $trigger.Delay = 'PT30S'
@@ -2299,7 +2412,10 @@ function Install-WinWifiHelper {
 function Remove-WinWifiHelper {
     if (-not (Test-JuicerWindows)) { return }
     $dir = Get-JuicerAudioHelperDir
-    if ($null -ne (Get-ScheduledTask -TaskName $script:WifiTask -ErrorAction SilentlyContinue)) {
+    $task = Get-ScheduledTask -TaskName $script:WifiTask -ErrorAction SilentlyContinue
+    if ($null -ne $task) {
+        # Where the task says: it may be of another account of this PC.
+        $dir = (Get-JuicerTaskScript $task (Join-Path $dir $script:WifiHelperFile)) -replace '[\\/][^\\/]*$', ''
         Stop-ScheduledTask -TaskName $script:WifiTask -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $script:WifiTask -Confirm:$false
     }

@@ -171,7 +171,7 @@ function Get-JuicerAdviceRule {
         }
         'privacidad.telemetria' {
             if ($Hw.Insider) { return New-JuicerVerdict 'NoRecomendado' 'Estás en Windows Insider, que necesita los datos de diagnóstico.' }
-            return New-JuicerVerdict 'Recomendado' 'Quita los picos de disco y CPU de CompatTelRunner.'
+            return New-JuicerVerdict 'Recomendado' 'Desactiva las tareas de CompatTelRunner: lo normal es que sus picos de disco y CPU desaparezcan.'
         }
         'update.drivers' {
             if ($discrete) { return New-JuicerVerdict 'Recomendado' "Tienes gráfica dedicada: que Windows Update no sustituya el driver que instalaste del fabricante.$(if ($Hw.Home) { ' En Windows Home puede no respetarse.' })" }
@@ -230,4 +230,16 @@ function Get-JuicerRecommendedTweaks {
     param([Parameter(Mandatory)][hashtable]$Hw)
     $advice = Get-JuicerAdvice $Hw
     @(Get-JuicerCatalog | Where-Object { $_.Level -ge 1 -and $_.Level -lt 3 -and $advice[$_.Id].Verdict -eq 'Recomendado' })
+}
+
+# Of a list of tweaks, the ones that are not a good idea on this PC, as @{ Id; Title; Reason }: for whoever
+# picks a whole profile by its level, which knows nothing about the PC. Advice is Get-JuicerAdvice's; without
+# it there is nothing to say. The Extreme level is left out: each of those is confirmed on its own.
+function Get-JuicerAdvisedAgainst {
+    param([object[]]$Tweaks = @(), [hashtable]$Advice)
+    if (-not $Advice) { return }
+    foreach ($t in @($Tweaks | Where-Object { $_ -and [int]$_.Level -in 1, 2 })) {
+        $v = $Advice[[string]$t.Id]
+        if ($v -and $v.Verdict -eq 'NoRecomendado') { @{ Id = [string]$t.Id; Title = [string]$t.Title; Reason = [string]$v.Reason } }
+    }
 }

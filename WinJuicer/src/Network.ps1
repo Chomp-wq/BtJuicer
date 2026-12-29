@@ -214,7 +214,7 @@ function Invoke-JuicerUpdateReset {
         if ($svc -and $svc.Status -eq 'Running') { $wasRunning += $s }
     }
     foreach ($s in $services) {
-        try { Stop-Service -Name $s -Force -ErrorAction Stop; $out += @{ Step = "Detener $s"; Ok = $true } } catch { $out += @{ Step = "Detener $s"; Ok = $false; Output = "$_" } }
+        try { Stop-WinService $s; $out += @{ Step = "Detener $s"; Ok = $true } } catch { $out += @{ Step = "Detener $s"; Ok = $false; Output = "$_" } }
     }
     $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
     $dirs = @((Join-Path $env:SystemRoot 'SoftwareDistribution'), (Join-Path $env:SystemRoot 'System32\catroot2'))
@@ -228,7 +228,7 @@ function Invoke-JuicerUpdateReset {
         }
     }
     foreach ($s in @($services | Where-Object { $wasRunning -contains $_ })) {
-        try { Start-Service -Name $s -ErrorAction Stop } catch { Write-JuicerLog "No se pudo arrancar ${s}: $_"; $out += @{ Step = "Iniciar $s"; Ok = $false; Output = "$_" } }
+        try { Start-WinService $s } catch { Write-JuicerLog "No se pudo arrancar ${s}: $_"; $out += @{ Step = "Iniciar $s"; Ok = $false; Output = "$_" } }
     }
     foreach ($dir in $dirs) {
         $old = @(Get-ChildItem -LiteralPath (Split-Path -Parent $dir) -Directory -Filter ((Split-Path -Leaf $dir) + '.old-*') -ErrorAction SilentlyContinue | Sort-Object Name)

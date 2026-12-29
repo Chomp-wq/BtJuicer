@@ -237,10 +237,38 @@ Describe 'Plan de energía y estabilidad' {
         @($f | Where-Object { $_.Title -like '3 apagados inesperados*' }).Count | Should -Be 1
         @($f | Where-Object { $_.Title -like 'La gráfica se reinició 2 veces en 30 días' })[0].Severity | Should -Be 'Medio'
         # Without a figure: Windows writes one entry per core each time.
-        @($f | Where-Object { $_.Title -eq 'El firmware ha frenado el procesador en los últimos 7 días' }).Count | Should -Be 1
+        @($f | Where-Object { $_.Title -eq 'El firmware ha limitado el procesador en los últimos 7 días' }).Count | Should -Be 1
         $ok = @(Get-JuicerStabilityFindings -MemoryOc $true)
         $ok[0].Severity | Should -Be 'Ok'
         $ok[0].Detail | Should -BeLike '*XMP/EXPO*'
+    }
+
+    It 'que el firmware limite el procesador es información, y no tapa que todo está bien' {
+        $f = @(Get-JuicerStabilityFindings -Throttle 40)
+        $f.Count | Should -Be 2
+        $f[0].Severity | Should -Be 'Ok'
+        $f[1].Severity | Should -Be 'Info'
+        $f[1].Detail | Should -BeLike 'Suele ser normal*'
+        $f[1].Detail | Should -Not -BeLike '*pasta térmica*'
+        # Not in the way of a real error either.
+        @(Get-JuicerStabilityFindings -Throttle 40 -Whea @{ 18 = 1 } | Where-Object { $_.Severity -eq 'Ok' }).Count | Should -Be 0
+    }
+
+    It 'el límite de FPS que aconseja es el que pone su frame pacer, no «3 por debajo»' {
+        $gpus = @((Get-JuicerGpuTraits 'NVIDIA GeForce RTX 4070'), (Get-JuicerGpuTraits 'AMD Radeon RX 7800 XT'))
+        foreach ($hz in 60, 144, 180, 240) {
+            $f = @(Get-JuicerDriverAdvice $gpus -Hz $hz)
+            $f.Count | Should -Be 2
+            foreach ($x in $f) { $x.Detail | Should -BeLike "*pantalla de $hz Hz, $(Get-JuicerVrrPacerCap $hz):*" -Because $hz }
+        }
+        # A screen whose variable refresh ends before its Hz: the limit goes with where it ends.
+        @(Get-JuicerDriverAdvice $gpus -Hz 180 -VrrMax 144)[0].Detail | Should -BeLike "*llega a 144 Hz, $(Get-JuicerVrrPacerCap 144):*"
+        # Without a screen to ask, no figure.
+        $none = @(Get-JuicerDriverAdvice $gpus)[0].Detail
+        $none | Should -BeLike '*(Win Juicer lo calcula en Juegos)*'
+        $none | Should -Not -Match 'Hz, \d'
+        $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/Tuning.ps1'
+        [IO.File]::ReadAllText($src) | Should -Not -BeLike '*3 por debajo*'
     }
 
     It 'una riada de errores de PCIe (WHEA 17) no tapa los fatales, y si llega al tope dice «al menos»' {
@@ -483,6 +511,32 @@ Describe 'Consejero' {
         (Get-JuicerAdvice $od)['apps.onedrive'].Verdict | Should -Be 'Recomendado'
         @(Get-JuicerRecommendedTweaks $od | Where-Object { $_.Id -eq 'apps.onedrive' }).Count | Should -Be 0
         @($r | Where-Object { $_.Level -eq 3 }).Count | Should -Be 0
+    }
+}
+
+Describe 'Un perfil entero en un equipo concreto' {
+    It 'dice qué ajustes del perfil no convienen aquí y por qué, sin los extremos' {
+        $tweaks = @(
+            @{ Id = 'a'; Title = 'Uno'; Level = 1 }, @{ Id = 'b'; Title = 'Dos'; Level = 2 }
+            @{ Id = 'c'; Title = 'Tres'; Level = 3 }, @{ Id = 'd'; Title = 'Cuatro'; Level = 1 }, @{ Id = 'e'; Title = 'Cinco'; Level = 1 }
+        )
+        $advice = @{
+            a = @{ Verdict = 'Recomendado'; Reason = 'Sí.' }; b = @{ Verdict = 'NoRecomendado'; Reason = 'Tienes impresora.' }
+            c = @{ Verdict = 'NoRecomendado'; Reason = 'No.' }; d = @{ Verdict = 'Opcional'; Reason = 'Depende.' }
+        }
+        $r = @(Get-JuicerAdvisedAgainst $tweaks $advice)
+        $r.Count | Should -Be 1
+        $r[0].Id | Should -Be 'b'
+        $r[0].Title | Should -Be 'Dos'
+        $r[0].Reason | Should -Be 'Tienes impresora.'
+        @(Get-JuicerAdvisedAgainst $tweaks $null).Count | Should -Be 0
+        @(Get-JuicerAdvisedAgainst @() $advice).Count | Should -Be 0
+    }
+
+    It 'con una impresora, el perfil Equilibrado lleva algo que no conviene' {
+        $r = @(Get-JuicerAdvisedAgainst (Get-JuicerProfile 2) (Get-JuicerAdvice (New-TestHw -Extra @{ Printers = @('Impresora de prueba') })))
+        @($r | Where-Object { $_.Reason -like 'Tienes impresora*' }).Count | Should -BeGreaterThan 0
+        foreach ($x in $r) { $x.Reason | Should -Not -BeNullOrEmpty -Because $x.Id }
     }
 }
 

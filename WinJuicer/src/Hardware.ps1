@@ -255,6 +255,93 @@ function Get-JuicerRamRating {
     $null
 }
 
+# --- Secure Boot and TPM -----------------------------------------------------
+
+# The security chip, asked once. Nothing when Windows finds none; throws when it cannot answer.
+function Get-JuicerTpm { Get-JuicerCimOnce 'Win32_Tpm' 'root/cimv2/Security/MicrosoftTpm' }
+
+# @{ Uefi; SecureBoot; Tpm; Tpm2 }, each true, false or null when it cannot be told. Firmware is Windows'
+# own note of how it started (1 the old BIOS way, 2 UEFI) and SecureBoot its switch (1 or 0), both null when
+# missing. Tpm: there is a chip and it is on; Tpm2, and it is a 2.0 one. TpmRead is whether Windows
+# answered about it: only then does «no chip» mean anything.
+function ConvertTo-JuicerBootSecurity {
+    param($Firmware, $SecureBoot, $Tpm, [bool]$TpmRead)
+    $s = @{ Uefi = $null; SecureBoot = $null; Tpm = $null; Tpm2 = $null }
+    if ($null -ne $SecureBoot) { $s.SecureBoot = [int]$SecureBoot -eq 1 }
+    if ($null -ne $Firmware -and [int]$Firmware -in 1, 2) { $s.Uefi = [int]$Firmware -eq 2 }
+    # One needs the other.
+    if ($s.SecureBoot) { $s.Uefi = $true } elseif ($s.Uefi -eq $false) { $s.SecureBoot = $false }
+    if ($TpmRead) {
+        $s.Tpm = $null -ne $Tpm -and $Tpm.IsEnabled_InitialValue -ne $false
+        if (-not $s.Tpm) { $s.Tpm2 = $false }
+        elseif ([string]$Tpm.SpecVersion -match '^\s*(\d+)\.') { $s.Tpm2 = [int]$Matches[1] -ge 2 }
+    }
+    $s
+}
+
+# Read only: Win Juicer never touches any of this.
+function Get-JuicerBootSecurity {
+    $control = 'HKLM\SYSTEM\CurrentControlSet\Control'
+    $firmware = Read-JuicerReg $control 'PEFirmwareType'
+    $secure = Read-JuicerReg "$control\SecureBoot\State" 'UEFISecureBootEnabled'
+    $tpm = $null
+    $read = $false
+    try { $tpm = @(Get-JuicerTpm)[0]; $read = $true } catch { Write-JuicerLog "Diagnóstico: Windows no ha contestado sobre el TPM: $($_.Exception.GetBaseException().Message)" }
+    ConvertTo-JuicerBootSecurity -Firmware $(if ($firmware) { $firmware.Value }) -SecureBoot $(if ($secure) { $secure.Value }) -Tpm $tpm -TpmRead $read
+}
+
+# Games whose maker says they do not run without these, by the name of the .exe. Only with a page of the maker
+# that says so. Exe names from memory, like the ones of the anti-cheats (Safety.ps1): one that is wrong only
+# leaves the finding as information. Call of Duty has one .exe for several games, and not all of them ask for it.
+$script:SecureBootGames = @(
+    @{ P = '^bf6\.exe$'; Says = 'Battlefield 6 lo exige, según EA.'; Needs = 'SecureBoot', 'Tpm2'; Date = '2026-12-29'; Source = 'https://www.ea.com/games/battlefield/battlefield-6/news/get-ready-for-battlefield-6' }
+    @{ P = '^(cod\d*(-cod)?|blackops7|warzone)\.exe$'; Says = 'Call of Duty: Black Ops 7 y Warzone lo exigen, según Activision; los demás de la serie, no.'; Needs = 'SecureBoot', 'Tpm2'; Date = '2026-12-29'; Source = 'https://support.activision.com/articles/trusted-platform-module-and-secure-boot' }
+)
+
+# Exes are the names of the games found on this PC. Off is information, and a warning only when one of them
+# asks for it. Never «actívalo» alone: with the disk in the old format, Windows would not start.
+function Get-JuicerBootSecurityFindings {
+    param([Parameter(Mandatory)][hashtable]$State, [string[]]$Exes = @())
+    $area = 'Arranque seguro'
+    $off = @(foreach ($k in 'SecureBoot', 'Tpm2') { if ($State[$k] -eq $false) { $k } })
+    $on = @(foreach ($k in 'SecureBoot', 'Tpm2') { if ($State[$k] -eq $true) { $k } })
+    $names = @{ SecureBoot = 'arranque seguro'; Tpm2 = 'TPM 2.0' }
+    foreach ($k in 'SecureBoot', 'Tpm2') {
+        if ($null -eq $State[$k]) { New-JuicerUnreadFinding $area "No se ha podido saber si tienes activado el $($names[$k])" 'Windows no da el dato' }
+    }
+    if ($off.Count -eq 0) {
+        if ($on.Count -eq 2) { New-JuicerFinding $area 'Ok' 'Arranque seguro y TPM 2.0 activados' 'Es lo que piden algunos juegos con antitrampas para abrirse.' }
+        elseif ($on.Count -eq 1) { New-JuicerFinding $area 'Ok' $(if ($on[0] -eq 'SecureBoot') { 'Arranque seguro activado' } else { 'TPM 2.0 activado' }) }
+        return
+    }
+    $title = $(if ($off.Count -eq 2) { 'Arranque seguro desactivado y sin un TPM 2.0 activo' } elseif ($off[0] -eq 'SecureBoot') { 'Arranque seguro desactivado' } else { 'Sin un TPM 2.0 activo' })
+    $games = @(foreach ($g in $script:SecureBootGames) {
+            if (@($Exes | Where-Object { $_ -match $g.P }).Count -gt 0 -and @($g.Needs | Where-Object { $off -contains $_ }).Count -gt 0) { $g.Says }
+        })
+    $lead = if ($games.Count -gt 0) { "Tienes un juego que puede no dejarte jugar así. $($games -join ' ')" }
+    else { 'No es un fallo: Windows funciona sin ello, con menos protección al arrancar. Algunos juegos con antitrampas lo piden para abrirse, como Battlefield 6 o Call of Duty: Black Ops 7.' }
+    $steps = @()
+    # An old chip is not switched on in the BIOS.
+    if ($off -contains 'SecureBoot' -or -not $State.Tpm) { $steps += 'Se activa en la BIOS; Win Juicer no lo toca. Antes, si tu disco está cifrado con BitLocker, guarda su clave de recuperación: Windows puede pedírtela al volver.' }
+    if ($off -contains 'SecureBoot') {
+        $steps += $(if ($State.Uefi -eq $true) { 'Tu Windows ya arranca en modo UEFI, que es lo que necesita el arranque seguro.' }
+            elseif ($State.Uefi -eq $false) { 'Tu Windows arranca en el modo antiguo de la BIOS: antes hay que pasar el disco de MBR a GPT y la placa a UEFI. Si cambias la BIOS sin hacerlo, Windows no arrancará.' }
+            else { 'Antes, abre «Información del sistema» y mira «Modo de BIOS»: si no dice UEFI, no lo actives sin pasar antes el disco de MBR a GPT, o Windows no arrancará.' })
+    }
+    if ($off -contains 'Tpm2') {
+        $steps += $(if ($State.Tpm) { 'El TPM de este equipo es de una versión anterior a la 2.0. Mira en la web del fabricante si se puede actualizar.' }
+            else { 'El TPM suele estar apagado en la BIOS: búscalo como Intel PTT o AMD fTPM.' })
+    }
+    New-JuicerFinding $area $(if ($games.Count -gt 0) { 'Medio' } else { 'Info' }) $title "$lead $($steps -join ' ')"
+}
+
+# The games are the ones the gallery remembers: nothing is looked for just for this.
+function Get-JuicerBootSecurityAudit {
+    $exes = @()
+    try { $exes = @(Get-JuicerKnownGameExes) } catch { Write-JuicerLog "Diagnóstico: sin la lista de juegos: $_" }
+    Get-JuicerBootSecurityFindings (Get-JuicerBootSecurity) $exes
+}
+
 # --- Peripherals and the rest ----------------------------------------------
 
 # PDF and XPS writers, OneNote and fax are printers only in name.
@@ -417,6 +504,12 @@ function Set-JuicerHardwareProfileCache {
     if ($HardwareProfile -is [System.Collections.IDictionary] -and $HardwareProfile.Cpu -and @($HardwareProfile.Cpu.Keys).Count -gt 0 -and $HardwareProfile.Contains('Gpus')) { $script:HardwareProfile = $HardwareProfile }
 }
 
+# The second half of the build number, which is the level of patches; 0 when it cannot be read.
+function Get-JuicerWindowsUbr {
+    $u = Read-JuicerReg 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'UBR'
+    if ($u -and $null -ne $u.Value) { [int]$u.Value } else { 0 }
+}
+
 # Everything the advisor and the review need, gathered in one go. Each part
 # fails on its own: a machine without WMI still gets a profile.
 function Get-JuicerHardwareProfile {
@@ -426,7 +519,7 @@ function Get-JuicerHardwareProfile {
         Cpu = Get-JuicerCpuInfo; Gpus = @(); RamBytes = [int64]0; Modules = @(); Laptop = $false; OnBattery = $false
         ModernStandby = (Test-JuicerModernStandby); SystemDisk = $null; Printers = @(); Adapters = @(); RefreshMax = 0; Monitor = $null
         OneDrive = (Get-JuicerOneDriveState); Edge = (Test-JuicerEdgeInstalled); Home = (Test-JuicerHomeEdition)
-        Insider = (Test-JuicerInsider); Build = (Get-JuicerWindowsBuild); Support = (Get-JuicerWindowsSupportInfo)
+        Insider = (Test-JuicerInsider); Build = (Get-JuicerWindowsBuild); Ubr = (Get-JuicerWindowsUbr); Support = (Get-JuicerWindowsSupportInfo)
         Wsl = (Test-JuicerRegKey 'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss')
         Docker = (Test-JuicerRegKey 'HKLM\SOFTWARE\Docker Inc.\Docker Desktop')
         # The Xbox app comes with Windows; Gaming Services only arrives with
@@ -503,8 +596,12 @@ function Format-JuicerHardwareSummary {
     if ($Hw.SystemDisk) { $lines += ('Disco de Windows: {0} ({1}, {2})' -f $Hw.SystemDisk.Name, $Hw.SystemDisk.Media, $Hw.SystemDisk.Bus) }
     if ($Hw.Support) {
         if ($Hw.Support.Windows10 -and -not $Hw.Support.Business -and $Now.Date -le $script:EsuHomeEnd) {
-            # Enrolled or not cannot be told: neither «sin parches» nor «con parches» would be true for everyone.
-            $lines += "Windows: Windows 10, con parches de seguridad sólo si está inscrito en ESU (hasta el $(Format-JuicerLongDate $script:EsuHomeEnd))"
+            # Whether it is enrolled cannot be told, but the number says which patches it has. Only the number: the date
+            # of the last one takes a while to ask, and this is drawn when the window opens (the diagnosis does ask).
+            $until = Format-JuicerLongDate $script:EsuHomeEnd
+            $lines += $(if ([int]$Hw.Build -ne 19045 -or [int]$Hw.Ubr -le 0) { "Windows: Windows 10, con parches de seguridad sólo si está inscrito en ESU (hasta el $until)" }
+                elseif ([int]$Hw.Ubr -lt $script:EsuFirstUbr) { 'Windows: Windows 10, sin los parches de seguridad posteriores a octubre de 2025' }
+                else { "Windows: Windows 10 (compilación $($Hw.Build).$($Hw.Ubr)), con parches de seguridad de la extensión ESU, que termina el $until" })
         } else {
             $state = if ($Hw.Support.End -lt $Now) { 'sin parches de seguridad desde el' } else { 'con parches de seguridad hasta el' }
             $lines += ('Windows: {0}, {1} {2}' -f $Hw.Support.Version, $state, $Hw.Support.End.ToString('d'))

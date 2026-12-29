@@ -228,6 +228,48 @@ Describe 'Modo de energía en cualquier equipo con el plan Equilibrado' {
         $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 0 -BatteryFlag 8 -Percent 80
         @(Get-JuicerDrift).Count | Should -Be 0
     }
+
+    It 'aplicado con el cargador: con batería se ve puesto, y deshacer no toca el modo de la batería' {
+        $t = Find-JuicerTweak 'energia.modo'
+        $saver = '961cc777-2547-4f9d-8174-7d86181b8a7a'
+        $m.Backend.State.PowerModeDc = $saver
+        $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 1 -BatteryFlag 8 -Percent 90
+        (Invoke-JuicerTweak $t).Outcome | Should -Be 'Aplicado'
+        $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 0 -BatteryFlag 8 -Percent 80
+        (Get-JuicerTweakState $t).State | Should -Be 'Aplicado'
+        $r = Undo-JuicerTweak 'energia.modo'
+        $r.Outcome | Should -Be 'Error'
+        $r.Message | Should -BeLike '*Conecta el cargador y vuelve a deshacerlo.'
+        $m.Backend.State.PowerModeDc | Should -Be $saver
+        $m.Backend.State.PowerMode | Should -Be $script:BestMode
+        (Read-JuicerJournal).Count | Should -Be 1
+        $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 1 -BatteryFlag 8 -Percent 80
+        (Undo-JuicerTweak 'energia.modo').Outcome | Should -Be 'Deshecho'
+        $m.Backend.State.PowerMode | Should -Be $script:NoMode
+        $m.Backend.State.PowerModeDc | Should -Be $saver
+    }
+
+    It 'aplicado con batería: pide quitar el cargador' {
+        $m.Backend.State.PowerModeDc = $script:NoMode
+        $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 0 -BatteryFlag 8 -Percent 80
+        (Invoke-JuicerTweak (Find-JuicerTweak 'energia.modo')).Outcome | Should -Be 'Aplicado'
+        $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 1 -BatteryFlag 8 -Percent 80
+        (Undo-JuicerTweak 'energia.modo').Message | Should -BeLike '*Quita el cargador un momento y vuelve a deshacerlo.'
+        $m.Backend.State.PowerMode | Should -Be $script:NoMode
+    }
+
+    It 'uno de antes, sin saber de qué lado era: con batería pide el cargador; enchufado, o en un sobremesa, como siempre' {
+        $old = { @{ Id = 'energia.modo'; Title = 'Modo'; Category = 'Energía'; Reboot = 'No'; AppliedAt = '2026-01-01T00:00:00'; Actions = @(@{ Type = 'Custom'; Id = 'Custom|energia.modo|overlay'; TweakId = 'energia.modo'; CustomKey = 'overlay'; State = @{ Mode = $script:NoMode } }) } }
+        Save-JuicerJournal @(& $old)
+        $m.Backend.State.PowerMode = $script:BestMode
+        $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 0 -BatteryFlag 8 -Percent 80
+        $r = Undo-JuicerTweak 'energia.modo'
+        $r.Outcome | Should -Be 'Error'
+        $r.Message | Should -BeLike '*Si lo aplicaste con batería, enchúfalo y deshazlo igualmente*'
+        $m.Backend.State.Power = ConvertFrom-JuicerPowerStatus -AcLine 1 -BatteryFlag 8 -Percent 80
+        (Undo-JuicerTweak 'energia.modo').Outcome | Should -Be 'Deshecho'
+        $m.Backend.State.PowerMode | Should -Be $script:NoMode
+    }
 }
 
 Describe 'Plan de energía «Win Juicer» en un portátil' {
@@ -262,6 +304,29 @@ Describe 'Plan de energía «Win Juicer» en un portátil' {
         @($m.Backend.State.Calls | Where-Object { $_ -like 'powercfg.exe /setacvalueindex*' }).Count | Should -Be 5
         @($m.Backend.State.Calls | Where-Object { $_ -like 'powercfg.exe /setdcvalueindex*' }).Count | Should -Be 0
         $m.Fake.Dc.Count | Should -Be 0
+    }
+
+    It 'si el plan de antes ya no existe, deshacer deja el Equilibrado y lo dice' {
+        $maker = '11111111-2222-3333-4444-555555555555'
+        [void]$m.Fake.Plans.Add($maker)
+        $m.Fake.Active = $maker
+        (Invoke-JuicerTweak (Find-JuicerTweak 'energia.plan')).Outcome | Should -Be 'Aplicado'
+        # The maker's program is uninstalled, and its plan with it.
+        $m.Fake.Plans.Remove($maker)
+        $r = Undo-JuicerTweak 'energia.plan'
+        $r.Outcome | Should -Be 'Deshecho' -Because $r.Message
+        $r.Message | Should -BeLike '*ya no existe*Equilibrado de Windows*'
+        $m.Fake.Active | Should -Be '381b4222-f694-41f0-9685-ff5bb260df2e'
+        $m.Fake.Plans | Should -Not -Contain $planId
+        (Read-JuicerJournal).Count | Should -Be 0
+    }
+
+    It 'si no se pueden leer los planes, no se da ninguno por desaparecido' {
+        (Invoke-JuicerTweak (Find-JuicerTweak 'energia.plan')).Outcome | Should -Be 'Aplicado'
+        $m.Backend.State.Run = { param($Tool, $Arguments) $null = $Tool, $Arguments; [pscustomobject]@{ Code = 1; Output = 'Acceso denegado' } }
+        { Test-JuicerPlanExists $planId } | Should -Throw '*no pudo leer los planes*Acceso denegado*'
+        (Undo-JuicerTweak 'energia.plan').Outcome | Should -Be 'Error'
+        (Read-JuicerJournal).Count | Should -Be 1
     }
 }
 
@@ -440,8 +505,10 @@ Describe 'Windows 10: fin de soporte y nombres' {
         $f[0].Detail | Should -BeLike '*cuenta estándar*'
         $f[0].Detail | Should -BeLike '*copias de seguridad*'
         $f[0].Detail | Should -BeLike '*Comprobación de estado del PC*'
-        $f[0].Detail | Should -BeLike '*Get-Tpm*'
-        $f[0].Detail | Should -BeLike '*Confirm-SecureBootUEFI*'
+        # No homework in PowerShell: what can be looked at, Win Juicer looks at.
+        $f[0].Detail | Should -Not -BeLike '*Get-Tpm*'
+        $f[0].Detail | Should -Not -BeLike '*Confirm-SecureBootUEFI*'
+        $f[0].Open | Should -Be 'ms-settings:windowsupdate'
         $f[0].Detail | Should -BeLike '*12 de octubre de 2027*'
         $f[0].Detail | Should -Not -BeLike '*octubre de 2026*'
         $e = @(Get-JuicerSupportFindings (Get-JuicerWindowsSupport 19045 'Enterprise') -Now ([datetime]'2026-11-26'))

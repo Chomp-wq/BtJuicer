@@ -386,4 +386,25 @@ Describe 'Audio: el script del ayudante y la parte nativa' {
         & (Get-Module WinJuicer) { Get-WinAudioInfo } | Should -BeNullOrEmpty
         (& (Get-Module WinJuicer) { Get-WinAudioHelperState }).Installed | Should -BeFalse
     }
+
+    It 'sin el archivo del ayudante no se pregunta por su tarea, que es lo lento' {
+        if (-not (Test-JuicerWindows)) { Set-ItResult -Skipped -Because 'sólo en Windows'; return }
+        Mock -ModuleName WinJuicer Get-JuicerAudioHelperDir { Join-Path $TestDrive 'sin-ayudante' }
+        Mock -ModuleName WinJuicer Get-ScheduledTask { throw 'no hacía falta' }
+        $s = & (Get-Module WinJuicer) { Get-WinAudioHelperState }
+        $s.Installed | Should -BeFalse
+        $s.Running | Should -BeFalse
+        Should -Invoke -ModuleName WinJuicer Get-ScheduledTask -Times 0 -Exactly
+    }
+
+    It 'el script de «<name>» es el que ya tiene la gente' -TestCases @(
+        @{ name = 'audio'; fn = 'Get-JuicerAudioHelperScript'; sha = 'b2a29b71c5c09421f4b15cfcdb4e8a78a2a0cbaba63c22c168183068a4b031f1' }
+        @{ name = 'wifi'; fn = 'Get-JuicerWifiHelperScript'; sha = '49474c2620548e9da6ecde12fbfaf5985fd50ca8c49d6561a67ff7fc8a7a9681' }
+    ) {
+        # It is written when the tweak is applied and nothing updates it afterwards.
+        $text = (& $fn).Replace("`r`n", "`n")
+        $hash = [Security.Cryptography.SHA256]::Create()
+        $got = -join @($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
+        $got | Should -Be $sha -Because 'el script de quien ya lo tiene no se actualiza solo: añade Update-JuicerSessionHelpers en esta misma versión, y después cambia aquí la huella'
+    }
 }
