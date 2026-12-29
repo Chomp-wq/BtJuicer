@@ -80,11 +80,12 @@ Para quien programa: [estructura](#estructura), [estado](#estado) y [pruebas](#p
 
 ## Problemas frecuentes
 
-**No se abre la ventana.** Espera un minuto: si no puede salir, Win Juicer lo
-intenta de otra manera y, si tampoco, sigue en un menú de texto con el que puedes
-hacer casi todo. También puedes pedir ese menú desde el principio: extrae el zip, haz clic
-derecho dentro de la carpeta (en Windows 10, con la tecla Mayús pulsada), elige «Abrir en
-Terminal» o «Abrir la ventana de PowerShell aquí» y escribe `.\WinJuicer.cmd -Consola`.
+**No se abre la ventana.** Espera un minuto, o hasta tres en un PC lento si dice «Sigue
+abriéndose…»: si no puede salir, Win Juicer lo intenta de otra manera y, si tampoco, sigue en
+un menú de texto con el que puedes hacer casi todo. También puedes pedir ese menú desde el
+principio: extrae el zip, haz clic derecho dentro de la carpeta (en Windows 10, con la tecla
+Mayús pulsada), elige «Abrir en Terminal» o «Abrir la ventana de PowerShell aquí» y escribe
+`.\WinJuicer.cmd -Consola`.
 
 **He pulsado «No» cuando pedía permiso.** No ha pasado nada: sin permiso de
 administrador, Win Juicer no se abre. Vuelve a pegar la orden y pulsa **Sí**.
@@ -126,9 +127,20 @@ puedes hacerlo desde el menú de texto (opción 11) o con `-RestaurarDiario`.
 un DNS puestos a mano, se han borrado. Win Juicer guardó antes una copia: mira
 [Mantenimiento](#mantenimiento).
 
+**En un hotel o en el trabajo no se abre ninguna web** (con la protección contra contenido
+adulto puesta). Esa red no deja salir al DNS del filtro. No es una avería: en otra red
+vuelve a funcionar solo. Usa los datos del móvil, o pregunta en recepción si pueden permitir
+185.228.168.168 y 185.228.169.168 (nivel estricto) o 185.228.168.10 y 185.228.169.11
+(equilibrado).
+
+**Las webs para adultos se abren con la protección puesta.** Pulsa **Comprobar**: te dice qué
+falla. Si parece que en tu red contesta otro en lugar del filtro, puede que sea tu router o tu
+operador. Mira si el router tiene una opción de DNS, «DNS seguro» o control parental que ponga
+el suyo, o pregunta a tu operador cómo quitarlo.
+
 **Quiero pedir ayuda.** En **Equipo**, **Guardar informe** deja un archivo de texto en
-el escritorio con el diagnóstico, y le quita tu nombre de usuario y el de tu PC. Revísalo
-antes de publicarlo.
+el escritorio con el diagnóstico y lo que ha cambiado Win Juicer, y le quita tu nombre de
+usuario y el de tu PC. Revísalo antes de publicarlo.
 
 ## Deshacer los cambios
 
@@ -161,7 +173,8 @@ la línea de órdenes (`-Desinstalar`).
 Primero te enseña qué se va y qué se queda, y pregunta. Si aceptas:
 
 1. **Deshace todos tus cambios.** Si alguno no se puede deshacer, o hay un juego
-   abierto que tiene que esperar, se para ahí, no borra nada y te dice por qué.
+   abierto que tiene que esperar, se para ahí, no borra nada y te dice por qué. Si lo que
+   falla es una app que Microsoft ya no ofrece, te propone quitarla de la lista y seguir.
 2. **Quita lo suyo**: sus tareas de inicio de sesión, su copia en
    `Archivos de programa`, lo que descargó la orden de una línea y sus datos
    (ajustes de tus juegos, medidas, también las de tu red, portadas, el diario y el registro).
@@ -171,7 +184,8 @@ Se queda:
 - Lo que instalaste con winget, lo que ya se limpió y los puntos de restauración.
 - La carpeta donde descomprimiste el zip, si lo usaste así: ésa bórrala tú.
 - **La protección contra contenido adulto, si la activaste.** Es para siempre: sigue
-  funcionando igual, con la tarea, la copia de Win Juicer y el registro que necesita.
+  funcionando igual, con la tarea, la copia de Win Juicer, sus datos (nivel, día y sitios
+  bloqueados) y el registro que necesita.
 
 ## Volver a una versión anterior
 
@@ -263,7 +277,7 @@ máximo. Las carpetas de versiones anteriores sólo se borran pasados 7 días.
 
 Las versiones las publica GitHub Actions desde la rama principal, y sólo si han
 salido bien el análisis del código, las pruebas en Windows (con Windows PowerShell
-5.1 y con PowerShell 7) y la prueba de la protección en un navegador Brave de verdad.
+5.1 y con PowerShell 7) y la prueba de la protección en Brave, Chrome y Edge de verdad.
 Después descarga lo que acaba de publicar y comprueba que es lo que debe ser. Las
 versiones se numeran `año.mes.día.número`, y Win Juicer las enseña por su fecha.
 
@@ -302,7 +316,8 @@ La ventana empieza **sencilla**, para que cualquiera pueda usarla: la pestaña
 
 Mientras optimiza, la tarjeta enseña cuánto falta. Al acabar, otra dice qué se ha hecho y
 qué ha fallado, y si algo no se completa hasta reiniciar o volver a entrar, abajo sale
-**Reiniciar…** o **Cerrar sesión…**, que pregunta antes.
+**Reiniciar…** o **Cerrar sesión…**, que pregunta antes. Tiene que ser Reiniciar, no Apagar:
+con el inicio rápido de Windows, apagar no completa esos cambios.
 
 Con eso, más **Equipo**, **Juegos**, **Mi red** y **Deshacer**, no hace falta nada más.
 
@@ -345,10 +360,10 @@ Las cinco primeras están siempre; el resto aparece con el **modo avanzado**.
 | Pestaña | Para qué es |
 |---|---|
 | **Empezar** | Los cuatro botones de arriba, con el estado de cada cosa; «Listo para jugar», las novedades cuando estrenas versión y, sólo si algo que aplicaste ya no está puesto, «Qué ha cambiado». |
-| **Equipo** | El hardware detectado y el diagnóstico completo, BIOS y overclock incluidos. «Aplicar lo recomendado para este equipo», «Guardar informe» (un .txt en el escritorio, para guardarlo o pedir ayuda en un foro), «Medir antes y después» y «Probar mi conexión». |
+| **Equipo** | El hardware detectado y el diagnóstico completo, BIOS y overclock incluidos. «Aplicar lo recomendado para este equipo», «Guardar informe» (un .txt en el escritorio, para guardarlo o pedir ayuda en un foro), «Medir antes y después» y «Probar mi conexión». Lo que se arregla en Configuración lleva un botón que abre esa página. |
 | **Juegos** | La galería de tus juegos, con sus portadas, que encuentra solo. «Optimizar todos» en un clic, o pulsa un juego para su página: frame pacer (fluidez o latencia, ritmo automático o el tuyo, calibrar), gráfica potente, prioridad por encima de lo normal, modo prudente, medir FPS y frametimes, cómo ha ido el juego con el tiempo, y qué poner dentro del juego. En «Mi pantalla y el frame pacer…», cómo usas el monitor y si es OLED, el motor y, con todas las opciones, medir cualquier juego y las exclusiones de Defender. |
 | **Mi red** | Cómo está conectado tu PC, qué tal va la conexión en calma y con la línea ocupada, dónde falla y qué hacer primero. También «Ping a otras ciudades» y «Vigilar mientras juego» ([abajo](#mi-red)). |
-| **Deshacer** | Todo lo que ha cambiado Win Juicer, para devolverlo a como estaba: agrupado por cuándo se hizo, lo último arriba, con «todos» en cada grupo y una pregunta antes de deshacer. Una app que la Tienda ya no tiene se puede quitar de la lista. Abajo del todo, «Quitar Win Juicer de este PC». |
+| **Deshacer** | Todo lo que ha cambiado Win Juicer, para devolverlo a como estaba: agrupado por cuándo se hizo, lo último arriba, con «todos» en cada grupo y una pregunta antes de deshacer. Una app que la Tienda ya no tiene se puede quitar de la lista, y lo que hizo otra cuenta de este PC dice de quién es. Abajo del todo, «Quitar Win Juicer de este PC». |
 | **Ajustes** | Todos los ajustes en una lista, para elegirlos uno a uno (arriba). Selección rápida: *Para este equipo* · *Seguro* · *Rendimiento* · *Extremo*. A la derecha, los detalles del ajuste; las preferencias (tema oscuro, extensiones…), el plan de máximo rendimiento y el DNS; y los perfiles: guardar y cargar tu selección, y *Exportar lo aplicado…* e *Importar…* para llevar tu configuración a otro PC. |
 | **Arranque** | Lo que arranca solo con Windows, para apagarlo o encenderlo, y qué es cada cosa: prescindible, opcional o necesaria. Botón para desactivar de golpe los prescindibles. Junto a cada uno, los segundos de más que tardó en un arranque lento, si Windows los midió (abajo). Las apps de la Tienda se cambian en Configuración, y un botón te lleva allí. |
 | **Debloat** | Las apps que vienen con Windows y siguen instaladas, una a una, con lo que es cada una. |
@@ -368,8 +383,9 @@ Atajos: **Esc** borra lo escrito en un buscador y vuelve de la página de un
 juego a la galería, **Ctrl+F** lleva al buscador de la pestaña (juegos, ajustes
 o programas) y **F5** vuelve a leer la pestaña.
 
-Se abre sin ninguna ventana negra detrás. Si en 40 segundos no ha salido, se abre a
-la manera de antes, con ella; y si quieres verla siempre (para ver un error, por
+Se abre sin ninguna ventana negra detrás. Si en 40 segundos no da señales, se abre a la
+manera de antes, con ella; si está cargando en un PC lento, espera más (tres minutos como
+mucho) y dice «Sigue abriéndose…». Si quieres verla siempre (para ver un error, por
 ejemplo), pon la variable de entorno `WINJUICER_CONSOLA_VISIBLE=1`.
 
 ### El menú de texto
@@ -406,7 +422,8 @@ En los submenús, **0** vuelve atrás y, además de los números:
 
 - **Diagnóstico**: **G** guarda el informe.
 - **Perfiles**: **V** (o **V 2**, para el segundo) enseña qué cambiaría sin cambiar
-  nada, **E** exporta tu configuración e **I** importa una.
+  nada, **E** exporta tu configuración e **I** importa una. Antes de aplicar uno dice qué no
+  conviene en tu equipo y por qué, y pregunta si lo deja fuera (Intro = sí).
 - **Ajustes uno a uno**: vale el número o el identificador (`juegos.hags`).
 - **Juegos**: 1 tus juegos, 2 frame pacer, 3 medir FPS, 4 configurar un juego, 5 los ya
   configurados, 6 exclusiones de Defender y 7 optimizar solos los juegos nuevos. En el
@@ -414,9 +431,12 @@ En los submenús, **0** vuelve atrás y, además de los números:
 - **Mi red**: 1 prueba rápida, 2 medir también con la línea ocupada, 3 sin ocuparla, 4 con
   una descarga tuya, 5 ping a otras ciudades, 6 vigilar mientras juegas, 7 cambiar cómo
   estás conectado, 8 ajustes que puedes probar, 9 la página de tu router y 10 olvidar esta red.
+- **Protección**: con ella puesta, 6 deja en el escritorio un acceso directo de la ayuda.
 - **Mantenimiento**: 7 crea un punto de restauración.
 - **Deshacer**: **T** para todo y, si algo tuyo ya no está puesto, **V** para volver
-  a aplicarlo.
+  a aplicarlo. Lo que hizo otra cuenta de este PC lleva «(de la cuenta X)».
+
+Si algún cambio espera a que reinicies, el menú principal lo dice en una línea.
 
 Una opción o un número que no existe se dice y vuelve a pedir; si la
 entrada se cierra (una tubería que acaba), los menús salen en vez de repetirse.
@@ -437,14 +457,22 @@ internet para:
     tu router y 1.1.1.1 (Cloudflare). Al vigilar, dos veces por segundo, 3 horas como mucho;
   - con la línea ocupada, además, la prueba de velocidad de Cloudflare y, si no puede,
     una descarga de OVHcloud: unos 75 MB de bajada por cada 100 Mb/s de tu línea y otro
-    tanto de subida según lo que suba, nunca más de 1 GB en total;
+    tanto de subida según lo que suba, nunca más de 1 GB en total. Si sales a internet por
+    un móvil o por una conexión de uso medido, avisa antes de lo que gasta;
   - «Ping a otras ciudades»: 12 centros de datos de Amazon. Abre y cierra cinco conexiones
     con cada uno, sólo para ver cuánto tardan;
 - y la protección contra contenido adulto, si la activas: todo el equipo pregunta al DNS
-  filtrado de CleanBrowsing o, si falla, al de Cloudflare. Antes de activarla mira si
-  contestan y, si no, si Windows encuentra `www.msftconnecttest.com`. «Comprobar» pregunta por
-  el nombre de una web de adultos conocida y por los de Google y su búsqueda segura, y su
-  tarea, por el de la búsqueda segura de Brave. Sólo se preguntan nombres: no se abre ninguna web.
+  filtrado de CleanBrowsing o, si falla, al de Cloudflare, y su tarea pregunta por el nombre
+  de la búsqueda segura de Brave. No se abre ninguna web. Además:
+  - antes de activarla o subirla, mira si el filtro contesta y si bloquea una web de adultos
+    conocida; si no contesta, si Windows encuentra `www.msftconnecttest.com`;
+  - «Comprobar» pregunta por esa misma web a tu DNS, al del filtro y al de Google (8.8.8.8,
+    sólo para ver que el cortafuegos lo corta), y a tu DNS, por los nombres de Google y su búsqueda
+    segura. Si nadie contesta, prueba a conectar con el puerto 443 de CleanBrowsing y Cloudflare y
+    hace ping a tu router;
+  - en los dos casos, si el filtro deja pasar esa web, pregunta quién contesta de verdad con uno
+    o dos nombres de CleanBrowsing (`iptest.whois.dnscontest.cleanbrowsing.org` y
+    `mylocation.whois.dnscontest.cleanbrowsing.org`).
 
 Ni las medidas de red ni las comprobaciones de la protección llevan datos tuyos; quien contesta
 ve la dirección IP de tu conexión, como cualquier web. El DNS filtrado ve, como cualquier otro, los
@@ -487,7 +515,7 @@ PowerShell 7.
 .\WinJuicer.ps1 -LimitarFps cs2.exe,eldenring.exe       # frame pacer al ritmo recomendado, solo cada vez que los abras
 .\WinJuicer.ps1 -LimitarFps cs2.exe -Fps 237            # o al tuyo
 .\WinJuicer.ps1 -CalibrarJuego cs2.exe                  # lo mide con su ritmo y propone el que sostiene; lo aplica si dices que sí
-.\WinJuicer.ps1 -CalibrarJuego cs2.exe -Si              # y aplica la propuesta sin preguntar
+.\WinJuicer.ps1 -CalibrarJuego cs2.exe -Si              # y aplica la propuesta sin preguntar (salvo si el ritmo lo elegiste tú)
 .\WinJuicer.ps1 -CalibrarJuego cs2.exe -Prioridad Latencia  # para competitivos: por encima de los Hz si da para ello
 .\WinJuicer.ps1 -MotorPacer rtss                        # RivaTuner en vez del driver (admite décimas)
 .\WinJuicer.ps1 -ModoPrudente Activar -Juego cs2.exe    # sólo el límite de FPS en ese juego (Desactivar para volver)
@@ -507,7 +535,7 @@ PowerShell 7.
 .\WinJuicer.ps1 -BloquearWeb Reddit,ejemplo.com          # con la protección activa: bloqueadas para siempre
 .\WinJuicer.ps1 -ProteccionAdultos Estado
 .\WinJuicer.ps1 -ProteccionAdultos Comprobar            # ¿filtra de verdad en este PC? Y si no, por qué
-.\WinJuicer.ps1 -ProteccionAdultos Ayuda                # «Necesito ayuda ahora», también sin tenerla activada
+.\WinJuicer.ps1 -ProteccionAdultos Ayuda                # «Necesito ayuda ahora», también sin tenerla activada y sin permisos de administrador
 .\WinJuicer.ps1 -Instalar Valve.Steam,Discord.Discord
 .\WinJuicer.ps1 -Exportar C:\mi-config.json             # lo que Win Juicer cambió aquí
 .\WinJuicer.ps1 -Importar C:\mi-config.json -Simular    # en otro PC: qué haría
@@ -537,18 +565,26 @@ antes de tocar nada, en vez de hacer sólo una: ejecútalas una detrás de otra.
 `-BloquearWeb` admite `X`, `Reddit`, `Tumblr`, `Telegram`, `Discord`, `Bluesky`, `IA` (Grok y
 Character.AI), `Buscadores` (Qwant, Mojeek y Startpage) y cualquier dominio.
 
-Con `-Si`, `-MiRed` ocupa la línea sin preguntar, menos si Windows tiene la conexión como de uso
-medido: entonces sólo mide en calma. Activar o subir la protección no sigue, ni con `-Si`, si tu
-red no deja usar el filtro. Y los dos ajustes que cortan internet unos segundos
-(`reparar.tarjetared` y `red.eee`) lo preguntan antes; con `-Si`, siguen.
+Con `-Si` no se pregunta. Aun así:
+- `-MiRed` sólo mide en calma si la conexión es de uso medido o sales a internet por un móvil:
+  gastar esos datos hay que aceptarlo a mano.
+- `-CalibrarJuego` no cambia un ritmo que elegiste tú: enseña la propuesta y la orden para ponerla.
+- `-ProteccionAdultos` no la activa ni la sube si tu red no deja usar el filtro.
+- `-Desinstalar` no olvida nada: si algo no se puede deshacer, no se quita.
+
+`-Perfil` aplica el perfil entero y avisa de lo que no conviene en tu equipo. Los dos ajustes que
+cortan internet unos segundos (`reparar.tarjetared` y `red.eee`) lo preguntan antes; con `-Si`, siguen.
 
 Los ajustes del nivel Extremo y las apps marcadas «con cuidado» se confirman
 siempre uno a uno; sin preguntas, sólo con `-AceptoRiesgos`. Código de salida:
 0 si todo fue bien, 1 si algo falló, no se pudo leer o Windows no lo mantuvo, 2 si la
-orden no es válida o hacía falta una respuesta y no había nadie para darla.
+orden no es válida o hacía falta una respuesta y no había nadie para darla. Deshacer
+lo que es de otra cuenta y no se puede desde aquí cuenta como fallo, y `-ProteccionAdultos
+Comprobar` sale con 1 si algo no está bien o no se ha podido comprobar.
 Estos códigos valen desde una consola de administrador: desde una que no lo es,
 Win Juicer se vuelve a abrir con permisos elevados en otra ventana y la
-original sale con 0 sin esperar el resultado.
+original sale con 0 sin esperar el resultado (menos `-ProteccionAdultos Ayuda`, que no
+los pide).
 
 ## Recomendado para este equipo
 
@@ -597,8 +633,9 @@ dice, y deja el motivo en `registro.log`:
   habitual (`WHEA_UNCORRECTABLE_ERROR`, `CLOCK_WATCHDOG_TIMEOUT`,
   `MEMORY_MANAGEMENT`…), apagados inesperados, reinicios de la gráfica (los que
   apunta Windows, los que apunta el driver de NVIDIA y los del informe de errores de
-  Windows), y si el firmware ha frenado el procesador por temperatura o
-  potencia. Si no ha podido leer todo el registro, no dice «sin errores».
+  Windows). Si no ha podido leer todo el registro, no dice «sin errores». Que el firmware
+  haya frenado el procesador por temperatura o potencia sale sólo como dato: suele ser
+  normal, sobre todo en un portátil.
 - **La edad del driver de la gráfica**: avisa a los seis meses en una NVIDIA, una
   AMD dedicada o una Intel Arc (sacan drivers para los juegos nuevos cada pocas
   semanas) y al año en una integrada; para tarjetas que el fabricante ya sólo
@@ -617,15 +654,23 @@ dice, y deja el motivo en `registro.log`:
 - **La gráfica**: límite de potencia bajado o subido (Afterburner), funcionando
   con menos líneas PCIe de las que tiene, Resizable BAR en NVIDIA RTX 30 o
   posterior, AMD RX 6000 o posterior e Intel Arc, que es donde más se nota (en las demás
-  no se juzga), y qué ajustes del panel de NVIDIA o AMD sí merecen la pena.
+  no se juzga), y qué ajustes del panel de NVIDIA o AMD sí merecen la pena. El límite de
+  FPS que aconseja es el mismo que pone el [frame pacer](#frame-pacer) en tu pantalla.
 - **Red**: sólo por wifi, el cable enchufado mientras Windows usa el wifi, una velocidad
   baja fijada a mano, un cable a medias (semidúplex) o a 100 Mb/s (si va a un repetidor, un
   mesh o un PLC, sólo como dato: muchos no dan más) y una red por cable que se ha cortado
-  tres veces o más en dos semanas. Lo demás, en [Mi red](#mi-red).
+  tres veces o más en dos semanas. Los cortes son los que apuntan Windows y los drivers de
+  algunas tarjetas Intel y Realtek: no todas lo hacen, así que no ver ninguno no prueba que
+  no los haya, y reiniciar el router o desenchufar el cable también cuenta. Lo demás, en
+  [Mi red](#mi-red).
 - **Programas**: software de overclock (Afterburner, Ryzen Master, XTU, o
   ThrottleStop si está abierto), de RGB pesado (Armoury Crate, iCUE…) y antivirus de terceros
   preinstalados.
-- **BitLocker** por software, como información: si lo quitas es decisión tuya.
+- **BitLocker** por software y la **seguridad basada en virtualización**, como información:
+  protegen, cuestan algo de rendimiento, y si los quitas es decisión tuya.
+- **Arranque seguro y TPM 2.0.** Sólo los mira. Avisa si tienes un juego que los exige
+  (Battlefield 6, Call of Duty: Black Ops 7 y Warzone) y te dice qué comprobar antes de
+  tocar la BIOS. Win Juicer no los activa.
 - **Pantallas**: la frecuencia por debajo de la que admite el monitor, la
   resolución por debajo de la nativa (la lee del EDID del propio monitor) y, en
   un sobremesa con gráfica dedicada, un monitor conectado a la salida de la
@@ -637,12 +682,14 @@ dice, y deja el motivo en `registro.log`:
   y edición. En Windows 11 Home y Pro, 24H2 dejó de recibirlos el 13 de octubre de
   2026; 25H2 los recibe hasta el 12 de octubre de 2027; 26H2, hasta el 10 de octubre
   de 2028; y 26H1, que sólo viene en equipos nuevos, hasta el 14 de marzo de 2028. Windows
-  10 dejó de recibirlos el 14 de octubre de 2025, salvo los equipos inscritos en las
-  actualizaciones de seguridad extendidas (**ESU**), que siguen hasta el 12 de octubre
-  de 2027; hace falta la versión 22H2, y Win Juicer no puede saber si el tuyo está
-  inscrito. Si una directiva `TargetReleaseVersion` te ata a una
-  versión antigua (algunas herramientas de «debloat» la ponen) o tienes las
-  versiones nuevas retrasadas, lo dice, y entonces no recomienda retrasarlas.
+  10 dejó de recibirlos el 14 de octubre de 2025, salvo los equipos con la versión 22H2
+  inscritos en las actualizaciones de seguridad extendidas (**ESU**), que siguen hasta el 12
+  de octubre de 2027. Si el tuyo está inscrito no se puede saber, pero sí si esos parches le
+  están llegando, van con retraso o no ha recibido ninguno: lo dicen la compilación y la fecha
+  del último. Y te dice qué le falta a tu equipo para Windows 11, menos si vale el procesador:
+  eso lo mira la app «Comprobación de estado del PC» de Microsoft. Si una directiva
+  `TargetReleaseVersion` te ata a una versión antigua (algunas herramientas de «debloat» la
+  ponen) o tienes las versiones nuevas retrasadas, lo dice, y entonces no recomienda retrasarlas.
 - **Combinaciones**: lo que sólo se ve mirando las piezas juntas.
   - La **RAM según el procesador**: en un Ryzen 5000 lo que rinde es 3600-3800
     en 1:1 con el Infinity Fabric, así que un kit de 4000 a 3600 está bien
@@ -664,17 +711,23 @@ dice, y deja el motivo en `registro.log`:
   - Un **procesador híbrido de Intel en Windows 10**, sin Thread Director.
 
 **Guardar informe** lo deja en el escritorio como
-`WinJuicer-diagnostico-<fecha>.txt`, con la versión de Win Juicer. Le quita tu nombre de
+`WinJuicer-diagnostico-<fecha>.txt`, con la versión de Win Juicer y lo que ha cambiado aquí:
+los ajustes aplicados, con su fecha, y los juegos con frame pacer. No dice qué DNS elegiste ni
+nada de la protección contra contenido adulto. Le quita tu nombre de
 usuario y el del PC; si alguno es muy corto o una palabra corriente, avisa de que puede
-seguir ahí. Revísalo antes de publicarlo. Win Juicer recuerda además
-qué salió en las últimas revisiones que has pedido (las 20 últimas, en `revisiones.json`)
-para decirte, al terminar, cuántas cosas quedan por arreglar respecto a la vez anterior.
+seguir ahí. Revísalo antes de publicarlo.
+
+Win Juicer recuerda además qué salió en las 20 últimas revisiones que has pedido y con qué
+versiones de Windows, driver de la gráfica y BIOS y qué velocidad de RAM. Al repetir la
+revisión te dice qué ha cambiado y cuántas cosas quedan por arreglar. Se guarda en tu PC
+(`revisiones.json`).
 
 ## Los tres perfiles
 
 Cada nivel incluye los anteriores. Lo «a la carta» (preferencias, componentes,
 OneDrive y los ajustes que lo dicen en las tablas de abajo) no está en ningún perfil:
-sólo se aplica si lo eliges.
+sólo se aplica si lo eliges. Antes de aplicar un perfil entero, Win Juicer dice qué
+ajustes suyos no convienen en tu equipo y por qué.
 
 | Perfil | Qué cuesta |
 |---|---|
@@ -733,7 +786,8 @@ antes que quepa.
 El plan propio parte del «Máximo rendimiento» (Ultimate Performance) de
 Windows y tiene un GUID fijo: ejecutar la herramienta dos veces no crea dos
 planes, y deshacer lo borra. En la ventana son los botones «Añadir y activar» y
-«Quitar». En un Ryzen X3D de dos CCD no se ofrece.
+«Quitar». En un Ryzen X3D de dos CCD no se ofrece. Deshacer vuelve al plan que tenías; si
+ya no existe, pone el Equilibrado de Windows y lo dice.
 
 **En un portátil**, el plan también escribe valores para la batería (si no,
 heredaría los de «Máximo rendimiento»: procesador clavado al 100 % y nada
@@ -750,7 +804,8 @@ enchufado y otro con batería: el ajuste cambia el de la fuente que uses al
 aplicarlo, así que **aplícalo con el cargador conectado** para tener «Mejor
 rendimiento» enchufado sin gastar batería. En un portátil con Windows 10 es el
 ajuste de energía recomendado, en lugar del plan. Win Juicer no da por
-cambiado el modo de enchufado cuando estás con batería.
+cambiado el modo de enchufado cuando estás con batería, y para deshacerlo te pide la misma
+fuente con la que lo aplicaste.
 
 ### Juegos
 
@@ -809,8 +864,8 @@ compartido y **silencioso** (no reproduce nada y no toma el dispositivo en
 exclusiva) en la salida predeterminada, con el período mínimo del driver, y que
 cambia de flujo si cambias de salida (auriculares que se enchufan, un driver que
 se reinicia). Se ejecuta con tu usuario (las sesiones de audio son de cada
-usuario; si Win Juicer corre como otra cuenta de administrador, ver «Un detalle
-si tu cuenta no es de administrador»), sin ventana (la tarea usa `conhost --headless`, porque Windows Terminal ignora «oculta»; las tareas de versiones anteriores se corrigen solas), con prioridad baja y de uno en uno, como tarea programada
+usuario; con los permisos de otra cuenta no se ofrece, ver «[Un detalle si tu cuenta no es de
+administrador](#un-detalle-si-tu-cuenta-no-es-de-administrador)»), sin ventana (la tarea usa `conhost --headless`, porque Windows Terminal ignora «oculta»; las tareas de versiones anteriores se corrigen solas), con prioridad baja y de uno en uno, como tarea programada
 al iniciar sesión, y se pone en marcha en cuanto lo aplicas. Deshacer, o
 «Deshacer todo», quita la tarea y el script y cierra el flujo: el audio vuelve a
 10 ms.
@@ -1047,10 +1102,13 @@ que lleva la firma de Intel.
 Eliges tu escena más exigente y habitual (no un menú), sin Alt-Tab durante toda la medida.
 Pulsas «Medir», vuelves al juego sin prisa y, en tu escena, pulsas **Ctrl+Mayús+F10**: un
 pitido al empezar y dos al terminar, con una notificación. Dura lo que elijas, de 30 a 120
-segundos. Pulsarla otra vez mientras mide la cancela sin guardar nada, igual que **Cancelar**;
-si no la pulsas en 5 minutos, no se mide. La tecla sólo está ocupada mientras espera o mide. Si el
-juego no la deja pasar, o la usa otro programa, hay una cuenta atrás de 20 segundos, que
-también puedes elegir tú (en la línea de órdenes, siempre una de 10).
+segundos. Pulsarla otra vez mientras mide la cancela sin guardar nada, igual que **Cancelar**.
+Si algo no sale como pediste suenan tres pitidos, y una notificación dice por qué: no la has
+pulsado en 5 minutos, o el juego no estaba abierto o se ha cerrado, y entonces no se mide; o la
+usa otro programa, y se mide con una cuenta atrás de 20 segundos. Esa cuenta, con los mismos
+pitidos al empezar y al acabar, sirve también si el juego no deja pasar la tecla, y la puedes
+elegir tú (en la línea de órdenes, siempre una de 10). La tecla sólo está ocupada mientras espera
+o mide.
 
 Antes de medir avisa si han cambiado el juego o el driver desde la última vez: las primeras
 partidas pueden dar tirones mientras el juego prepara otra vez sus sombreadores. Y si el juego
@@ -1061,8 +1119,8 @@ Al acabar dice:
 
 - **Media, 1 % bajo y 0,1 % bajo** (los FPS del 1 % y el 0,1 % de fotogramas
   más lentos: lo que se siente como tirón), el frametime mediano y los
-  **tirones por minuto**. Con cuatro tirones o más, también si vinieron de la gráfica o del lado
-  del procesador, y qué probar.
+  **tirones por minuto**. Si no hay tirones pero el ritmo varía, lo dice así. Con cuatro
+  tirones o más, también si vinieron de la gráfica o del lado del procesador, y qué probar.
 - **La latencia**: del inicio de cada fotograma a la pantalla y, cuando
   tocas el ratón o el teclado, de ahí a la pantalla (la mediana; PresentMon la
   mide por software, sin hardware aparte). Con diez clics o más, cuánto tarda un clic en
@@ -1117,10 +1175,11 @@ Al acabar dice:
   compara el ritmo (qué parte de los fotogramas cae en su sitio y cuánto cambia uno del
   siguiente), la latencia y la cola delante de la gráfica. Una sola medida puede variar por
   casualidad: repite la misma escena dos o tres veces.
-- **Si el frame pacer te ayuda en ese juego**: mide sin él, pónselo y vuelve a medir, y te
-  dirá si va mejor, igual o peor. Compara dos cosas, los fotogramas largos por minuto y lo que
-  tarda en verse un clic (o, sin clics de sobra, el ratón y el teclado), con la misma vara en
-  las dos medidas; los límites para decir mejor o peor los hemos elegido nosotros.
+- **Si el frame pacer te ayuda en ese juego**: mide la misma escena dos veces con él y dos sin
+  él, y te dirá si va mejor, igual o peor. Con menos medidas te enseña las cifras y dice cuáles
+  faltan: una sola puede ser casualidad. Compara los tirones por minuto (varios fotogramas largos
+  seguidos cuentan como uno) y lo que tarda en verse un clic, si hay 30 clics o más en cada
+  medida. Los límites para decir mejor o peor los hemos elegido nosotros.
 - **Con qué se midió**, guardado en cada medida (las últimas 20 de cada juego):
   el límite que tenía, el motor, los Hz y el modo del monitor, la prioridad, el
   driver de la gráfica, la versión de PresentMon, si la gráfica se frenó o
@@ -1255,11 +1314,13 @@ con Win Juicer cerrado:
   segundos (a elegir) con su ritmo y **te propone** el que sostiene de verdad: de
   tal a cual, y por qué. No cambia nada hasta que aceptas (en la ventana, un
   cuadro con Aplicar o Descartar; en la consola, S/N; con `-CalibrarJuego`,
-  sólo con `-Si`, y si no, pregunta, y sin respuesta no cambia nada). Antes de
+  sólo con `-Si`, y si no, pregunta, y sin respuesta no cambia nada). Un ritmo que elegiste
+  tú no se cambia sin decírtelo antes, y con `-Si` no se cambia. Antes de
   empezar dice cómo hacerlo: tu escena más exigente y habitual (no un menú), sin
   Alt-Tab, durante toda la medida. Si el 5 % más lento de
   los fotogramas no llega, lo baja a ese ritmo menos un 3 % de margen, sin salir
-  nunca del rango VRR.
+  nunca del rango VRR. Si no sostiene ni el más bajo que propone (30 FPS, o 3 por encima del
+  mínimo de tu VRR), lo dice y te aconseja bajar la calidad gráfica, en vez de darlo por bueno.
   Si lo sostiene pero con cola delante de la gráfica, lo baja **por latencia**
   hasta dejarle a la gráfica un 12 % de cada fotograma: menos fotogramas,
   pero cada uno llega antes a la pantalla. A frecuencia fija sin VRR ni
@@ -1273,8 +1334,8 @@ con Win Juicer cerrado:
   Si lo que deja al juego por debajo de su ritmo es NVIDIA Reflex o el límite del propio
   juego, lo dice y el ritmo no se toca: no es tu PC. Un límite así espera al principio de cada
   fotograma: los fotogramas varían un poco entre sí y la media se cumple, y eso se da por
-  bueno. En esos juegos el trabajo del procesador no se puede medir: si propone subir, es una
-  prueba que hay que verificar.
+  bueno, también si la gráfica va justa en algunos. En esos juegos el trabajo del procesador no se
+  puede medir: si propone subir, es una prueba que hay que verificar.
   Si el juego ya estaba abierto y sin su ritmo, esa medida sin límite también sirve: o te dice
   que tu PC da para él, y se pone al cerrar el juego (o la próxima vez que abras Win Juicer), o te
   propone uno más bajo, dicho como cálculo, para verificarlo después.
@@ -1619,9 +1680,10 @@ Dos niveles; se puede subir de equilibrada a estricta, nunca bajar:
 Si ya tenías la estricta de antes, Qwant y Mojeek se bloquean desde «Más sitios…».
 
 **Antes de activarla** (o de subirla) mira si esta red deja usar el filtro, si sales a
-internet por una VPN u otra conexión virtual y si el PC parece de una empresa, y te lo dice. Si
-la red no lo deja, activarla ahí podría dejarte sin webs: la consola y la línea de órdenes no
-siguen, y la ventana te lo advierte y deja elegido «Ahora no».
+internet por una VPN u otra conexión virtual, si parece que otro contesta en lugar del filtro y
+si el PC parece de una empresa, y te lo dice. Si la red no deja usar el filtro, activarla ahí
+podría dejarte sin webs: la consola y la línea de órdenes no siguen, y la ventana te lo advierte
+y deja elegido «Ahora no».
 
 En los dos niveles:
 
@@ -1648,8 +1710,8 @@ En los dos niveles:
   usa las últimas que supo o, si aún no supo ninguna, las que trae esta versión, que son
   también las de su búsqueda segura. Sus ventanas de Tor tampoco están. La búsqueda de Windows, en búsqueda segura
   estricta. Chrome y Edge dirán que los «administra tu organización»: son
-  estas reglas. Opera, Opera GX y Vivaldi no tienen reglas propias, aunque el DNS
-  filtrado y el cortafuegos también les afectan: si los usas, lo avisa.
+  estas reglas. Los demás navegadores (Opera, Vivaldi…) no tienen reglas propias, aunque el DNS
+  filtrado y el cortafuegos también les afectan: si tienes alguno, lo nombra.
 - **Archivo hosts:** un bloque propio deja sin conexión la VPN que trae Opera y los
   servidores de DNS cifrado sin filtro más conocidos,
   y las líneas que se añadan después enviando un nombre a una dirección de
@@ -1657,11 +1719,13 @@ En los dos niveles:
   Lo que ya había antes de activarla, y lo que apunta al propio PC o a la red
   local, se queda como estaba.
 - **Webs bloqueadas para siempre:** X, Reddit o Tumblr con un botón (con los
-  nombres de sus imágenes y vídeos), otras en «Más sitios…» y cualquiera escribiéndola.
+  nombres de sus imágenes y vídeos), otras en «Más sitios…» y cualquiera escribiéndola o
+  pegando su enlace. Si el enlace es de un resultado de Google, se bloquea la web a la que lleva.
   Chrome, Edge, Brave y Firefox cierran el sitio entero, con todas las direcciones que cuelgan
   de él, como los blogs de Tumblr; en los demás programas se bloquean el nombre y su `www`,
   en el archivo hosts. De direcciones que comparten muchos, como `google.com` o `com.es`, sólo
-  el nombre y su `www`. No se pueden quitar, y antes te dice qué pierdes con cada una:
+  el nombre y su `www`. No se pueden quitar, y antes te dice qué pierdes con cada una, también
+  si es una web de la que dependen otras cosas (Google, Microsoft, Steam…):
   - Telegram: la versión web y los enlaces `t.me`;
   - Discord: también su app y **el chat de voz con tus amigos**;
   - Bluesky; Grok y Character.AI; y los buscadores Qwant, Mojeek y Startpage.
@@ -1683,14 +1747,22 @@ En los dos niveles:
   programa deshace lo mismo una y otra vez, no se pelea con él: lo repone en
   la siguiente revisión. Con «mantener juegos» activado, su tarea también la
   revisa al iniciar sesión, y vuelve a crear la de la protección si alguien
-  la borró.
+  la borró. No se apaga desde «Programas de inicio», y si alguien la apaga o la borra,
+  vuelve al abrir Win Juicer.
+- **Si restauras Windows.** Si vuelves a un punto de restauración de antes de activarla, se
+  quita: abre Win Juicer y te ofrecerá volver a ponerla si puede, con su nivel, sus sitios
+  bloqueados y el día en que empezó. En la línea de órdenes, `-ProteccionAdultos Estado` lo dice
+  y `Activar` la repone; con `-NivelProteccion Estricto`, en la estricta. Antes mira la red y pide
+  confirmación, como la primera vez.
 - **Comprobar que funciona:** un botón (y `-ProteccionAdultos Comprobar`) que
   lo prueba de verdad: mira por qué adaptador sale tu conexión y si usa el
-  DNS filtrado, pregunta a Windows por una web para adultos para ver si la bloquea, si la
-  búsqueda segura de Google llega a todos los navegadores, y
+  DNS filtrado, pregunta por una web para adultos para ver si la bloquea, si la
+  búsqueda segura de Google llega a todos los navegadores, y si cada pieza está en su sitio (DNS,
+  cortafuegos, navegadores, archivo hosts y su tarea). También
   avisa de los navegadores abiertos desde antes de activarla. Si algo falla, o no se ha
   podido comprobar, dice qué y cómo arreglarlo; lo más habitual es una VPN que se lleva el
-  tráfico o un navegador que seguía abierto en segundo plano. Debajo, «Lo que hemos
+  tráfico, un navegador que seguía abierto en segundo plano o una red, como la de algunos
+  hoteles, que no deja salir al filtro. Debajo, «Lo que hemos
   encontrado abierto en este PC» dice qué conviene cerrar y cómo, para hacerlo en un momento
   tranquilo. No cambia el resultado ni se apunta en ningún sitio.
 - **Lo que no puede:** ver dentro de redes sociales o apps que sirven ese
@@ -1708,8 +1780,9 @@ En los dos niveles:
 
 En la tarjeta de la protección, en el menú de texto y con `-ProteccionAdultos Ayuda`. Funciona
 sin internet y también sin tener la protección activada, y no guarda nada. En la ventana, un
-botón bloquea el PC para que te levantes, sin cerrar nada. Está aquí entero para que puedas
-leerlo en el móvil.
+botón bloquea el PC para que te levantes, sin cerrar nada. Con la protección activada puedes
+poner en el escritorio un acceso directo, «Un momento», que la abre sin pedir la contraseña de
+administrador; se borra como cualquier otro. Está aquí entera para que puedas leerla en el móvil.
 
 **Ahora mismo**
 
@@ -1745,7 +1818,11 @@ guarda otra persona, en un mal momento no depende sólo de ti. Antes de hacerlo:
 - Los instaladores, algunos juegos con antitrampas y Win Juicer la pedirán. Los programas que
   no necesitan instalarse se abrirán igual.
 - Si se abre Win Juicer con esa contraseña, los ajustes de usuario van a esa cuenta, no a la tuya.
+  Por eso no los aplica desde ahí.
 - Hazlo sólo si lo decides tú, con alguien que te trate bien.
+
+Con la protección activada, la ayuda recuerda además que «Necesito ayuda ahora» no la pedirá si se
+abre con su propio acceso directo: ponlo antes en el escritorio.
 
 Los pasos (Win Juicer no enseña los dos últimos hasta que ve que hay otra cuenta de administrador):
 
@@ -1806,9 +1883,10 @@ Medir no cambia nada en Windows.
   falla en los dos en el mismo instante está en casa; si tu router iba bien, está de ahí hacia
   fuera. Después, una descarga y una subida, porque con la línea ocupada es cuando se estropean
   las partidas. Antes te dice [cuántos datos gasta](#qué-se-conecta-a-internet) y que internet irá
-  lento en casa unos 15 segundos. No mide con un juego abierto, y si Windows tiene tu conexión
-  como de uso medido, sólo ocupa la línea si lo confirmas. También puedes medir sólo en calma o
-  poner tú la descarga.
+  lento en casa unos 15 segundos. No mide con un juego abierto, y si tu conexión es de uso medido
+  o sales a internet por un móvil, sólo ocupa la línea si lo confirmas. También puedes medir sólo en
+  calma o poner tú la descarga: vale desde 2 Mb/s de bajada o 0,8 de subida, espera a que coja
+  velocidad y te avisa si no llegó a la mitad de lo que dio la última prueba.
 - **Cuánto sube el ping con la línea ocupada:** menos de 30 ms, «Aguanta bien»; desde 30, «Sube
   algo»; desde 60, «Se nota al jugar»; desde 200, «Se estropea». No es ninguna norma: son los
   límites que hemos elegido nosotros.
@@ -1817,11 +1895,15 @@ Medir no cambia nada en Windows.
   router, el remedio de verdad es buscar en él «SQM», «cake» o «fq_codel»: reparte la línea para que
   nadie haga cola.
 - **Antes y ahora.** Recuerda tus medidas de cada red y compara la última con la anterior y con la
-  primera. Lo que cambia menos de lo que varía sola una conexión cuenta como igual (los límites,
-  otra vez, son nuestros), y una mejora no se da por buena hasta que otra medida la confirma.
+  primera: el ping, cuánto varía y lo que se pierde, en calma y con la línea ocupada. Lo que cambia
+  menos de lo que varía sola una conexión cuenta como igual (los límites, otra vez, son nuestros), y
+  una mejora no se da por buena hasta que otra medida la confirma.
 - **Vigilar mientras juego.** Pregunta dos veces por segundo mientras juegas y, al pararla, dice a
-  qué hora hubo parones y si vinieron de tu casa, de fuera o de este PC usando internet. Un tirón
-  muy corto puede no verse. Para sola a las 3 horas o al cerrar Win Juicer.
+  qué hora hubo parones y si vinieron de tu casa, de fuera o de este PC, que sólo cuenta si de
+  verdad estaba llenando la línea (un vídeo no lo hace). Te dice qué hacer primero, y compara con la
+  partida anterior si fue por el mismo aparato y las dos duraron al menos 10 minutos: con muy pocos
+  parones, dice que no se puede saber. Un tirón muy corto puede no verse. Para sola a las 3 horas o
+  al cerrar Win Juicer.
 - **Ping a otras ciudades.** Cuánto tardan en contestar 12 centros de datos de Europa, América,
   Asia y Oceanía, para elegir la región de un juego. Son de Amazon, no los servidores de tu juego.
 - **Probar mi conexión** (en **Equipo**, la opción 1 de «Mi red» en el menú de texto, o
@@ -1842,7 +1924,7 @@ deshacer.
 |---|---|---|
 | Usar el cable antes que el wifi | Tienes los dos conectados y Windows usa el wifi | Mide por los dos en menos de un minuto; se queda sólo si por el cable va igual o mejor |
 | Wifi sin ahorro de energía | Vas por wifi, tu plan de energía lo tiene puesto y tu última medida no dice que en casa vaya bien | Mide con y sin él, por tramos, unos dos minutos; se queda sólo si se nota. Con batería, dura menos |
-| Menos parones del wifi mientras juegas | Al vigilar el wifi hubo dos parones o más dentro de casa | Con un juego a pantalla completa, pide al driver que no salga a buscar otras redes. Se queda sólo si tu wifi lo admite; después repites la vigilancia, al menos 10 minutos, y se compara. Usa una tarea, «Win Juicer - wifi sin parones» |
+| Menos parones del wifi mientras juegas | Al vigilar el wifi hubo dos parones o más dentro de casa | Con un juego a pantalla completa, pide al driver que no salga a buscar otras redes. Se queda sólo si tu wifi lo admite; después repites la vigilancia, al menos 10 minutos y por el mismo aparato, y se compara. Con pocos parones no se puede saber si ayuda: suma las partidas seguidas y te pide otra. Usa una tarea, «Win Juicer - wifi sin parones» |
 | Apagar el ahorro de energía del cable de red | El cable se ha cortado tres veces o más en dos semanas y la tarjeta es una Intel I225 o I226, o una Killer E3100 | A unos les sirve y a otros no: actualiza antes el driver, que es lo que más arregla. Una semana después compara los cortes. Internet se corta unos segundos al ponerlo y al quitarlo. No baja el ping |
 
 También ofrece ahí la [velocidad automática de la tarjeta](#reparación--deshacer-lo-que-otros-optimizadores-rompieron),
@@ -1901,12 +1983,11 @@ que abre Configuración:
   «tu driver no la admite») que apunta al ajuste `audio.latencia`. Lo que Windows
   no dice, no aparece. Ver **Audio**, arriba.
 - **Seguridad basada en virtualización (VBS / integridad de memoria)**, si está
-  en marcha (la misma clase de Windows que lee el diagnóstico): sólo
-  **informativa** (marca ℹ), nunca cuenta entre las cosas «por mirar»; quitarla es
-  del nivel Extremo y decides tú.
+  en marcha: sólo **informativa** (marca ℹ), aquí y en el diagnóstico. Dice qué protege y qué
+  cuesta, sin botón: no es un fallo, y quitarla es del nivel Extremo y decides tú.
 
 Lo que no se puede leer **no aparece**: no se da por bueno ni por malo. Se calcula
-en segundo plano al abrir la ventana, y de nuevo al aplicar algo.
+en segundo plano al abrir la ventana, y de nuevo al aplicar algo o con **Volver a mirar**.
 
 Al abrir la ventana, Empezar se dibuja en cuanto se lee el hardware y el estado de los
 ajustes; la comprobación de versiones, la protección, lo pendiente de los juegos, esta
@@ -1915,7 +1996,7 @@ botones (lo que pulses entre medias espera su turno y la ventana lo indica). Cad
 programa externo que Win Juicer lanza (`powercfg`, `nvidia-smi`…) tiene un tiempo máximo,
 salvo los que tardan de verdad (`dism`, `winget`). Si Win Juicer corre como otra
 cuenta de administrador que la de la sesión, Empezar y la consola avisan: los
-ajustes de usuario se aplicarían a esa otra cuenta.
+ajustes de usuario [no se aplican desde ahí](#un-detalle-si-tu-cuenta-no-es-de-administrador).
 
 ### Qué ha cambiado: lo que Windows deshace
 
@@ -2094,7 +2175,9 @@ deshacer**.
 - **Restablecer Windows Update:** su caché se renombra, no se borra, y sólo se guarda la
   última copia. El historial de actualizaciones empieza de cero. Vuelve a arrancar sólo los
   servicios que estaban en marcha.
-- **Crear punto de restauración**, el de Windows, antes de cambiar algo por tu cuenta.
+- **Crear punto de restauración**, el de Windows, antes de cambiar algo por tu cuenta. Volver a uno
+  de antes de activar la protección contra contenido adulto la quita ([qué
+  hacer](#protección-contra-contenido-adulto-opcional-y-para-siempre)).
 - **Abrir el registro de Win Juicer:** todo lo que ha hecho, con fecha.
 
 **La caché de shaders y Prefetch no se tocan**: vaciarlas hace que la
@@ -2116,7 +2199,8 @@ la moderación de interrupciones o el ahorro de energía del cable de red, los p
 DSCP. No para el servicio de wifi para que no busque redes. No desactiva Cortana por directiva en
 Windows 10 22H2: ya no está en la búsqueda y no ahorra nada. No pone el procesador al 100 % mínimo con batería ni fuerza el
 máximo rendimiento permanente en un portátil: con batería gasta la carga en
-horas y calienta sin que el juego lo pida; el máximo es para enchufado.
+horas y calienta sin que el juego lo pida; el máximo es para enchufado. No cambia nada en la
+BIOS: ni el arranque seguro ni el TPM.
 
 Cada una de estas cosas tiene su explicación en **No hacemos**. Resumen: o no
 hacen nada medible, o rompen algo, o las dos cosas. Varias, de hecho, las
@@ -2177,13 +2261,15 @@ la otra. Todo está en `%ProgramData%\WinJuicer`:
 |---|---|
 | `diario.json` y `diario.1.json` | Cómo estaba cada ajuste, para deshacerlo, y la copia anterior. |
 | `registro.log` | Lo que se ha hecho, con fecha. |
+| `proteccion.json` | Si activas la protección contra contenido adulto: su nivel, el día y los sitios bloqueados. Sólo está en tu PC, y se queda aunque quites Win Juicer. |
+| `negado.json` | Lo que esta versión de Windows no deja cambiar, para no dar esos ajustes por incompletos. |
 | `juegos.json` | Tus juegos: el `.exe` de cada uno, los ocultos y los que añadiste. |
 | `frame-pacer.json` y `monitores.json` | Calibraciones, motor y prioridad de cada juego, y cómo usas cada monitor. |
 | `juegos-fps.json` y `graficas.json` | Las medidas de FPS y la última gráfica de cada juego. |
 | `ultima-medida.csv` | Los tiempos de cada fotograma de la última medida, sólo los del juego (20 MB como mucho). Cada medida sustituye a la anterior. |
 | `conexion.json` | Las medidas de tu red, a qué aparato te conectas y lo que se vio al vigilar: sólo cifras (abajo). |
 | `medidas.json` | Las medidas de Antes y después. |
-| `revisiones.json` | Qué salió en los últimos diagnósticos. |
+| `revisiones.json` | Qué salió en los últimos diagnósticos, y con qué Windows, driver de la gráfica, BIOS y velocidad de RAM. |
 | `ajuste-fino.json` | Lo que apuntaste en Ajuste fino. |
 | `mantener.json` | Qué juegos ha visto ya la optimización automática. |
 | `interfaz.json` | Cómo dejaste la ventana y qué novedades has visto. |
@@ -2203,9 +2289,16 @@ mientras los uses, en `%LOCALAPPDATA%\WinJuicer`.
 
 ## Un detalle si tu cuenta no es de administrador
 
-Si entras con una cuenta estándar y das permisos con la contraseña de *otra*
-cuenta, los ajustes de usuario (ratón, animaciones, Game Bar…) se aplicarían a
-la cuenta de administrador, no a la tuya. El diagnóstico lo detecta y avisa.
+Si das permisos con la contraseña de *otra* cuenta (o Windows 11 tiene activada la
+protección de administrador), Win Juicer no aplica los ajustes de usuario (ratón, animaciones,
+Game Bar…): irían a esa otra cuenta. Salen con el motivo, y el diagnóstico también lo dice.
+
+- Lo de todo el PC funciona igual. Un ajuste que mezcla las dos cosas no se aplica.
+- En los juegos sólo se queda fuera la gráfica potente; el frame pacer y la prioridad se ponen
+  como siempre.
+- Lo que ya tenías aplicado en tu cuenta se ve y se deshace en la tuya, salvo las animaciones de
+  Windows y OneDrive: ésos los cambias tú desde tu cuenta, y Win Juicer te dice dónde.
+- Si el cambio es de alguien que no tiene la sesión abierta, se queda en **Deshacer** hasta que entre.
 
 ## Estructura
 
@@ -2276,7 +2369,7 @@ servicios, powercfg y bcdedit de verdad: aplica los tres niveles completos en la
 máquina del runner, lo deshace todo y comprueba que no queda rastro; hace la
 revisión de hardware y estabilidad con los registros de eventos reales; lista
 las apps y las características; construye la ventana y dibuja cada pestaña; activa
-la protección con un navegador Brave de verdad para ver que filtra; y mide una red de verdad,
+la protección con Brave, Chrome y Edge de verdad para ver que filtra; y mide una red de verdad,
 la del runner.
 
 Lo que una máquina virtual no tiene no se ha podido probar en ningún sitio: una
@@ -2299,9 +2392,12 @@ las apps, la limpieza y el inicio (`Programas`), la protección (`Proteccion`) y
 (`Modules`, `Features`, `Mejoras`), la ventana (`Ventana`), los menús (`Consola`), la línea de órdenes y
 que el código, su ayuda y este archivo no se separen (`Cli`, `Ordenes`), y publicar,
 actualizar y quitar Win Juicer (`Distribucion`). Trabajan sobre la máquina en memoria y carpetas
-temporales (`TestHelpers.ps1` las prepara). Sólo en CI, `tests/Brave` prueba la protección en un
-navegador Brave de verdad, `tests/Red` mide contra servidores de verdad y `Save-Screenshots.ps1`
-dibuja las pestañas. `Invoke-Tests.ps1` lanza todo lo demás.
+temporales (`TestHelpers.ps1` las prepara). `Invoke-Tests.ps1` las lanza.
+
+Sólo en CI, `tests/Brave` prueba la protección en un navegador Brave de verdad y
+`tests/Navegadores` mira que Chrome y Edge aceptan sus reglas y cierran un sitio entero (Firefox,
+por ahora, sólo avisa). `tests/Red` mide contra servidores de verdad y `Save-Screenshots.ps1` dibuja
+las pestañas. Una vez por semana se repite todo aunque no haya cambios.
 
 Las pruebas de `Windows.Tests.ps1` cambian de verdad la configuración del equipo,
 nivel Extremo incluido, y luego la devuelven. Están pensadas para una máquina

@@ -575,6 +575,8 @@ function Get-JuicerAudioReadyLines {
             & $add 'audio-latencia' $true ('Audio de baja latencia en marcha: {0} ms (por defecto {1} ms)' -f (Format-JuicerAudioMs $Info.CurrentMs), (Format-JuicerAudioMs $Info.DefaultMs)) '' $false
         } elseif ($Info.LowLatency -eq $true) {
             & $add 'audio-latencia' $true ('Audio: {0} ms ahora; tu driver permite {1} ms' -f (Format-JuicerAudioMs $Info.DefaultMs), (Format-JuicerAudioMs $Info.MinMs)) 'Quita unos 5-7 ms de latencia de audio a todos los programas. Ajuste «audio.latencia» (a la carta, se deshace).' $true
+            # For the window: the name of the tweak is only typed in the console.
+            $out[$out.Count - 1].Plain = 'Se pueden quitar unos 5-7 ms de latencia de audio a todos los programas. Es opcional y se deshace: está en Ajustes, en el modo avanzado.'
         } elseif ($Info.LowLatency -eq $false) {
             & $add 'audio-latencia' $true 'Tu driver de audio no admite baja latencia (mínimo = por defecto)' 'No hay período más corto que ganar con este driver.' $true
         }

@@ -207,6 +207,16 @@ Describe 'Novedades' {
         @($third.Lines).Count | Should -BeLessOrEqual 14
         $third.Lines[0] | Should -BeLike '*«Mi red»*'
     }
+
+    It 'quien vio la última publicada ve la nueva, y sólo la nueva; cabe en una tarjeta' {
+        $own = @(Get-JuicerNews $DistRoot)
+        $titles = @($own | ForEach-Object { $_.Title })
+        $titles | Should -Contain '29 de diciembre de 2026'
+        $seen = @(Select-JuicerUnseenNews $own '28 de diciembre de 2026 (tercera versión)' | ForEach-Object { $_.Title })
+        $seen | Should -Contain '29 de diciembre de 2026'
+        $seen | Should -Not -Contain '28 de diciembre de 2026 (tercera versión)'
+        @($own[0].Lines).Count | Should -BeLessOrEqual 14
+    }
 }
 
 Describe 'Lo que se publica' {

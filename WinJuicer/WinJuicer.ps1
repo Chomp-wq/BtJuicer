@@ -16,7 +16,8 @@
     Revisa el equipo, BIOS y overclock incluidos, y dice qué lo frena. No cambia nada.
 
 .PARAMETER Informe
-    Hace el diagnóstico y lo guarda en un archivo de texto en esa ruta. No cambia nada.
+    Hace el diagnóstico y lo guarda en un archivo de texto en esa ruta, con la
+    lista de lo que ha cambiado Win Juicer. No cambia nada.
 
 .PARAMETER Equipo
     Muestra el hardware detectado y, para cada ajuste, si conviene a este equipo y por qué.
@@ -87,7 +88,8 @@
     Mide ese juego (.exe) con su frame pacer durante 60 segundos (o los de
     -MedirJuego), empezando a los 10, y propone el ritmo que sostiene de
     verdad: más bajo si no llega, más alto si le sobra margen. Lo aplica si
-    dices que sí, o con -Si sin preguntar.
+    dices que sí, o con -Si sin preguntar. Si el ritmo de ahora lo elegiste tú,
+    -Si no lo cambia: lo dice, con la orden para poner el propuesto.
 
 .PARAMETER Prioridad
     Con -LimitarFps o -CalibrarJuego, qué pone primero el frame pacer en esos
@@ -156,7 +158,8 @@
     Cómo está conectado este PC, qué falla en tu red y qué hacer primero. Mide
     en calma y con la línea ocupada, que es cuando se estropean las partidas:
     antes dice cuántos datos gasta y pregunta (con -Si, no; si Windows la tiene
-    como de uso medido, -Si no basta y sólo mide en calma). Guarda la medida
+    como de uso medido o sales a internet por un móvil, -Si no basta y sólo mide
+    en calma). Guarda la medida
     para compararla con la siguiente. No cambia ningún ajuste: enseña los que
     podrías probar desde «Mi red», en la ventana o en el menú de texto.
     Código de salida: 0 si ha medido, 1 si no ha podido, 2 si no había nadie
@@ -177,7 +180,8 @@
     Aplica lo recomendado para este equipo según su hardware.
 
 .PARAMETER Perfil
-    Seguro, Rendimiento o Extremo. Cada nivel incluye los anteriores.
+    Seguro, Rendimiento o Extremo. Cada nivel incluye los anteriores. Se aplica
+    entero, y avisa de lo que no conviene en este equipo.
 
 .PARAMETER Aplicar
     Nombres cortos de ajustes concretos, separados por comas (ver -Lista).
@@ -203,7 +207,9 @@
     Win Juicer no la desactiva ni la baja de nivel, «Deshacer todo» no la toca
     y una tarea la repone si algo la cambia. Pide escribir ACTIVAR (o -Si).
     Subir: de equilibrada a estricta. Bloquear: las webs de -BloquearWeb, para
-    siempre. Estado: dice si está activa. Comprobar: prueba de verdad si este
+    siempre. Estado: dice si está activa, o si la tenías y ya no está (suele
+    pasar al restaurar Windows a un punto anterior); entonces, Activar la vuelve
+    a poner como estaba, nunca más baja. Comprobar: prueba de verdad si este
     PC está filtrado y dice por qué no, si no lo está (una VPN, un navegador
     abierto desde antes…) y qué hay en él que pueda saltárselo. Ayuda: qué hacer
     en un mal momento, con quién hablar y cómo proteger el móvil; también con la
@@ -231,7 +237,9 @@
 
 .PARAMETER Desinstalar
     Quita Win Juicer de este PC: enseña qué se va y qué se queda, pregunta (con
-    -Si, no), deshace sus cambios y borra sus tareas y sus carpetas. La
+    -Si, no), deshace sus cambios y borra sus tareas y sus carpetas. Si algo no
+    se puede deshacer, no se quita y termina con 1; si es una app que Microsoft
+    ya no ofrece, sin -Si pregunta si la quitas de la lista. La
     protección contra contenido adulto, si está activada, sigue funcionando.
     Con -Simular, sólo enseña la lista.
 

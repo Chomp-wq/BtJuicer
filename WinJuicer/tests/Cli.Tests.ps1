@@ -314,6 +314,26 @@ Describe 'Parámetros: WinJuicer.ps1, Start-Juicer y el README no se separan' {
         (@(Get-JuicerShieldExplanation 1) -join ' ').Contains($text) | Should -BeTrue
         $script:ReadmePlain.Contains($text) | Should -BeTrue
     }
+
+    It 'las direcciones y los nombres de la protección que da el README son los del programa' {
+        $s = & (Get-Module WinJuicer) {
+            @{ Strict = $script:ShieldDns[$script:ShieldLevels[2].Dns[0]].V4; Even = $script:ShieldDns[$script:ShieldLevels[1].Dns[0]].V4; Names = @($script:ShieldTextName, $script:ShieldTextPlace) }
+        }
+        # Somebody may read them out at a hotel's reception.
+        $text = '{0} (nivel estricto) o {1} (equilibrado)' -f ($s.Strict -join ' y '), ($s.Even -join ' y ')
+        $script:ReadmePlain.Contains($text) | Should -BeTrue -Because $text
+        # Whoever is contacted is said.
+        @($s.Names | Where-Object { -not $_ -or -not $script:ReadmePlain.Contains($_) }) | Should -BeNullOrEmpty
+    }
+
+    It 'las cifras de medir juegos y red que da el README son las del programa' {
+        $n = & (Get-Module WinJuicer) { @{ Runs = $script:ProofRuns; Clicks = $script:ProofClicks; Down = $script:NetOwnDownMbps; Up = $script:NetOwnUpMbps; Watch = $script:NetWatchMinMinutes } }
+        $n.Runs | Should -Be 2 -Because 'el README dice «dos veces con él y dos sin él»'
+        $up = $n.Up.ToString([Globalization.CultureInfo]::InvariantCulture).Replace('.', ',')
+        foreach ($text in 'mide la misma escena dos veces con él y dos sin él', "si hay $($n.Clicks) clics o más en cada medida", "vale desde $($n.Down) Mb/s de bajada o $up de subida", "si fue por el mismo aparato y las dos duraron al menos $($n.Watch) minutos") {
+            $script:ReadmePlain.Contains($text) | Should -BeTrue -Because $text
+        }
+    }
 }
 
 Describe 'Línea de órdenes: correcciones de la revisión' {
@@ -656,6 +676,7 @@ Describe 'Códigos de salida y avisos de la línea de órdenes' {
         $out[-1] | Should -Be 0
         (Get-CliText $out) | Should -BeLike '*Informe guardado en*Revísalo antes de publicarlo*'
         [IO.File]::ReadAllText($report) | Should -BeLike '*Win Juicer, *Algo que mirar*'
+        [IO.File]::ReadAllText($report) | Should -BeLike '*Lo que ha cambiado Win Juicer*'
         $out = @(Start-Juicer -Diagnostico 6>&1)
         $out[-1] | Should -Be 0
         (Get-CliText $out) | Should -BeLike '*Algo que mirar*'
@@ -758,6 +779,53 @@ Describe 'Códigos de salida y avisos de la línea de órdenes' {
         }
     }
 
+    It 'calibrar no toca con -Si un ritmo elegido a mano: se queda, lo dice y sale con 0' {
+        $script:CliOwn = 90
+        Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $null }
+        Mock -ModuleName WinJuicer Get-JuicerFrameGenMeasureWarning { '' }
+        Mock -ModuleName WinJuicer Get-JuicerShaderWarning { '' }
+        Mock -ModuleName WinJuicer Get-JuicerPacerFps { if ($script:CliOwn -lt 0) { throw 'no se puede leer' }; $script:CliOwn }
+        Mock -ModuleName WinJuicer Invoke-JuicerPacerCalibration { New-JuicerFinding 'Juego: a.exe' 'Info' 'medida' }
+        Mock -ModuleName WinJuicer Get-JuicerCalibrationProposal { @{ Exe = 'a.exe'; Old = 90; New = 120 } }
+        Mock -ModuleName WinJuicer Save-JuicerPacerCalibration { $f = New-JuicerFinding 'Juego: a.exe' 'Ok' 'Puesto'; $f.Outcome = 'Aplicado'; $f }
+        $out = @(Start-Juicer -CalibrarJuego 'a.exe' -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*No se ha cambiado: los 90 FPS los elegiste tú. Para aplicarlo: -LimitarFps a.exe -Fps 120*'
+        # Not knowing is not «there is none», and that did fail.
+        $script:CliOwn = -1
+        $out = @(Start-Juicer -CalibrarJuego 'a.exe' -Si 6>&1)
+        $out[-1] | Should -Be 1
+        (Get-CliText $out) | Should -BeLike '*no se ha podido leer si el ritmo de a.exe lo elegiste tú*'
+        # With somebody there it is asked, once told; nobody answering is a 2, and -Si is not what to add.
+        $script:CliOwn = 90
+        Mock -ModuleName WinJuicer Read-Host { $null }
+        $out = @(Start-Juicer -CalibrarJuego 'a.exe' 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*Los 90 FPS de ahora los elegiste tú.*con -LimitarFps a.exe -Fps 90.*'
+        (Get-CliText $out) | Should -Not -BeLike '*añade -Si*'
+        Should -Invoke -ModuleName WinJuicer Save-JuicerPacerCalibration -Times 0 -Exactly
+        Mock -ModuleName WinJuicer Read-Host { 's' }
+        @(Start-Juicer -CalibrarJuego 'a.exe' 6>$null)[-1] | Should -Be 0
+        Should -Invoke -ModuleName WinJuicer Save-JuicerPacerCalibration -Times 1 -Exactly
+        & (Get-Module WinJuicer) { $script:InputClosed = $false; $script:Interactive = $true }
+    }
+
+    It '-Perfil se aplica entero y avisa de lo que no conviene en este equipo' {
+        $script:CliIds = @()
+        Mock -ModuleName WinJuicer Get-JuicerProfile { Find-JuicerTweak 'juegos.modo'; Find-JuicerTweak 'juegos.raton' }
+        Mock -ModuleName WinJuicer Split-JuicerPending { @{ Todo = @($Tweaks); LeftOut = @() } }
+        Mock -ModuleName WinJuicer Invoke-JuicerTweakSet { $script:CliIds = @($Tweaks | ForEach-Object { $_.Id }); @{ Id = 'x'; Title = 'x'; Outcome = 'Aplicado'; Message = ''; Reboot = 'No'; Changes = @() } }
+        Mock -ModuleName WinJuicer Get-JuicerConsoleAdvice { @{ 'juegos.modo' = @{ Verdict = 'NoRecomendado'; Reason = 'Aquí no sirve.' } } }
+        $out = @(Start-Juicer -Perfil Rendimiento -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Aviso: «*Modo juego*» no conviene en este equipo: Aquí no sirve.*'
+        $CliIds | Should -Be @('juegos.modo', 'juegos.raton')
+        # What is asked for by its name has been chosen: no notice.
+        (Get-CliText @(Start-Juicer -Aplicar 'juegos.modo' -Si 6>&1)) | Should -Not -BeLike '*no conviene*'
+        Mock -ModuleName WinJuicer Get-JuicerConsoleAdvice { @{} }
+        (Get-CliText @(Start-Juicer -Perfil Rendimiento -Si 6>&1)) | Should -Not -BeLike '*no conviene*'
+    }
+
     It 'calibrar y medir un juego: avisa si han cambiado los sombreadores, y siempre empieza a los 10 segundos' {
         Mock -ModuleName WinJuicer Get-JuicerPrimaryMonitor { $null }
         Mock -ModuleName WinJuicer Get-JuicerFrameGenMeasureWarning { '' }
@@ -765,7 +833,7 @@ Describe 'Códigos de salida y avisos de la línea de órdenes' {
         Mock -ModuleName WinJuicer Get-JuicerCalibrationProposal { $null }
         Mock -ModuleName WinJuicer Invoke-JuicerPacerCalibration { New-JuicerFinding 'Juego: a.exe' 'Info' 'medida' }
         Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { New-JuicerFinding 'Juego: a.exe' 'Info' 'medida' }
-        (Get-CliText @(Start-Juicer -CalibrarJuego 'a.exe' 6>&1)) | Should -BeLike '*Ha cambiado el driver para a.exe.*Tienes 10 segundos para volver al juego.*'
+        (Get-CliText @(Start-Juicer -CalibrarJuego 'a.exe' 6>&1)) | Should -BeLike '*Ha cambiado el driver para a.exe.*Tienes 10 segundos para volver al juego. Un pitido dice que empieza y dos que ha acabado.*'
         (Get-CliText @(Start-Juicer -MedirJuego 30 -Juego 'a.exe' 6>&1)) | Should -BeLike '*Ha cambiado el driver para a.exe.*'
         (Get-CliText @(Start-Juicer -MedirJuego 30 6>&1)) | Should -Not -BeLike '*Ha cambiado el driver*'
         Should -Invoke -ModuleName WinJuicer Invoke-JuicerFrameCapture -Times 2 -Exactly -ParameterFilter { -not $WaitKey -and $Delay -eq 10 }
@@ -907,6 +975,51 @@ Describe 'La protección, por línea de órdenes: el código dice lo que se ha c
         (Get-CliText $out) | Should -Not -BeLike '*encontrado abierto*'
     }
 
+    It 'si la tenías y ya no está, Activar la vuelve a poner como estaba, y nunca más baja' {
+        $script:CliLost = @{ Level = 1; Since = '2026-01-10T09:00:00'; Blocked = @('ejemplo.com'); Whole = @() }
+        $script:CliChecks = @(@{ Key = 'Prueba'; Ok = $true; Title = 'La prueba'; Detail = '' })
+        Mock -ModuleName WinJuicer Get-JuicerShieldLost { if (-not $script:CliActive) { $script:CliLost } }
+        Mock -ModuleName WinJuicer Restore-JuicerShieldLost { $script:CliActive = $true }
+        $out = @(Start-Juicer -ProteccionAdultos Activar -Si 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Tenías puesta la protección (equilibrada, desde el 10 de enero de 2026)*con las webs que tenías bloqueadas y con el día en que la activaste.*'
+        Should -Invoke -ModuleName WinJuicer Restore-JuicerShieldLost -Times 1 -Exactly
+        Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 0 -Exactly
+        # A stricter one, if it is asked for: with its sites and its day all the same.
+        $script:CliActive = $false
+        @(Start-Juicer -ProteccionAdultos Activar -NivelProteccion Estricto -Si 6>$null)[-1] | Should -Be 0
+        Should -Invoke -ModuleName WinJuicer Restore-JuicerShieldLost -Times 2 -Exactly
+        Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 1 -Exactly -ParameterFilter { $Level -eq 2 }
+        # A lower one is not a way down.
+        $script:CliActive = $false
+        $script:CliLost.Level = 2
+        (Get-CliText @(Start-Juicer -ProteccionAdultos Activar -NivelProteccion Equilibrado -Si 6>&1)) | Should -BeLike '*Vuelve la estricta, que es la que tenías, no la equilibrada.*'
+        Should -Invoke -ModuleName WinJuicer Restore-JuicerShieldLost -Times 3 -Exactly
+        Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 1 -Exactly
+    }
+
+    It 'volver a ponerla también se escribe, con la ayuda a una letra, y sin nadie no se hace nada' {
+        Mock -ModuleName WinJuicer Get-JuicerShieldLost { @{ Level = 2; Since = '2026-01-10T09:00:00'; Blocked = @(); Whole = @() } }
+        Mock -ModuleName WinJuicer Restore-JuicerShieldLost { $script:CliActive = $true }
+        $script:CliAnswers = New-Object System.Collections.Queue
+        Mock -ModuleName WinJuicer Read-Host { $script:CliAnswers.Dequeue() }
+        foreach ($a in 'a', 'v', 'activar') { $script:CliAnswers.Enqueue($a) }
+        $out = @(Start-Juicer -ProteccionAdultos Activar 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*V = volver a ponerla como estaba, A = necesito ayuda ahora*Con quién hablar*Escribe ACTIVAR*No se ha activado.*'
+        $script:CliAnswers.Enqueue('')
+        @(Start-Juicer -ProteccionAdultos Activar 6>$null)[-1] | Should -Be 0
+        Should -Invoke -ModuleName WinJuicer Restore-JuicerShieldLost -Times 0 -Exactly
+        foreach ($a in 'v', 'ACTIVAR') { $script:CliAnswers.Enqueue($a) }
+        [void]@(Start-Juicer -ProteccionAdultos Activar 6>$null)
+        Should -Invoke -ModuleName WinJuicer Restore-JuicerShieldLost -Times 1 -Exactly
+        $script:CliActive = $false
+        Mock -ModuleName WinJuicer Read-Host { $null }
+        @(Start-Juicer -ProteccionAdultos Activar 6>$null)[-1] | Should -Be 2
+        Should -Invoke -ModuleName WinJuicer Restore-JuicerShieldLost -Times 1 -Exactly
+        & (Get-Module WinJuicer) { $script:InputClosed = $false }
+    }
+
     It 'Mantener hace la revisión de la tarea, y sale con 0' {
         Mock -ModuleName WinJuicer Invoke-JuicerShieldUpkeep { 'Dns' }
         # Its result is not the exit code: nothing else may come out of it.
@@ -989,6 +1102,12 @@ Describe 'La protección, por línea de órdenes: el código dice lo que se ha c
         (Get-CliText @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>&1)) | Should -BeLike '*Ahora enteras en los navegadores: ejemplo.com.*'
         Mock -ModuleName WinJuicer Add-JuicerShieldBlock { return }
         (Get-CliText @(Start-Juicer -BloquearWeb 'ejemplo.com' -Si 6>&1)) | Should -BeLike '*Ya estaban bloqueadas.*'
+    }
+
+    It 'Bloquear dice la web a la que se queda el enlace, y no lo que se ha escrito' {
+        $script:CliActive = $true
+        (Get-CliText @(Start-Juicer -BloquearWeb 'https://www.ejemplo.com/una/pagina?x=1' -Si 6>&1)) | Should -BeLike '*para siempre en todo el equipo: *ejemplo.com. No se podrán*'
+        (Get-CliText @(Start-Juicer -BloquearWeb 'https://www.ejemplo.com/una/pagina?x=1' -Si 6>&1)) | Should -Not -BeLike '*una/pagina*'
     }
 
     It 'Bloquear dice qué nombres se bloquean' {
@@ -1158,6 +1277,28 @@ Describe '-MiRed' {
         (Get-CliNetCalls 'load Down*').Count | Should -Be 1
     }
 
+    It 'por un móvil, -Si tampoco la ocupa: ni si lo sabe Windows ni si lo dices tú' {
+        foreach ($way in 'enlace', 'dicho') {
+            Clear-CliNet
+            Set-FakeNetwork $M @(New-FakeLink -Over @{ Mobile = ($way -eq 'enlace') })
+            $with = @{ MiRed = $true; Si = $true }
+            if ($way -eq 'dicho') { $with.ConectadoPor = 'Movil' }
+            $out = @(Start-Juicer @with 6>&1)
+            $out[-1] | Should -Be 0 -Because $way
+            (Get-CliNetCalls 'load*').Count | Should -Be 0 -Because $way
+            (Get-CliText $out) | Should -BeLike '*Sales a internet por un móvil: no se ha ocupado la línea, para no gastar sus datos.*'
+            (Get-CliText $out) | Should -Not -BeLike '*esto gasta de sus datos*'
+        }
+        # A written yes is what it takes, after reading what it spends.
+        Mock -ModuleName WinJuicer Read-Host { 's' }
+        $out = @(Start-Juicer -MiRed 6>&1)
+        $out[-1] | Should -Be 0
+        (Get-CliText $out) | Should -BeLike '*Sales a internet por un móvil: esto gasta de sus datos*'
+        (Get-CliNetCalls 'load Down*').Count | Should -Be 1
+        # Simulating does not say that it would fill it.
+        (Get-CliText @(Start-Juicer -MiRed -Simular -Si -ConectadoPor 'Movil' 6>&1)) | Should -Not -BeLike '*Nunca más de 1 GB*'
+    }
+
     It '-ConectadoPor se recuerda, y si no se puede guardar vale para esta medida' {
         $out = @(Start-Juicer -MiRed -SinCarga -ConectadoPor 'Repetidor' 6>&1)
         $out[-1] | Should -Be 0
@@ -1258,5 +1399,10 @@ Describe '-Conexion, -Novedades y -Desinstalar' {
         $out[-1] | Should -Be 1
         (Get-CliText $out) | Should -BeLike '*Win Juicer no se ha quitado.*'
         Should -Invoke -ModuleName WinJuicer Invoke-JuicerUninstall -Times 2 -Exactly
+        # An app that cannot come back is not forgotten without somebody saying so.
+        Mock -ModuleName WinJuicer Clear-JuicerRemovedApp { throw 'no debería olvidar nada' }
+        Mock -ModuleName WinJuicer Invoke-JuicerUninstall { @{ Ok = $false; Results = @(); Gone = @('app:Microsoft.BingNews'); Message = 'Win Juicer no se ha quitado.' } }
+        @(Start-Juicer -Desinstalar -Si 6>$null)[-1] | Should -Be 1
+        Should -Invoke -ModuleName WinJuicer Clear-JuicerRemovedApp -Times 0 -Exactly
     }
 }

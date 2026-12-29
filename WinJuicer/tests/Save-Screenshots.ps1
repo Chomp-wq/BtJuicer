@@ -209,6 +209,7 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $script:Gui.Connection = @{ Findings = @(Get-JuicerConnectionFindings $near $far @{ Name = 'Wi-Fi'; Virtual = $false; Gateway = '192.168.1.1' } $true); At = (Get-Date) }
             $left = @($script:Gui.Findings | Where-Object { $_.Severity -in 'Alto', 'Medio' }).Count
             $script:Gui.AuditTrend = Format-JuicerAuditTrend @{ Date = (Get-Date).AddDays(-12).ToString('s'); Alto = 2; Medio = ($left + 1); Ids = @() } @{ Alto = 0; Medio = $left; Ids = @() }
+            $script:Gui.AuditFacts = Format-JuicerFactChanges @{ Date = (Get-Date).AddDays(-12).ToString('s'); Facts = @{ Bios = '1.20'; RamModules = 2; RamSpeed = 6000 } } @{ Facts = @{ Bios = '1.30'; RamModules = 2; RamSpeed = 4800 } }
             Show-JuicerGuiAudit $script:Gui.Findings
             $c.Tabs.SelectedItem = $c.TabEquipo
             & $shot '05-equipo'
@@ -241,16 +242,16 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $c.GamePage.Visibility = 'Visible'
             Show-JuicerGuiGamePage $page
             & $shot '09-juego-pagina'
-            # The same page further down, where it is measured: how to start, what two made-up measurements with and
+            # The same page further down, where it is measured: how to start, what four made-up measurements with and
             # without the pacer say, in the program's own words, and a rate that is still to be verified.
             $side = {
                 param([int]$Cap, [double]$Fps, [int]$Slow, [double]$Click)
                 @{
-                    Application = 'cs2.exe'; Cap = $Cap; AvgFps = $Fps; MedianMs = 1000 / $Fps; Seconds = 60.0; SlowFrames = @(($Slow + 9), $Slow, 0, 0, 0, 0, 0); ClickLatency = $Click
+                    Application = 'cs2.exe'; Cap = $Cap; AvgFps = $Fps; MedianMs = 1000 / $Fps; Seconds = 60.0; SlowFrames = @(($Slow + 9), $Slow, 0, 0, 0, 0, 0); SlowEvents = @(($Slow + 9), $Slow, 0, 0, 0, 0, 0); ClickLatency = $Click; Clicks = 34
                     Signature = 'ejemplo'; Power = 'AC'; Throttled = $false; Interrupted = $false; Generated = 0; GpuDriver = '32.0.15.7216'; Date = (Get-Date).AddHours(-2).ToString('s')
                 }
             }
-            $page.Proof = Get-JuicerPacerProof @((& $side 0 214 26 27.4), (& $side 171 170.2 4 21.6)) 'cs2.exe'
+            $page.Proof = Get-JuicerPacerProof @((& $side 0 214 26 27.4), (& $side 0 213 28 27.1), (& $side 171 170.4 5 21.9), (& $side 171 170.2 4 21.6)) 'cs2.exe'
             $page.Last.ClickLatency = 21.6
             $page.Last.Clicks = 34
             $page.Verify = @{ Exe = 'cs2.exe'; Old = 175; New = 171 }
@@ -295,7 +296,22 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             }
             Show-JuicerGuiNet
             & $shot '13-mi-red-resultado'
-            & $shot '14-mi-red-pantalla-pequena' 960 620
+            # A made-up watch that has ended, with what it advises of that house, in the narrowest window and tall enough
+            # to see its card whole.
+            $seen = @{ HomePauses = 4; OutPauses = 1; UnknownPauses = 0; PcPauses = 0 }
+            $script:Gui.Net.Run = $null
+            $script:Gui.Net.Watch = @{
+                Running = $false; Seconds = 3120; Minutes = 52; Summary = 'En 52 minutos ha habido 5 parones hasta internet: 4 dentro de casa, 1 de tu router hacia fuera.'
+                Moments = @(
+                    @{ Text = '21:14 · parón de menos de 1 s, también en tu router: es de tu casa (wifi, repetidor o router)' }, @{ Text = '21:31 · parón de 1 s; tu router iba bien: vino de tu router hacia fuera' }
+                    @{ Text = '21:52 · parón de 2 s, también en tu router: es de tu casa (wifi, repetidor o router)' }
+                )
+                Seen = $seen; Saved = $true; Compare = $null; Text = 'ejemplo'; Setup = 'Repetidor'
+                Advice = @(Get-JuicerNetAdvice -Verdict @{ Id = 'reposo-casa'; UpOnly = $false; Second = $null } -Setup 'Repetidor' -Link $wire -Offers @() -Route $route -Watched $seen)
+            }
+            Show-JuicerGuiNet
+            $c.NetWatchCard.BringIntoView()
+            & $shot '14-mi-red-vigilancia' 960 800
             $script:Gui.Ready = $true
             $c.Tabs.SelectedItem = $c.TabDeshacer
             & $shot '15-deshacer'
@@ -320,10 +336,19 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             & $shot '19-ajustes-perfiles'
             $c.SideTabs.SelectedItem = $c.TabSideDetail
             & $shot '20-ajustes-pantalla-pequena' 960 620
-            foreach ($t in @(@('TabInicio', '21-arranque'), @('TabDebloat', '22-debloat'), @('TabInstalar', '23-instalar'), @('TabMantenimiento', '24-mantenimiento'), @('TabAjusteFino', '25-ajuste-fino'), @('TabMitos', '26-no-hacemos'))) {
+            # With some ticked: the button says how many would go.
+            $tick = $script:Gui.Handlers['BtnDebloatRecommended']
+            & $tick
+            foreach ($t in @(@('TabInicio', '21-arranque'), @('TabDebloat', '22-debloat'), @('TabInstalar', '23-instalar'), @('TabMantenimiento', '24-mantenimiento'), @('TabAjusteFino', '25-ajuste-fino'))) {
                 $c.Tabs.SelectedItem = $c[$t[0]]
                 & $shot $t[1]
             }
+            # The protection's card when this PC had it and has it no more, as after going back to a restore point.
+            $c.Tabs.SelectedItem = $c.TabHome
+            $script:Gui.ShieldLost = @{ Level = 2; Since = '2026-02-03T09:00:00'; Blocked = @('ejemplo.com'); Whole = @('ejemplo.com') }
+            Show-JuicerGuiShield @{ Active = $false }
+            $c.ShieldCard.BringIntoView()
+            & $shot '26-proteccion-perdida'
             # A question with more lines than fit, and the one before Win Juicer goes.
             $many = @(Get-JuicerCatalog | Where-Object { [int]$_.Level -in 1, 2 } | Select-Object -First 45)
             $preview = Format-JuicerPreviewLines $many -Max $many.Count

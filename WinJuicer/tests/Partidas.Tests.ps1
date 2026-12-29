@@ -702,7 +702,7 @@ Describe 'Lo que cuenta cada medida: clics, tirones y fotogramas largos' {
         $f[0].Title | Should -Be 'Sin tirones, pero el ritmo varía: el 1 % bajo es el 64 % de la media'
         $f[0].Detail | Should -BeLike 'Ningún fotograma se alargó*prueba con el frame pacer.'
         "$($f[0].Title) $($f[0].Detail)" | Should -Not -BeLike '*shaders*'
-        (& $even 9.2 @{ Cap = 171 })[0].Detail | Should -BeLike '*calibra su frame pacer.'
+        @(& $even 9.2 @{ Cap = 171 })[0].Detail | Should -BeLike '*calibra su frame pacer.'
         $f = @(& $even 12.0)
         $f[0].Severity | Should -Be 'Medio'
         $f[0].Title | Should -Be 'Sin tirones, pero el ritmo es irregular: el 1 % bajo es el 50 % de la media'

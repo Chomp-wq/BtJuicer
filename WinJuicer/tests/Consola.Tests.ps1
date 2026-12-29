@@ -291,11 +291,13 @@ Describe 'Menú Juegos' {
     It 'medir: Intro es al pulsar la tecla en el juego, y C la cuenta atrás de 20 segundos' {
         Mock -ModuleName WinJuicer Invoke-JuicerFrameCapture { [void]$script:MenuLog.Add("Tecla $([bool]$WaitKey), espera $Delay"); New-JuicerFinding 'Juego: uno.exe' 'Info' 'medida' }
         $text = Invoke-MenuScreen 'Show-JuicerFrameMeasure' @('30', '')
-        $text | Should -BeLike '*pulsa Ctrl+Mayús+F10*Un pitido dice que empieza a medir y dos que ha acabado*se para sola a los 5 minutos*'
+        $text | Should -BeLike '*pulsa Ctrl+Mayús+F10*Un pitido dice que empieza y dos que ha acabado. Tres pitidos: no ha salido como pediste*se para sola a los 5 minutos, o antes si cierras el juego.*'
         $MenuPrompts[1] | Should -Be 'Cómo empezar: Intro = al pulsar Ctrl+Mayús+F10 en el juego, C = cuenta atrás de 20 s'
         $MenuLog[0] | Should -BeLike 'Tecla True,*'
         $text = Invoke-MenuScreen 'Show-JuicerFrameMeasure' @('30', 'c')
-        $text | Should -Not -BeLike '*Un pitido*'
+        # The countdown is heard too; what has to do with the key is not said.
+        $text | Should -BeLike '*Un pitido dice que empieza y dos que ha acabado.*'
+        $text | Should -Not -BeLike '*Tres pitidos*'
         $MenuLog[0] | Should -Be 'Tecla False, espera 20'
     }
 
@@ -470,6 +472,32 @@ Describe 'Perfiles, exportar e importar' {
         Should -Invoke -ModuleName WinJuicer Invoke-JuicerTweakSet -Times 2 -Exactly
     }
 
+    It 'lo que no conviene en este equipo se dice, e Intro lo deja fuera' {
+        Mock -ModuleName WinJuicer Split-JuicerPending { @{ Todo = @((Find-JuicerTweak 'juegos.modo'), (Find-JuicerTweak 'juegos.raton')); LeftOut = @() } }
+        Mock -ModuleName WinJuicer Invoke-JuicerTweakSet { [void]$script:MenuLog.Add((@($Tweaks | ForEach-Object { $_.Id }) -join ',')); New-MenuResult 'Algo' }
+        # Without any, the one question there was.
+        Invoke-MenuScreen 'Show-JuicerProfiles' @('1', 's', '') | Should -Not -BeLike '*No conviene*'
+        $MenuPrompts[1] | Should -Be '¿Aplicar 2 ajustes? (S/N)'
+        $MenuLog[0] | Should -Be 'juegos.modo,juegos.raton'
+
+        Mock -ModuleName WinJuicer Get-JuicerConsoleAdvice { @{ 'juegos.modo' = @{ Verdict = 'NoRecomendado'; Reason = 'Aquí no sirve.' } } }
+        Invoke-MenuScreen 'Show-JuicerProfiles' @('1', '', 's', '') | Should -BeLike '*No conviene en este equipo:*Modo juego*: Aquí no sirve.*'
+        $MenuPrompts[1] | Should -Be '¿Dejar fuera lo que no conviene? (S/N, Intro = sí)'
+        $MenuPrompts[2] | Should -Be '¿Aplicar 1 ajuste? (S/N)'
+        $MenuLog[0] | Should -Be 'juegos.raton'
+        # Only a written no brings it in.
+        [void](Invoke-MenuScreen 'Show-JuicerProfiles' @('1', 'n', 's', ''))
+        $MenuPrompts[2] | Should -Be '¿Aplicar 2 ajustes? (S/N)'
+        $MenuLog[0] | Should -Be 'juegos.modo,juegos.raton'
+        # Simulating asks nothing, and says it.
+        Invoke-MenuScreen 'Show-JuicerProfiles' @('V 1', '') | Should -BeLike '*No conviene en este equipo:*'
+        $MenuLog[0] | Should -Be 'juegos.modo,juegos.raton'
+        # When it was all there was left, nothing is asked either.
+        Mock -ModuleName WinJuicer Split-JuicerPending { @{ Todo = @(Find-JuicerTweak 'juegos.modo'); LeftOut = @() } }
+        Invoke-MenuScreen 'Show-JuicerProfiles' @('1', '', '') | Should -BeLike '*No queda nada más que aplicar.*'
+        @($MenuLog) | Should -Be @('Espera')
+    }
+
     It 'cada nivel dice lo que hace de verdad' {
         $text = Invoke-MenuScreen 'Show-JuicerProfiles' @('')
         $text | Should -BeLike '*sin grabación de Game Bar*'
@@ -591,7 +619,8 @@ Describe 'Diagnóstico: guardar el informe' {
         $text = Invoke-MenuScreen 'Show-JuicerAudit' @('zz', 'G')
         $text | Should -BeLike '*Desde la última vez has arreglado 1 cosa.*Opción no válida: zz*Informe guardado en C:\Escritorio\informe.txt*'
         Should -Invoke -ModuleName WinJuicer Get-JuicerAudit -Times 1 -Exactly
-        Should -Invoke -ModuleName WinJuicer Save-JuicerAuditReport -Times 1 -Exactly
+        # With what Win Juicer has changed, for whoever is asked for help.
+        Should -Invoke -ModuleName WinJuicer Save-JuicerAuditReport -Times 1 -Exactly -ParameterFilter { $Changes -and $Changes.ContainsKey('Applied') }
     }
 
     It 'si no se puede guardar, lo dice' {
@@ -691,8 +720,11 @@ Describe 'Instalar, debloat y red' {
 
     It 'crear un punto de restauración a mano' {
         Mock -ModuleName WinJuicer New-JuicerRestorePoint { @{ Ok = $true; Message = 'Punto de restauración creado.' } }
-        Invoke-MenuScreen 'Show-JuicerMaintenance' @('7', '') | Should -BeLike '*Punto de restauración creado.*'
+        Invoke-MenuScreen 'Show-JuicerMaintenance' @('7', '') | Should -BeLike '*Punto de restauración creado.*Si más adelante activas la protección contra contenido adulto y vuelves a este punto, se quita*'
         @($MenuLog) | Should -Be @('Espera')
+        # With the protection on, the point has it.
+        Mock -ModuleName WinJuicer Test-JuicerShield { $true }
+        Invoke-MenuScreen 'Show-JuicerMaintenance' @('7', '') | Should -Not -BeLike '*vuelves a este punto*'
     }
 }
 
@@ -705,6 +737,15 @@ Describe 'Deshacer' {
         [void](Invoke-JuicerTweak (Find-JuicerTweak 'juegos.modo'))
     }
     AfterEach { Clear-MenuJournal }
+
+    It 'lo de otra cuenta lleva su nombre, y sin saberlo no se pone nada' {
+        Mock -ModuleName WinJuicer Get-JuicerEntryAccount { 'Marta' }
+        Invoke-MenuScreen 'Show-JuicerUndo' @('') | Should -BeLike '*Modo juego*(de la cuenta Marta)*'
+        Mock -ModuleName WinJuicer Get-JuicerEntryAccount { '' }
+        Invoke-MenuScreen 'Show-JuicerUndo' @('') | Should -Not -BeLike '*de la cuenta*'
+        Mock -ModuleName WinJuicer Get-JuicerEntryAccount { throw 'roto' }
+        Invoke-MenuScreen 'Show-JuicerUndo' @('') | Should -BeLike '*Modo juego*'
+    }
 
     It 'dice con sus palabras qué se vuelve a aplicar y qué se completa' {
         Format-JuicerDriftAction @(@{ Kind = 'Ampliado' }) | Should -Be 'completar 1 ajuste'
@@ -800,6 +841,60 @@ Describe 'Conexión, novedades y quitar Win Juicer' {
         $MenuAnswers.Count | Should -Be 0
     }
 
+    It 'una app que ya no se puede reinstalar no deja a Win Juicer sin poder quitarse' {
+        Save-JuicerJournal @(@{ Id = 'app:Microsoft.BingNews'; Title = 'Quitar Noticias'; Actions = @() })
+        $script:MenuGone = New-MenuResult 'Quitar Noticias' 'Error' 'app:Microsoft.BingNews' (Format-JuicerAppGone 'Microsoft.BingNews')
+        $script:MenuTries = 0
+        Mock -ModuleName WinJuicer Invoke-JuicerUninstall {
+            $script:MenuTries++
+            if ((Read-JuicerJournal).Count -eq 0) { return @{ Ok = $true; Results = @(); Gone = @(); Message = 'Win Juicer se ha quitado.' } }
+            @{ Ok = $false; Results = @($script:MenuGone); Gone = @('app:Microsoft.BingNews'); Message = 'Win Juicer no se ha quitado.' }
+        }
+        Mock -ModuleName WinJuicer Clear-JuicerRemovedApp { Save-JuicerJournal @(); New-MenuResult 'Quitar Noticias' 'Deshecho' $Id }
+        # A no leaves it as it was.
+        $r = @(Get-MenuReturn 'Invoke-JuicerConsoleUninstall' @('s', 'n'))[-1]
+        $r.Code | Should -Be 1
+        $MenuPrompts[1] | Should -Be '¿La quito de la lista de Deshacer? (S/N)'
+        $MenuTries | Should -Be 1
+        # With -Si nobody has said that it can be forgotten.
+        & $Mod { $script:Interactive = $false }
+        @(Get-MenuReturn 'Invoke-JuicerConsoleUninstall')[-1].Code | Should -Be 1
+        (Read-JuicerJournal).Count | Should -Be 1
+        & $Mod { $script:Interactive = $true }
+        $script:MenuTries = 0
+        $r = @(Get-MenuReturn 'Invoke-JuicerConsoleUninstall' @('s', 's', 's'))[-1]
+        $r.Code | Should -Be 0
+        $r.Done | Should -BeTrue
+        $MenuPrompts[2] | Should -Be 'Ya no queda nada por deshacer. ¿Quitar ahora Win Juicer? (S/N)'
+        $MenuTries | Should -Be 2
+        # Something else still to undo: it is not offered again.
+        Save-JuicerJournal @(@{ Id = 'app:Microsoft.BingNews'; Title = 'Quitar Noticias'; Actions = @() }, @{ Id = 'b'; Title = 'B'; Actions = @() })
+        Mock -ModuleName WinJuicer Clear-JuicerRemovedApp { Save-JuicerJournal @(@{ Id = 'b'; Title = 'B'; Actions = @() }); New-MenuResult 'Quitar Noticias' 'Deshecho' $Id }
+        @(Get-MenuReturn 'Invoke-JuicerConsoleUninstall' @('s', 's'))[-1].Code | Should -Be 1
+        Clear-MenuJournal
+    }
+
+    It 'al abrir apunta de qué cuenta son los cambios, y si no puede, abre igual' {
+        Mock -ModuleName WinJuicer Update-JuicerJournalOwner { 1 }
+        [void](Invoke-MenuScreen 'Show-JuicerMainMenu' @('zzz', '0'))
+        Should -Invoke -ModuleName WinJuicer Update-JuicerJournalOwner -Times 1 -Exactly
+        Mock -ModuleName WinJuicer Update-JuicerJournalOwner { throw 'en uso' }
+        Invoke-MenuScreen 'Show-JuicerMainMenu' @('0') | Should -BeLike '*Mi red*'
+    }
+
+    It 'lo que espera a que reinicies se dice en una línea; lo de antes de arrancar, no' {
+        Mock -ModuleName WinJuicer Get-JuicerTweakState { @{ State = 'Aplicado'; Reason = ''; Pending = @(); Total = 1 } }
+        Mock -ModuleName WinJuicer Get-JuicerConsoleBoot { [datetime]'2026-01-02T08:00:00' }
+        Save-JuicerJournal @(@{ Id = 'juegos.hags'; Title = 'Uno'; Reboot = 'Reinicio'; AppliedAt = '2026-01-02T10:00:00'; Actions = @() })
+        Invoke-MenuScreen 'Show-JuicerMainMenu' @('0') | Should -BeLike '*Falta 1 cambio por completar: reinicia el PC. Tiene que ser Reiniciar, no Apagar*'
+        Mock -ModuleName WinJuicer Get-JuicerConsoleBoot { [datetime]'2026-01-03T08:00:00' }
+        Invoke-MenuScreen 'Show-JuicerMainMenu' @('0') | Should -Not -BeLike '*por completar*'
+        # Nor when it is not known when the PC started.
+        Mock -ModuleName WinJuicer Get-JuicerConsoleBoot { return }
+        Invoke-MenuScreen 'Show-JuicerMainMenu' @('0') | Should -Not -BeLike '*por completar*'
+        Clear-MenuJournal
+    }
+
     It 'la carpeta de datos apartada se cuenta una sola vez' {
         [IO.File]::WriteAllText((Join-Path (Get-JuicerHome) 'carpeta-apartada.txt'), 'C:\ProgramData\WinJuicer.apartada')
         Invoke-MenuScreen 'Show-JuicerMainMenu' @('0') | Should -BeLike '*está apartada, sin borrar, en C:\ProgramData\WinJuicer.apartada*'
@@ -829,6 +924,46 @@ Describe 'Cómo dice la consola que la protección está puesta' {
         $text = Join-MenuText @(Write-JuicerShieldState 6>&1)
         $text | Should -BeLike '*Protección contra contenido adulto. Activa desde el *2026: lleva 11 días puesta. Estricta, con un filtro. No se puede desactivar.*'
         $text | Should -BeLike '*Bloqueadas para siempre: ejemplo.com, qwant.com (viene con la estricta).*'
+    }
+
+    It 'si la tenías y ya no está, lo dice y cómo volver a ponerla; si nunca la has tenido, no' {
+        $script:M = New-FakeMachine
+        Mock -ModuleName WinJuicer Get-JuicerShieldInfo { @{ Active = $false } }
+        Mock -ModuleName WinJuicer Get-JuicerShieldLost { @{ Level = 2; Since = '2026-01-10T09:00:00'; Blocked = @(); Whole = @() } }
+        Join-MenuText @(Write-JuicerShieldState 6>&1) | Should -BeLike '*no activada.*Tenías puesta la protección (estricta, desde el 10 de enero de 2026) y ya no está.*Para volver a ponerla: abre Win Juicer, o usa -ProteccionAdultos Activar.*'
+        Mock -ModuleName WinJuicer Get-JuicerShieldLost { $null }
+        Join-MenuText @(Write-JuicerShieldState 6>&1) | Should -Not -BeLike '*Tenías*'
+    }
+}
+
+Describe 'Un ritmo elegido a mano, al calibrar desde el menú' {
+    BeforeEach {
+        $script:M = New-FakeMachine
+        Reset-MenuState
+        Set-MenuMocks
+        $script:MenuOwn = 90
+        $script:MenuProposal = @{ Proposal = @{ Exe = 'uno.exe'; Old = 90; New = 120 } }
+        Mock -ModuleName WinJuicer Get-JuicerPacerFps { if ($script:MenuOwn -lt 0) { throw 'no se puede leer' }; $script:MenuOwn }
+        Mock -ModuleName WinJuicer Save-JuicerPacerCalibration { New-JuicerFinding 'Juego: uno.exe' 'Ok' 'Puesto' }
+    }
+    AfterEach { Reset-MenuState }
+
+    It 'se avisa antes de preguntar, y con un sí se cambia' {
+        Invoke-MenuScreen 'Invoke-JuicerConsoleCalibration' @('n') $MenuProposal | Should -BeLike '*Los 90 FPS de ahora los elegiste tú.*No se ha cambiado nada.*'
+        Should -Invoke -ModuleName WinJuicer Save-JuicerPacerCalibration -Times 0 -Exactly
+        [void](Invoke-MenuScreen 'Invoke-JuicerConsoleCalibration' @('s', '') $MenuProposal)
+        Should -Invoke -ModuleName WinJuicer Save-JuicerPacerCalibration -Times 1 -Exactly
+    }
+
+    It 'sin nadie a quien preguntar se queda, y también si no se puede leer; sin uno propio, como siempre' {
+        & $Mod { $script:Interactive = $false }
+        Invoke-MenuScreen 'Invoke-JuicerConsoleCalibration' @() $MenuProposal | Should -BeLike '*No se ha cambiado: los 90 FPS los elegiste tú.*-LimitarFps uno.exe -Fps 120*'
+        $script:MenuOwn = -1
+        Invoke-MenuScreen 'Invoke-JuicerConsoleCalibration' @() $MenuProposal | Should -BeLike '*No se ha cambiado: no se ha podido leer si el ritmo de uno.exe lo elegiste tú*'
+        Should -Invoke -ModuleName WinJuicer Save-JuicerPacerCalibration -Times 0 -Exactly
+        $script:MenuOwn = 0
+        Invoke-MenuScreen 'Invoke-JuicerConsoleCalibration' @() $MenuProposal | Should -Not -BeLike '*elegiste*'
+        Should -Invoke -ModuleName WinJuicer Save-JuicerPacerCalibration -Times 1 -Exactly
     }
 }
 
@@ -916,6 +1051,37 @@ Describe 'Mi red en la consola' {
         $M.Backend.State.Metered = $true
         Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', 's', '0') | Should -BeLike '*uso medido: esto gasta de tus datos.*'
         $MenuLog[0] | Should -BeLike 'carga True, mía False, medidos True,*'
+    }
+
+    It 'por un móvil: avisa de que gasta sus datos, lo sepa Windows o lo hayas dicho tú' {
+        [void](Set-JuicerHomeNetSetup -Setup 'Movil')
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', 's', '0') | Should -BeLike '*Sales a internet por un móvil: esto gasta de sus datos*'
+        $MenuLog[0] | Should -BeLike 'carga True, mía False, medidos True,*'
+        [void](Set-JuicerHomeNetSetup -Setup 'Router')
+        Invoke-MenuScreen 'Show-JuicerHomeNet' @('2', 's', '0') | Should -Not -BeLike '*por un móvil*'
+        $MenuLog[0] | Should -BeLike 'carga True, mía False, medidos False,*'
+    }
+
+    It 'al acabar de vigilar dice qué hacer, y a qué aparato te conectas si no lo ha dicho nadie' {
+        $script:MenuWatch = @{
+            Minutes = 10; Saved = $true; Summary = 'Dos parones.'; Moments = @(); Compare = $null; Setup = ''; Seen = @{ HomePauses = 2 }
+            Advice = @((New-MenuAdvice 'Consejo uno'), (New-MenuAdvice 'Consejo dos'), (New-MenuAdvice 'Consejo tres' -Cost 1), (New-MenuAdvice 'Consejo cuatro' -Cost 2))
+        }
+        Mock -ModuleName WinJuicer Start-JuicerNetWatch { @{ Running = $true; Seconds = 1 } }
+        Mock -ModuleName WinJuicer Stop-JuicerNetWatch { [void]$script:MenuLog.Add("«$Setup»"); $script:MenuWatch }
+        $text = Invoke-MenuScreen 'Show-JuicerNetWatch' @('', '', '') @{ Setup = 'Mesh' }
+        $text | Should -BeLike '*Dos parones.*Qué hacer, por orden*Di en la opción 7 a qué aparato te conectas: los consejos cambian.*1. Consejo uno*3. Consejo tres*'
+        $text | Should -Not -BeLike '*Consejo cuatro*'
+        $MenuLog[0] | Should -Be '«Mesh»'
+        $MenuPrompts[2] | Should -Be 'V para ver el resto (1 más), Intro para seguir'
+        Invoke-MenuScreen 'Show-JuicerNetWatch' @('', '', 'v') | Should -BeLike '*4. Consejo cuatro*'
+        # Said already, and with three there is nothing more to ask.
+        $MenuWatch.Setup = 'Router'
+        $MenuWatch.Advice = @($MenuWatch.Advice | Select-Object -First 3)
+        Invoke-MenuScreen 'Show-JuicerNetWatch' @('', '') | Should -Not -BeLike '*opción 7*'
+        # Too few pauses to advise anything: no heading either.
+        $MenuWatch.Advice = @()
+        Invoke-MenuScreen 'Show-JuicerNetWatch' @('', '') | Should -Not -BeLike '*Qué hacer*'
     }
 
     It 'lo dicho sin poder guardarlo vale para medir' {
@@ -1145,6 +1311,12 @@ Describe 'Protección contra contenido adulto en la consola' {
         Should -Invoke -ModuleName WinJuicer Add-JuicerShieldWholeSites -Times 0 -Exactly
         Invoke-MenuScreen 'Show-JuicerShield' @('5', 'BLOQUEAR', '') | Should -BeLike '*Ahora enteras en los navegadores: ejemplo.com.*'
         Should -Invoke -ModuleName WinJuicer Add-JuicerShieldWholeSites -Times 1 -Exactly
+    }
+
+    It 'el acceso directo de la ayuda se pone desde aquí, y dice cómo ha ido' {
+        Mock -ModuleName WinJuicer New-JuicerShieldHelpShortcut { @{ Ok = $true; Path = 'x'; Text = 'Ya está en tu escritorio.' } }
+        Invoke-MenuScreen 'Show-JuicerShield' @('6', '') | Should -BeLike '*6? Poner un acceso directo de la ayuda en el escritorio*Ya está en tu escritorio.*'
+        @($MenuLog) | Should -Be @('Espera')
     }
 
     It 'lo que vino con la estricta se dice, para que nadie se lo encuentre sin saber por qué' {

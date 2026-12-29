@@ -610,6 +610,13 @@ $script:GuiXaml = @'
                   </WrapPanel>
                 </StackPanel>
               </Border>
+              <!-- The protection that this PC had is gone: its card tells it, and in a narrow window that is far below. -->
+              <Border x:Name="HomeShieldLost" Style="{StaticResource Card}" Visibility="Collapsed" BorderBrush="#F5B400" BorderThickness="1">
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Note}" Foreground="#E8E8E8" Margin="0,0,0,8" Text="La protección contra contenido adulto que tenías ya no está puesta."/>
+                  <Button x:Name="BtnHomeShieldLost" Content="Ver cómo volver a ponerla" HorizontalAlignment="Left" ToolTip="Va a su tarjeta, en esta misma pestaña. No cambia nada."/>
+                </StackPanel>
+              </Border>
               <!-- Only when Windows (a feature update, another tool) has undone something Win Juicer applied. -->
               <Border x:Name="DriftCard" Style="{StaticResource Card}" Visibility="Collapsed" BorderBrush="#F5B400" BorderThickness="1">
                 <StackPanel>
@@ -674,6 +681,7 @@ $script:GuiXaml = @'
                 <StackPanel>
                   <TextBlock x:Name="ReadyTitle" Text="Listo para jugar" Style="{StaticResource CardTitle}"/>
                   <StackPanel x:Name="ReadyPanel"/>
+                  <Button x:Name="BtnReadyCheck" Content="Volver a mirar" Style="{StaticResource Quiet}" HorizontalAlignment="Left" ToolTip="Por si acabas de cambiar algo en Windows. Sólo mira: no cambia nada."/>
                 </StackPanel>
               </Border>
               <!-- Optional and for good: once on, there is no button to turn it off,
@@ -682,6 +690,11 @@ $script:GuiXaml = @'
                 <StackPanel>
                   <TextBlock x:Name="ShieldTitle" Text="Protección contra contenido adulto" Style="{StaticResource CardTitle}" TextWrapping="Wrap"/>
                   <TextBlock x:Name="ShieldNote" Style="{StaticResource Note}" Margin="0,0,0,8" Text="Bloquea el porno en todo el equipo, en cualquier navegador, app o juego, y cierra los atajos para saltárselo. La estricta, la recomendada si es para dejarlo, también cierra proxies, VPN y Reddit y quita las ventanas privadas. Opcional, y para siempre: una vez activada no se puede desactivar."/>
+                  <!-- Only when this PC had it and has it no more, as after going back to a restore point. -->
+                  <StackPanel x:Name="ShieldLostPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                    <TextBlock x:Name="ShieldLostText" Foreground="#F5B400" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <Button x:Name="BtnShieldBack" Content="Volver a ponerla como estaba…" Style="{StaticResource Accent}" FontSize="14" HorizontalAlignment="Left" ToolTip="Con el nivel, las webs bloqueadas y la fecha de antes. Pregunta antes."/>
+                  </StackPanel>
                   <WrapPanel x:Name="ShieldOffPanel">
                     <Button x:Name="BtnShieldOn" Content="Activar la estricta (recomendada)…" Style="{StaticResource Accent}" FontSize="14"/>
                     <Button x:Name="BtnShieldOnSoft" Content="Activar la equilibrada…" FontSize="14"/>
@@ -1021,6 +1034,8 @@ $script:GuiXaml = @'
                     <Button x:Name="BtnNetQuiet" Content="Medir sin ocupar la línea" ToolTip="Sólo en calma: casi no gasta datos, pero no ve lo que pasa cuando alguien descarga"/>
                     <Button x:Name="BtnNetOwn" Content="Ocupar yo la línea" Visibility="Collapsed" ToolTip="Mide mientras descargas o subes algo tú, sin usar ningún servidor de prueba"/>
                     <Button x:Name="BtnNetCities" Content="Ping a otras ciudades" ToolTip="Cuánto tardan en contestarte centros de datos de Europa, América, Asia y Oceanía: para elegir la región de un juego"/>
+                    <!-- Only goes to its card, at the end of the page. Not a Btn: it starts nothing, so it is never off. -->
+                    <Button x:Name="NetGoWatch" Content="Vigilar mientras juego" Style="{StaticResource Quiet}" ToolTip="Baja hasta su apartado, en esta misma página"/>
                   </WrapPanel>
                 </StackPanel>
               </Border>
@@ -1246,9 +1261,9 @@ $script:GuiXaml = @'
         <Grid Margin="14,10,14,10">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <WrapPanel Grid.Row="0">
-            <Button x:Name="BtnDebloatRecommended" Content="Seleccionar las seguras" Style="{StaticResource Accent}"/>
+            <Button x:Name="BtnDebloatRecommended" Content="Seleccionar las seguras"/>
             <Button x:Name="BtnDebloatNone" Content="Ninguna"/>
-            <Button x:Name="BtnDebloatRemove" Content="Quitar seleccionadas"/>
+            <Button x:Name="BtnDebloatRemove" Content="Quitar seleccionadas" Style="{StaticResource Accent}"/>
             <Button x:Name="BtnDebloatRefresh" Content="Volver a leer"/>
             <Button x:Name="BtnDebloatReinstall" Content="Reinstalar quitadas…"/>
           </WrapPanel>
@@ -1655,7 +1670,7 @@ $script:GuiAlwaysOn = @(
     'BtnGameBack', 'BtnGameIntroClose', 'BtnGameWhy', 'BtnPacerOptions', 'BtnGamesShowHidden', 'BtnHomeGames', 'BtnHomeAudit'
     'BtnHomeResultAll', 'BtnHomeResultClose', 'BtnNewsAll', 'BtnNewsClose', 'BtnUpdateCopy', 'BtnAuditSave', 'BtnOpenLog', 'BtnDebloatRecommended', 'BtnDebloatNone', 'BtnDebloatReinstall', 'BtnInstallSuggested', 'BtnInstallNone'
     'BtnSelRecomendado', 'BtnSelSeguro', 'BtnSelRendimiento', 'BtnSelExtremo', 'BtnSelNinguno', 'BtnSelSave', 'BtnSelLoad', 'BtnStartupStore'
-    'BtnNetChange', 'BtnNetAnswerSkip', 'BtnNetTrialClose', 'BtnNetAdviceAll', 'BtnNetCopy', 'BtnNetWatchCopy', 'BtnShieldHelp'
+    'BtnNetChange', 'BtnNetAnswerSkip', 'BtnNetTrialClose', 'BtnNetAdviceAll', 'BtnNetCopy', 'BtnNetWatchCopy', 'BtnShieldHelp', 'BtnHomeShieldLost'
 )
 
 # A button off because of what the window shows (nothing to recalculate,
@@ -1751,7 +1766,10 @@ $script:GuiWork = @{
     Init       = {
         $Sync.Status = 'Leyendo el hardware…'
         $hw = $null
+        # How long each half takes goes to the log: «tarda en abrir» is otherwise impossible to look into.
+        $hwWatch = [Diagnostics.Stopwatch]::StartNew()
         try { $hw = Get-JuicerHardwareProfile } catch { Write-JuicerLog "No se pudo leer el hardware: $_" }
+        $hwWatch.Stop()
         $hwOk = [bool]$hw
         if (-not $hw) { $hw = @{ Cpu = @{}; Gpus = @(); Modules = @() } }
         $advice = @{}
@@ -1761,8 +1779,9 @@ $script:GuiWork = @{
         $journalError = $null
         $journalKind = ''
         $journalBackup = $false
+        $journal = $null
         try {
-            [void](Read-JuicerJournal)
+            $journal = Read-JuicerJournal
         } catch {
             $journalError = "$_"
             $journalKind = [string]$script:JournalReadKind
@@ -1772,10 +1791,18 @@ $script:GuiWork = @{
         # A snapshot that fails must not leave the window waiting for ever (Ready would never turn on):
         # an empty one draws every tweak as "unknown" and the next action refreshes it.
         $snapshot = $null
+        Start-JuicerReadTiming
+        $stateWatch = [Diagnostics.Stopwatch]::StartNew()
         # The details of each tweak are not needed to draw the lists: they come with the Ready task.
         try { $snapshot = Get-JuicerGuiSnapshot -SkipChanges } catch { Write-JuicerLog "No se pudo leer el estado de los ajustes: $_" }
+        Complete-JuicerReadTiming -HardwareSec $hwWatch.Elapsed.TotalSeconds -TweaksSec $stateWatch.Elapsed.TotalSeconds
         if (-not $snapshot) { $snapshot = @{ States = @{}; Dns = @(); Changes = @{}; Drift = @() } }
-        @{ Hw = $hw; HwOk = $hwOk; Advice = $advice; Snapshot = $snapshot; JournalError = $journalError; JournalKind = $journalKind; JournalBackup = $journalBackup }
+        @{
+            Hw = $hw; HwOk = $hwOk; Advice = $advice; Snapshot = $snapshot; JournalError = $journalError; JournalKind = $journalKind; JournalBackup = $journalBackup
+            RebootWaiting = (Get-JuicerGuiRebootWaiting -Journal $journal -States $snapshot.States)
+            # Already known by now (each tweak has asked): the window does not have to ask again.
+            AccountReason = [string](Get-JuicerAccountReason)
+        }
     }
     # The copy in Program Files, which is what the tasks run (the protection's among them), follows
     # this version. Before the window it held up opening; closing before it runs does it then.
@@ -1790,16 +1817,21 @@ $script:GuiWork = @{
     # an older version, the account check, and what waited for a game to close or an older recipe left
     # behind. Each part runs whatever happens to the others.
     Extras     = {
-        $out = @{ User = $null; Shield = $null; GameFixes = @(); Pending = $null }
+        $out = @{ User = $null; Shield = $null; Lost = $null; GameFixes = @(); Pending = $null }
         $Sync.Status = 'Revisando la protección…'
         Enter-JuicerGuiChange $Sync
         try { [void](Repair-JuicerShield); $Sync.ShieldDone = $true; $out.Shield = Get-JuicerShieldInfo } catch { Write-JuicerLog "No se pudo revisar la protección: $_" } finally { $Sync.Mutating = $false }
+        # The one this PC had and has no more, to say so. Only told: it is the person who puts it back.
+        if ($out.Shield -and -not $out.Shield.Active) { $out.Lost = Get-JuicerShieldLost }
         # Tasks of an older version that open a window at sign-in: swap their action.
         Enter-JuicerGuiChange $Sync
         try { Repair-JuicerTaskWindows } catch { Write-JuicerLog "No se pudieron revisar las tareas: $_" } finally { $Sync.Mutating = $false }
         # Who already had the fine tuning watched keeps the script of the day it was asked for until it is written again.
         Enter-JuicerGuiChange $Sync
         try { Update-JuicerTuneWatch } catch { Write-JuicerLog "No se pudo poner al día la vigilancia del ajuste fino: $_" } finally { $Sync.Mutating = $false }
+        # Whose the changes of an earlier version are, which did not write it down: only while it is sure.
+        Enter-JuicerGuiChange $Sync
+        try { [void](Update-JuicerJournalOwner) } catch { Write-JuicerLog "No se pudo apuntar de qué cuenta son los cambios: $_" } finally { $Sync.Mutating = $false }
         try { $out.User = Get-JuicerUserMismatch } catch { Write-JuicerLog "No se pudo comparar usuarios: $_" }
         $Sync.Status = 'Poniendo al día lo de tus juegos…'
         $games = @()
@@ -1820,7 +1852,7 @@ $script:GuiWork = @{
     # With Changes, it also reads what each tweak changes (the first time, after the window is up).
     Ready      = {
         $Sync.Status = 'Revisando si todo está listo para jugar…'
-        $r = @{ Ready = @(Get-JuicerReady) }
+        $r = @{ Ready = @(Get-JuicerReady); Asked = [bool]$A.Asked }
         if ($A.Changes) { $r.Changes = Get-JuicerTweakChanges }
         $r
     }
@@ -1832,7 +1864,8 @@ $script:GuiWork = @{
         if ($A.Save) {
             $Sync.Status = 'Apuntando tu ajuste…'
             [void](Save-JuicerTuneRecord -Cpu $A.Cpu -Gpu $A.Gpu -GpuTool $A.Tool)
-            if ($A.Watch) { Register-JuicerTuneWatch } else { Unregister-JuicerTuneWatch }
+            # Null: it cannot be decided from this account, and it stays as it is.
+            if ($A.Watch) { Register-JuicerTuneWatch } elseif ($null -ne $A.Watch) { Unregister-JuicerTuneWatch }
         }
         if ($A.Forget) { Remove-JuicerTuneRecord; Unregister-JuicerTuneWatch }
         $Sync.Status = 'Comprobando tu ajuste fino…'
@@ -1851,12 +1884,14 @@ $script:GuiWork = @{
         $f = @(Get-JuicerAudit -OnSection { param($n) $Sync.Status = "Revisando: $n…" })
         # Compared with the last one, and noted for the next: only a review the person asked for, even
         # if it was one of Win Juicer's own that was already under way (Start-JuicerGuiAudit).
-        $trend = ''
+        # In two sentences: how many things there are, which stops being true when one is put right, and
+        # what has changed in the PC since, which does not.
+        $said = $null
         if ($Sync.AuditAsked) {
             Enter-JuicerGuiChange $Sync
-            try { $trend = [string](Update-JuicerAuditState -Findings $f) } finally { $Sync.Mutating = $false }
+            try { $said = Update-JuicerAuditState -Findings $f -AsParts } finally { $Sync.Mutating = $false }
         }
-        @{ Findings = $f; Trend = $trend; Asked = [bool]$Sync.AuditAsked }
+        @{ Findings = $f; Trend = [string]$said.Trend; Facts = [string]$said.Facts; Asked = [bool]$Sync.AuditAsked }
     }
     # Up to the router and up to the internet: it only sends pings, and keeps nothing.
     Connection = {
@@ -1937,7 +1972,9 @@ $script:GuiWork = @{
     # Out of the journal without reinstalling them: nothing changes in Windows.
     ForgetApp  = {
         foreach ($id in @($A.Ids)) { [void](Clear-JuicerRemovedApp -Id $id) }
-        @{ Ids = @($A.Ids) }
+        # Assigned first: the journal comes back as one list.
+        $left = Read-JuicerJournalSafe
+        @{ Ids = @($A.Ids); Again = [bool]($A.Again -and $left.Count -eq 0 -and -not $script:JournalReadError) }
     }
     TasksOff   = {
         $Sync.Status = 'Quitando las tareas…'
@@ -1954,7 +1991,7 @@ $script:GuiWork = @{
         $r = Invoke-JuicerUninstall -KeepRecords:([bool]$A.Keep)
         $waiting = @()
         if (-not $r.Ok) { $waiting = Get-JuicerGuiPending }
-        @{ Ok = [bool]$r.Ok; Message = [string]$r.Message; Results = @($r.Results); Pending = $waiting }
+        @{ Ok = [bool]$r.Ok; Message = [string]$r.Message; Results = @($r.Results); Pending = $waiting; Gone = @($r.Gone | Where-Object { $_ }) }
     }
     Debloat    = {
         $Sync.Status = 'Leyendo las apps instaladas…'
@@ -1964,18 +2001,19 @@ $script:GuiWork = @{
         $r = @()
         if ($A.Item) { $r = @(Set-JuicerStartupItem $A.Item ([bool]$A.Enable)) }
         foreach ($i in @($A.Disable)) { $Sync.Status = "Desactivando $($i.Name)…"; $r += Set-JuicerStartupItem $i $false }
-        @{ Items = @(Get-JuicerStartupReview); Results = @($r | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message; Reboot = $_.Reboot } }) }
+        @{ Item = $(if ($A.Item) { @{ Id = [string]$A.Item.Id; Name = [string]$A.Item.Name; Enable = [bool]$A.Enable } }); Items = @(Get-JuicerStartupReview); Results = @($r | ForEach-Object { @{ Id = $_.Id; Title = $_.Title; Outcome = $_.Outcome; Message = $_.Message; Reboot = $_.Reboot } }) }
     }
     Games      = {
+        Enter-JuicerGuiChange $Sync
+        try { [void](Invoke-JuicerPacerPending) } catch { Write-JuicerLog "No se pudo poner lo que esperaba a cerrar un juego: $_" } finally { $Sync.Mutating = $false }
+        $Sync.Status = 'Buscando tus juegos…'
+        $games = @(Get-JuicerGuiCheckedGames $Sync)
+        # Only for their own list, which asks Defender: after the games, that are what is being waited for.
         $Sync.Status = 'Buscando bibliotecas de juegos…'
         $journal = Read-JuicerJournalSafe
         $libs = @(foreach ($l in @(Get-JuicerGameLibraries)) {
                 @{ Path = $l.Path; Launcher = $l.Launcher; State = (Get-JuicerTweakState (New-JuicerDefenderTweak $l.Path $l.Launcher) $journal).State }
             })
-        Enter-JuicerGuiChange $Sync
-        try { [void](Invoke-JuicerPacerPending) } catch { Write-JuicerLog "No se pudo poner lo que esperaba a cerrar un juego: $_" } finally { $Sync.Mutating = $false }
-        $Sync.Status = 'Buscando tus juegos…'
-        $games = @(Get-JuicerGuiCheckedGames $Sync)
         $Sync.Status = 'Leyendo el monitor y el frame pacer…'
         $lim = Get-JuicerGuiLimiter
         Enter-JuicerGuiChange $Sync
@@ -2065,20 +2103,24 @@ $script:GuiWork = @{
         try { $f = @(Save-JuicerPacerCalibration $A.Proposal) } finally { $Sync.Mutating = $false }
         @{ Findings = $f; Proposal = $A.Proposal; Page = (Get-JuicerGuiGamePage $A.Game); Pending = (Get-JuicerGuiPending) }
     }
-    # The game measured at the new cap: it may put the old one back (a raise that did not hold), so it counts as a change.
+    # The game measured at the new cap. Waiting and measuring only look, and can be cancelled; at the very end it may
+    # write (a rate that held, or the old one put back), and it says so right before: from then on nothing cuts it.
     GameVerify = {
-        $Sync.Mutating = $true
-        try { $v = Invoke-JuicerPacerVerify $A.Proposal -Seconds 45 -Delay 20 -WaitKey:([bool]$A.WaitKey) -OnStatus { param($t) $Sync.Status = $t } } finally { $Sync.Mutating = $false }
+        try {
+            $v = Invoke-JuicerPacerVerify $A.Proposal -Seconds 45 -Delay 20 -WaitKey:([bool]$A.WaitKey) -OnStatus { param($t) $Sync.Status = $t } -OnWrite { Enter-JuicerGuiChange $Sync }
+        } finally {
+            $Sync.Mutating = $false
+        }
         @{ Findings = @($v.Findings); Decision = $v.Decision; Next = $v.NextProposal; Page = (Get-JuicerGuiGamePage $A.Game); Pending = (Get-JuicerGuiPending) }
     }
-    # Turning the content protection on, raising it or blocking a site for
-    # good: there is no work item that turns it off, lowers it or unblocks.
+    # Turning the content protection on, putting back the one this PC had (Restore), raising it or blocking a
+    # site for good: there is no work item that turns it off, lowers it or unblocks.
     Shield     = {
         $Sync.Mutating = $true
         $r = @()
         $added = @()
         try {
-            if ($A.Block) { $added = @(Add-JuicerShieldBlock $A.Block) } elseif ($A.Whole) { $added = @(Add-JuicerShieldWholeSites $A.Whole) } else { $r = @(Enable-JuicerShield -Level ([int]$A.Level)) }
+            if ($A.Restore) { $r = @(Restore-JuicerShieldLost) } elseif ($A.Block) { $added = @(Add-JuicerShieldBlock $A.Block) } elseif ($A.Whole) { $added = @(Add-JuicerShieldWholeSites $A.Whole) } else { $r = @(Enable-JuicerShield -Level ([int]$A.Level)) }
         } finally {
             $Sync.Mutating = $false
         }
@@ -2107,11 +2149,12 @@ $script:GuiWork = @{
         $p = $null
         try { $p = Get-JuicerShieldPreflight -Level ([int]$A.Level) } catch { Write-JuicerLog "Protección: sin la comprobación de antes de activar: $_" }
         if (-not $p) { $p = @{ Stop = $false; Items = @(@{ Key = 'SinComprobar'; Text = 'No se ha podido comprobar si esta red deja usar el filtro.' }) } }
-        @{ Preflight = $p; Level = [int]$A.Level; Up = [bool]$A.Up }
+        @{ Preflight = $p; Level = [int]$A.Level; Up = [bool]$A.Up; Restore = [bool]$A.Restore }
     }
     # Whether the account at the screen is an administrator: for the card of the protection and for its help, which starts
-    # nothing by itself.
-    AdminAccounts = { @{ Accounts = (Get-JuicerShieldAccounts) } }
+    # nothing by itself. And where the shortcut of that help is, if there is one: finding the desktop asks Windows, and
+    # the help must open at once.
+    AdminAccounts = { @{ Accounts = (Get-JuicerShieldAccounts); Shortcut = (Get-JuicerShieldHelpShortcut) } }
     # What waited for a game to close, now that it has.
     PacerPending = {
         $r = @()
@@ -2234,8 +2277,9 @@ $script:GuiWork = @{
     }
     # The watch goes on by itself once started, in this process: the window reads it with a timer of its own (NetTimer).
     NetWatchStart = { @{ Watch = (Start-JuicerNetWatch) } }
+    # Setup: what was answered in this session and could not be kept, for the advice to be that of this house.
     NetWatchStop = {
-        $seen = Stop-JuicerNetWatch -OnWrite {
+        $seen = Stop-JuicerNetWatch -Setup ([string]$A.Setup) -OnWrite {
             param($On)
             if ($On) { Enter-JuicerGuiChange $Sync } else { $Sync.Mutating = $false }
         }
@@ -2373,15 +2417,15 @@ function Get-JuicerTweakChanges {
 
 # Whether each work changes Windows, or something of Win Juicer's that the person could lose: false,
 # true, or the arguments with which it does. What reads is false even if it puts something right on
-# its way (Extras, Games, GameCalibrate, searching for the games again) or notes something down (Audit):
+# its way (Extras, Games, GameCalibrate, GameVerify, searching for the games again) or notes something down (Audit):
 # that says so itself, step by step, with Sync.Mutating.
 $script:GuiWorkWrites = @{
     Init = $false; Extras = $false; Update = $false; Ready = $false; Audit = $false; Measure = $false; Debloat = $false; Installed = $false
     Snapshot = $false; Games = $false; GamePage = $false; Covers = $false; ShieldCheck = $false; ShieldPreflight = $false; AdminAccounts = $false; ActiveTasks = $false
     CleanupPreview = $false; OptimizeWarning = $false; NetWarning = $false; UninstallPlan = $false; Connection = $false
-    Frames = $false; GameMeasure = $false; GameCalibrate = $false
+    Frames = $false; GameMeasure = $false; GameCalibrate = $false; GameVerify = $false
     CopyUpdate = $true; Run = $true; TasksOff = $true; ForgetApp = $true; Restore = $true; Explorer = $true
-    GameAction = $true; GameSetup = $true; GameCalApply = $true; GameVerify = $true; PacerPending = $true
+    GameAction = $true; GameSetup = $true; GameCalApply = $true; PacerPending = $true
     Limiter = $true; Upkeep = $true; MonitorMode = $true; MonitorOled = $true; Shield = $true; NvRestore = $true; Uninstall = $true
     Startup = @('Item', 'Disable'); FineTune = @('Save', 'Forget')
     HomeNet = $false; NetCities = $false; NetWatchStart = $false; NetWatchStop = $false; NetRouter = $false
@@ -2390,9 +2434,9 @@ $script:GuiWorkWrites = @{
 
 # What can be stopped halfway: only what reads. Never what applies, undoes, restores or installs, nor
 # anything of the content protection.
-$script:CancellableWork = 'Frames', 'GameMeasure', 'GameCalibrate', 'Installed', 'Audit', 'CleanupPreview', 'Connection', 'HomeNet', 'NetCities'
+$script:CancellableWork = 'Frames', 'GameMeasure', 'GameCalibrate', 'GameVerify', 'Installed', 'Audit', 'CleanupPreview', 'Connection', 'HomeNet', 'NetCities'
 # The ones that take up to a minute or two, and are lost if they are cut.
-$script:MeasureWork = 'Frames', 'GameMeasure', 'GameCalibrate', 'HomeNet'
+$script:MeasureWork = 'Frames', 'GameMeasure', 'GameCalibrate', 'GameVerify', 'HomeNet'
 # What changes something and still can be asked to stop: it is never cut, it puts back what it has touched and ends by
 # itself, in a few seconds. For each work, the Ids it can do it with: the other tweaks do not look at whether they should stop.
 $script:StoppableWork = @{ NetTrial = @('red.wifiahorro', 'red.cableprimero') }
@@ -2796,14 +2840,45 @@ function Format-JuicerGuiCancelled {
     'Cancelado: no se ha guardado ninguna medida.' + $(if ($Wrote) { ' El frame pacer, que este juego no tenía, sí queda puesto (o se pondrá al cerrarlo): puedes quitarlo en su página.' } else { '' })
 }
 
+# The works whose changes go through the journal: only of these can «está en «Deshacer»» be said when
+# one breaks halfway. For the rest, what is true of each; nothing, when there is nothing to say.
+# (tests/Ventana.Tests.ps1 asks for every work that changes something to be in one place or the other.)
+$script:GuiWorkUndoable = 'Run', 'GameAction', 'GameSetup', 'GameCalApply', 'PacerPending', 'Limiter', 'NetTrial', 'Startup'
+$script:GuiWorkBroken = @{
+    Shield    = 'Lo que ya estuviera puesto de la protección sigue puesto.'
+    NvRestore = 'Puede haber quedado a medias: vuelve a restaurar la copia.'
+    Uninstall = 'Lo que no se haya quitado sigue ahí: vuelve a intentarlo.'
+}
+
+# What is left of a work that broke halfway, or '' when it only looked or nothing can be said for sure.
+function Get-JuicerGuiBrokenText {
+    param([string]$Work, [hashtable]$Arguments)
+    if (-not (Test-JuicerGuiMutating $Work $Arguments)) { return '' }
+    if ($Work -eq 'Run' -and $Arguments -and @($Arguments.Undo | Where-Object { $_ }).Count -gt 0) { return 'Lo que no se haya podido deshacer sigue en «Deshacer».' }
+    if ($script:GuiWorkUndoable -contains $Work) { return 'Lo que ya se hubiera aplicado está en «Deshacer».' }
+    [string]$script:GuiWorkBroken[$Work]
+}
+
 # What to tell when a work ends without a result: what the person was doing, in their words; the
 # name of the work inside the program goes only to the log.
 function Format-JuicerGuiFailure {
     param([string]$Status, [string]$Work, [hashtable]$Arguments, [string]$Detail)
+    # Not a failure: it is something of this person's, and Win Juicer is open with another account.
+    $account = [string]$script:Gui.AccountReason
+    if ($account -and $Detail.Contains($account)) { return "No se puede desde aquí`n`n$account" }
     $what = $Status.TrimEnd('…', '.')
     $text = "No se pudo terminar: $what."
-    if (Test-JuicerGuiMutating $Work $Arguments) { $text += "`n`nLo que ya se hubiera aplicado está en «Deshacer»." }
+    $left = Get-JuicerGuiBrokenText $Work $Arguments
+    if ($left) { $text += "`n`n$left" }
     "$text`n`nDetalle técnico: $Detail`n`nMás detalles en el archivo registro.log de Win Juicer: $(Get-JuicerLogPath)"
+}
+
+# The same for an error of the window itself (a click, a key), whatever is running behind it.
+function Format-JuicerGuiCrash {
+    param([string]$Detail, [hashtable]$Task)
+    $text = "Algo ha fallado: $Detail"
+    if ($Task -and $script:GuiWorkUndoable -contains $Task.Work -and (Test-JuicerGuiMutating $Task.Work $Task.Arguments)) { $text += "`n`nLo que se haya aplicado queda en «Deshacer»." }
+    "$text`n`nLos detalles están en el archivo registro.log."
 }
 
 function Get-JuicerLogPath { Join-Path (Get-JuicerHome) 'registro.log' }
@@ -2949,6 +3024,17 @@ function Get-JuicerGuiTweakOrder {
     @($groups | Where-Object { -not $_.Todo })
 }
 
+# What the lists say of one that cannot be applied: @{ Says (the mark); Why (the reason, or '') }. What is
+# out only because Win Juicer is open with another account does apply to this PC, and is said short: it is
+# the same for dozens of them, and the notice in Empezar tells it whole.
+function Get-JuicerGuiLeftOut {
+    param([string]$State, [string]$Reason)
+    if ($State -eq 'Error') { return @{ Says = 'sin leer'; Why = 'No se ha podido leer su estado.' } }
+    if ($State -ne 'NoAplica') { return @{ Says = ''; Why = '' } }
+    if ($script:Gui.AccountReason -and $Reason -eq $script:Gui.AccountReason) { return @{ Says = 'no se aplica desde aquí'; Why = 'Es cosa de tu usuario, y Win Juicer está abierto con otra cuenta.' } }
+    @{ Says = 'no aplica'; Why = $Reason }
+}
+
 # One tweak in the list: what it is and, at a glance, how far it goes (its
 # level), whether it needs a restart and its state. The rest, in the details
 # pane, which follows the mouse.
@@ -2975,7 +3061,15 @@ function New-JuicerTweakCheck {
     & $add ('  ' + $script:LevelNames[[int]$Tweak.Level].ToLowerInvariant()) $script:GuiLevelColors[[int]$Tweak.Level] 12
     if ($Tweak.Reboot -in 'Reinicio', 'Sesion') { & $add $(if ($Tweak.Reboot -eq 'Reinicio') { '  ↻ reinicio' } else { '  ↻ sesión' }) '#90909B' 12 }
     $suffix = Get-JuicerStateSuffix $state ([bool]($s -and $s.Undoable))
+    $out = Get-JuicerGuiLeftOut $state $(if ($s) { [string]$s.Reason } else { '' })
+    if ($state -eq 'NoAplica') { $suffix = @("  – $($out.Says)", $suffix[1]) }
     if ($suffix[0]) { & $add $suffix[0] $suffix[1] 0 }
+    # A grey row that cannot be ticked has to say why where it is: the details pane follows the mouse,
+    # and a control that is off gets neither the mouse nor the keyboard.
+    if ($out.Why) {
+        [void]$row.Inlines.Add((New-Object System.Windows.Documents.LineBreak))
+        & $add $out.Why '#9A9AA5' 12
+    }
     $cb = New-JuicerUi CheckBox @{ Content = $row; Tag = $Tweak.Id; VerticalContentAlignment = 'Top' }
     if ($state -eq 'NoAplica') { $cb.IsEnabled = $false }
     $cb.Add_MouseEnter({ Show-JuicerGuiTweakDetail ([string]$this.Tag) -Hover })
@@ -3178,7 +3272,7 @@ function Show-JuicerGuiTweakDetail {
     $stateText = switch ($state) {
         'Aplicado' { if ($s.Undoable) { '✓ Aplicado por Win Juicer: se puede deshacer.' } else { '✓ Ya estaba así en este equipo.' } }
         'Parcial' { '~ A medias: algo de lo que cambia ya está y algo no.' }
-        'NoAplica' { '– No aplica en este equipo.' }
+        'NoAplica' { if ((Get-JuicerGuiLeftOut $state ([string]$s.Reason)).Says -eq 'no aplica') { '– No aplica en este equipo.' } else { '– No se aplica desde aquí.' } }
         'Error' { '! No se pudo leer su estado.' }
         default { 'Sin aplicar.' }
     }
@@ -3210,16 +3304,38 @@ function Show-JuicerGuiToggleLists {
 # Preferences and components: checked means on, and a click applies.
 function Show-JuicerGuiToggles {
     param([string]$Category, $Panel)
-    $Panel.Children.Clear()
     $waiting = Get-JuicerGuiQueuedToggles $script:Gui.Queue
-    foreach ($t in @(Get-JuicerCatalog | Where-Object { $_.Category -eq $Category })) {
-        $s = $script:Gui.Snapshot.States[$t.Id]
-        $cb = New-JuicerUi CheckBox @{ Content = (New-JuicerUi TextBlock @{ Text = $t.Title; TextWrapping = 'Wrap' }); Tag = $t.Id; ToolTip = (Get-JuicerGuiTweakTip $t); Style = $script:Gui.Window.FindResource('Switch') }
-        Set-JuicerUiName $cb $t.Title
-        $cb.IsChecked = $(if ($waiting.ContainsKey($t.Id)) { $waiting[$t.Id] } else { [bool]($s -and $s.State -eq 'Aplicado') })
-        if (-not $s -or $s.State -in 'NoAplica', 'Error') { $cb.IsEnabled = $false }
-        $cb.Add_Click({ Invoke-JuicerGuiToggle ([string]$this.Tag) ([bool]$this.IsChecked) })
-        [void]$Panel.Children.Add($cb)
+    $rows = @(foreach ($t in @(Get-JuicerCatalog | Where-Object { $_.Category -eq $Category })) {
+            $s = $script:Gui.Snapshot.States[$t.Id]
+            $out = Get-JuicerGuiLeftOut $(if ($s) { [string]$s.State } else { '' }) $(if ($s) { [string]$s.Reason } else { '' })
+            @{
+                Id = [string]$t.Id; Title = [string]$t.Title; Why = [string]$out.Why; Tip = (Get-JuicerGuiTweakTip $t)
+                Name = "$($t.Title)$(if ($out.Why) { ", $($out.Says): $($out.Why)" })"
+                On = $(if ($waiting.ContainsKey($t.Id)) { [bool]$waiting[$t.Id] } else { [bool]($s -and $s.State -eq 'Aplicado') })
+                Usable = [bool]($s -and $s.State -notin 'NoAplica', 'Error')
+            }
+        })
+    # They are drawn again after every click, while the person goes on through the list: with the same
+    # rows, the same boxes. New ones would take the keyboard back to the start of the window every time.
+    $shape = @($rows | ForEach-Object { "$($_.Id)|$($_.Why)" }) -join "`n"
+    if ($Panel.Children.Count -ne $rows.Count -or [string]$Panel.Tag -cne $shape) {
+        $Panel.Children.Clear()
+        $Panel.Tag = $shape
+        foreach ($row in $rows) {
+            $text = New-JuicerUi StackPanel
+            [void]$text.Children.Add((New-JuicerUi TextBlock @{ Text = $row.Title; TextWrapping = 'Wrap' }))
+            if ($row.Why) { [void]$text.Children.Add((New-JuicerUi TextBlock @{ Text = $row.Why; TextWrapping = 'Wrap'; FontSize = 12; Foreground = '#9A9AA5' })) }
+            $cb = New-JuicerUi CheckBox @{ Content = $text; Tag = $row.Id; Style = $script:Gui.Window.FindResource('Switch') }
+            $cb.Add_Click({ Invoke-JuicerGuiToggle ([string]$this.Tag) ([bool]$this.IsChecked) })
+            [void]$Panel.Children.Add($cb)
+        }
+    }
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $cb = $Panel.Children[$i]
+        $cb.IsChecked = $rows[$i].On
+        $cb.IsEnabled = $rows[$i].Usable
+        $cb.ToolTip = $rows[$i].Tip
+        Set-JuicerUiName $cb $rows[$i].Name
     }
 }
 
@@ -3270,40 +3386,77 @@ function Show-JuicerGuiPowerAndDns {
     $c.BtnPlanAdd.Visibility = $(if ($script:Gui.PlanId) { 'Visible' } else { 'Collapsed' })
     $c.BtnPlanRemove.Visibility = $c.BtnPlanAdd.Visibility
 
-    $c.DnsCombo.Items.Clear()
+    # Once: this is drawn again after any reading, and the list may be open under the mouse.
     $providers = Get-JuicerDnsProviders
-    foreach ($k in $providers.Keys) { [void]$c.DnsCombo.Items.Add((New-JuicerUi ComboBoxItem @{ Content = $providers[$k].Title; Tag = $k; ToolTip = $providers[$k].What })) }
-    $dns = @($script:Gui.Snapshot.Dns)
+    if ($c.DnsCombo.Items.Count -eq 0) {
+        foreach ($k in $providers.Keys) { [void]$c.DnsCombo.Items.Add((New-JuicerUi ComboBoxItem @{ Content = $providers[$k].Title; Tag = $k; ToolTip = $providers[$k].What })) }
+    }
+    # With the content protection on, the DNS is its and stays put.
+    $locked = [bool]($script:Gui.Shield -and $script:Gui.Shield.Active)
+    $now = Get-JuicerGuiDnsNow
+    # Once in force, or with nothing to choose, it is not a choice any more.
+    if ($locked -or $script:Gui.DnsChosen -eq $now) { $script:Gui.DnsChosen = '' }
+    if (-not $c.DnsCombo.IsDropDownOpen) {
+        $pick = Get-JuicerGuiDnsPick -Now $now -Chosen $script:Gui.DnsChosen
+        $at = -1
+        for ($i = 0; $i -lt $c.DnsCombo.Items.Count; $i++) { if ([string]$c.DnsCombo.Items[$i].Tag -eq $pick) { $at = $i } }
+        $script:Gui.SettingDns = $true
+        try { $c.DnsCombo.SelectedIndex = $at } finally { $script:Gui.SettingDns = $false }
+    }
+    $c.DnsCombo.IsEnabled = -not $locked
+    $c.BtnDnsUndo.Visibility = $(if (-not $locked -and (Get-JuicerJournalEntry (Read-JuicerJournalSafe) 'red.dns')) { 'Visible' } else { 'Collapsed' })
+    Show-JuicerGuiDnsNote
+}
+
+# The provider of the first adapter, «Otro» if it is none of the list, '' without adapters.
+function Get-JuicerGuiDnsNow {
+    $dns = @($script:Gui.Snapshot.Dns | Where-Object { $_ })
+    if ($dns.Count -gt 0) { [string]$dns[0].Provider } else { '' }
+}
+
+# What the list of DNS shows: what somebody has chosen and has not applied yet; if nothing, what is in force.
+function Get-JuicerGuiDnsPick {
+    param([string]$Now, [string]$Chosen)
+    if ($Chosen) { return $Chosen }
+    if ($Now -eq 'Otro') { return '' }
+    $Now
+}
+
+# The note over the list and its button: with each reading, and with each choice.
+function Show-JuicerGuiDnsNote {
+    $c = $script:Gui.C
+    $shield = $script:Gui.Shield
+    if ($shield -and $shield.Active) {
+        $c.DnsNote.Text = "Lo fija la protección contra contenido adulto ($($shield.ProviderTitle)): no se puede cambiar."
+        Set-JuicerGuiButton 'BtnDns' $false 'Lo fija la protección contra contenido adulto.'
+        return
+    }
+    $providers = Get-JuicerDnsProviders
+    $dns = @($script:Gui.Snapshot.Dns | Where-Object { $_ })
     if ($dns.Count -eq 0) {
-        $c.DnsNote.Text = 'No hay ningún adaptador de red físico conectado.'
+        $note = 'No hay ningún adaptador de red físico conectado.'
     } else {
-        $c.DnsNote.Text = (@($dns | ForEach-Object {
+        $note = (@($dns | ForEach-Object {
                     $what = if ($_.Provider -ne 'Otro') { $providers[$_.Provider].Title } else { (@($_.V4) + @($_.V6)) -join ', ' }
                     "$($_.Adapter): $what"
                 }) -join "`n") + "`nNo baja el ping: sirve para filtrar malware, anuncios o webs para adultos, o si el de tu operador falla."
-        $first = $dns[0].Provider
-        for ($i = 0; $i -lt $c.DnsCombo.Items.Count; $i++) { if ($c.DnsCombo.Items[$i].Tag -eq $first) { $c.DnsCombo.SelectedIndex = $i } }
     }
-    $c.BtnDnsUndo.Visibility = $(if (Get-JuicerJournalEntry (Read-JuicerJournalSafe) 'red.dns') { 'Visible' } else { 'Collapsed' })
-    # With the content protection on, the DNS is its and stays put.
-    $shield = $script:Gui.Shield
-    $locked = [bool]($shield -and $shield.Active)
-    $c.DnsCombo.IsEnabled = -not $locked
-    Set-JuicerGuiButton 'BtnDns' (-not $locked)
-    if ($locked) {
-        $c.BtnDnsUndo.Visibility = 'Collapsed'
-        $c.DnsNote.Text = "Lo fija la protección contra contenido adulto ($($shield.ProviderTitle)): no se puede cambiar."
-    }
+    if ($script:Gui.DnsChosen -and $script:Gui.DnsChosen -ne (Get-JuicerGuiDnsNow)) { $note += "`nElegido y sin aplicar: pulsa «Usar este DNS»." }
+    $c.DnsNote.Text = $note
+    Set-JuicerGuiButton 'BtnDns' ($null -ne $c.DnsCombo.SelectedItem) 'Elige antes un DNS de la lista.'
 }
 
 # The card on Empezar: the two levels while it is off; once on, what it does,
 # at which level and since when, the way up to estricta, and the sites it
-# blocks for good. Nothing that turns it off.
+# blocks for good. Nothing that turns it off. Off, when this PC had it (ShieldLost), it says so first.
 function Show-JuicerGuiShield {
     param([hashtable]$Info)
     $c = $script:Gui.C
     $script:Gui.Shield = $Info
     $on = [bool]($Info -and $Info.Active)
+    if ($on) { $script:Gui.ShieldLost = $null }
+    Show-JuicerGuiShieldLost
+    Show-JuicerGuiRestoreTips $on
     $c.ShieldOffPanel.Visibility = $(if ($on) { 'Collapsed' } else { 'Visible' })
     $c.ShieldOnPanel.Visibility = $(if ($on) { 'Visible' } else { 'Collapsed' })
     if (-not $on) {
@@ -3331,6 +3484,29 @@ function Show-JuicerGuiShield {
     $c.ShieldBlocked.Text = $(if ($list.Count -gt 0) { 'Bloqueadas para siempre: ' + ($list -join ', ') + '.' } else { 'Puedes bloquear para siempre las webs que quieras, además de las de adultos: no se podrán desbloquear.' })
     $c.BtnShieldWhole.Visibility = $(if (@($Info.Narrow | Where-Object { $_ }).Count -gt 0) { 'Visible' } else { 'Collapsed' })
     Show-JuicerGuiShieldAccount
+}
+
+# The notice of a protection that this PC had and has no more: in its card, with the button that puts it back, and at
+# the top of Empezar. It stays there without asking anything. That button is then the highlighted one, and the ones to
+# start from nothing stay.
+function Show-JuicerGuiShieldLost {
+    $c = $script:Gui.C
+    $lost = $script:Gui.ShieldLost
+    $c.ShieldLostText.Text = Get-JuicerShieldLostText $lost
+    $c.ShieldLostPanel.Visibility = $(if ($lost) { 'Visible' } else { 'Collapsed' })
+    $c.HomeShieldLost.Visibility = $c.ShieldLostPanel.Visibility
+    if ($lost) { $c.BtnShieldOn.ClearValue(('System.Windows.FrameworkElement' -as [type])::StyleProperty) } else { $c.BtnShieldOn.Style = $script:Gui.Window.FindResource('Accent') }
+}
+
+# Beside the two places where a restore point is offered, and only with the protection on: going back to one from before
+# takes it away. It is not said that Win Juicer always notices: it does when the protection has gone.
+function Show-JuicerGuiRestoreTips {
+    param([bool]$On)
+    foreach ($name in 'BtnRestorePoint', 'ChkRestorePoint') {
+        $control = $script:Gui.C[$name]
+        if (-not $script:Gui.RestoreTips.ContainsKey($name)) { $script:Gui.RestoreTips[$name] = [string]$control.ToolTip }
+        $control.ToolTip = $script:Gui.RestoreTips[$name] + $(if ($On) { ".`n`nSi vuelves a un punto de restauración de antes de activar la protección contra contenido adulto, se quita: abre Win Juicer y te ofrecerá volver a ponerla si puede." } else { '' })
+    }
 }
 
 # The line about the account, when it can take everything apart, with what helps. Accounts, what has been read in the
@@ -3382,8 +3558,41 @@ function New-JuicerGuiShieldHelp {
             [void]$row.Children.Add($b)
         }
         if ($row.Children.Count -gt 0) { [void]$body.Children.Add($row) }
+        # Where the password is somebody else's, this is what opens the help without it. Only with the protection on:
+        # what it opens is the copy that the protection keeps.
+        if ($s.Key -eq 'Cuenta' -and (Test-JuicerShield)) { Add-JuicerGuiHelpShortcut $body $row }
     }
     $dialog
+}
+
+# The button that puts the shortcut of this help on the desktop, in the row of its section, and under it how it went.
+# Already there: only that. Row is not in Body while it has no button.
+function Add-JuicerGuiHelpShortcut {
+    param($Body, $Row)
+    $said = New-JuicerUi TextBlock @{ TextWrapping = 'Wrap'; Foreground = '#C8C8D0'; Margin = '0,6,0,0' }
+    $path = [string]$script:Gui.ShieldShortcut
+    if ($path -and (Test-Path -LiteralPath $path)) {
+        $said.Text = 'El acceso directo a esta ayuda ya está en tu escritorio, con el nombre «Un momento».'
+    } else {
+        $said.Visibility = 'Collapsed'
+        $b = New-JuicerUi Button @{ Content = 'Poner un acceso directo en el escritorio'; ToolTip = 'Abre esta ayuda sin pedir la contraseña de administrador. Se llama «Un momento», para que no diga a nadie lo que es.' }
+        $b.Tag = $said
+        $b.Add_Click({ Set-JuicerGuiHelpShortcut $this })
+        if ($Row.Children.Count -eq 0) { [void]$Body.Children.Add($Row) }
+        [void]$Row.Children.Add($b)
+    }
+    [void]$Body.Children.Add($said)
+}
+
+# Right here, about a second, and said in the same window: a task would leave its line in the log.
+function Set-JuicerGuiHelpShortcut {
+    param($Button)
+    $made = $null
+    try { $made = New-JuicerShieldHelpShortcut } catch { Write-Verbose "Sin el acceso directo: $_" }
+    if ($made -and $made.Ok) { $script:Gui.ShieldShortcut = [string]$made.Path }
+    $Button.Content = $(if ($made -and $made.Ok) { 'Puesto en el escritorio' } else { 'No se ha podido poner' })
+    $Button.Tag.Text = $(if ($made) { [string]$made.Text } else { 'No se ha podido crear el acceso directo.' })
+    $Button.Tag.Visibility = 'Visible'
 }
 
 # As whoever is at the desktop would open it, and not with this window's rights.
@@ -3472,23 +3681,44 @@ function Format-JuicerGuiShieldGap {
 # Turning it on or raising it cannot be undone, and it changes which DNS this PC may use: so before the questions it
 # looks at whether this network lets the filter's out. In the background: it asks the network.
 function Start-JuicerGuiShieldPreflight {
-    param([int]$Level, [switch]$Up)
-    Start-JuicerGuiTask 'Comprobando si esta red deja usar el filtro…' 'ShieldPreflight' @{ Level = $Level; Up = [bool]$Up } -First -Key 'proteccion|red' {
+    param([int]$Level, [switch]$Up, [switch]$Restore)
+    Start-JuicerGuiTask 'Comprobando si esta red deja usar el filtro…' 'ShieldPreflight' @{ Level = $Level; Up = [bool]$Up; Restore = [bool]$Restore } -First -Key 'proteccion|red' {
         param($r)
         # It may have been found on meanwhile: only what was asked for is asked about.
         $on = [bool]($script:Gui.Shield -and $script:Gui.Shield.Active)
-        if ($r.Up -and $on) { Confirm-JuicerGuiShieldUp $r.Preflight } elseif (-not $r.Up -and -not $on) { Confirm-JuicerGuiShieldOn $r.Preflight ([int]$r.Level) }
+        if ($r.Restore) { if (-not $on) { Confirm-JuicerGuiShieldRestore $r.Preflight } } elseif ($r.Up -and $on) { Confirm-JuicerGuiShieldUp $r.Preflight } elseif (-not $r.Up -and -not $on) { Confirm-JuicerGuiShieldOn $r.Preflight ([int]$r.Level) }
     }
 }
 
 # The first question: what the network says on top of what it does and costs. Where the filter's DNS cannot get out, the
-# button that Enter presses is the one that leaves it for another moment.
+# button that Enter presses is the one that leaves it for another moment. Kind: Warning when there is no other after it.
 function Confirm-JuicerGuiShieldStart {
-    param([hashtable]$Preflight, [string]$Title, [int]$Level, [string]$Ask, [string]$YesText, [string]$AnywayText)
+    param([hashtable]$Preflight, [string]$Title, [int]$Level, [string]$Ask, [string]$YesText, [string]$AnywayText, [string]$Kind = 'Question')
     $said = @($Preflight.Items | Where-Object { $_ -and $_.Text } | ForEach-Object { [string]$_.Text })
     $text = (@($Title) + $said + @(Get-JuicerShieldExplanation $Level) + @($Ask)) -join "`n`n"
     if ($Preflight.Stop) { return (Confirm-JuicerGui $text 'Warning' -YesText $AnywayText -NoText 'Ahora no') }
-    Confirm-JuicerGui $text -YesText $YesText
+    Confirm-JuicerGui $text $Kind -YesText $YesText
+}
+
+# «Volver a ponerla como estaba…»: only when it is pressed, never by itself.
+function Invoke-JuicerGuiShieldRestore {
+    $lost = $script:Gui.ShieldLost
+    if (-not $lost -or ($script:Gui.Shield -and $script:Gui.Shield.Active)) { return }
+    Start-JuicerGuiShieldPreflight ([int]$lost.Level) -Restore
+}
+
+# One question and not two: it is what this person had already decided. That it is for good is said again.
+function Confirm-JuicerGuiShieldRestore {
+    param([hashtable]$Preflight)
+    $lost = $script:Gui.ShieldLost
+    if (-not $lost) { return }
+    $sites = $(if (@($lost.Blocked).Count -gt 0) { ', con las webs que tenías bloqueadas' } else { '' })
+    $ask = "Vuelve con el día en que la activaste, y es para siempre. ¿Volver a ponerla como estaba${sites}?"
+    if (-not (Confirm-JuicerGuiShieldStart $Preflight 'Volver a poner la protección' ([int]$lost.Level) $ask 'Volver a ponerla' 'Ponerla igualmente' 'Warning')) { return }
+    Start-JuicerGuiTask 'Volviendo a poner la protección…' 'Shield' @{ Restore = $true } {
+        param($r)
+        Complete-JuicerGuiShieldTask $r 'Protección puesta como estaba'
+    }
 }
 
 function Invoke-JuicerGuiShieldOn {
@@ -3944,13 +4174,20 @@ function New-JuicerFindingCard {
         Set-JuicerGridColumn $btn 2
         $btn.Add_Click({ Open-JuicerGuiPlace ([string]$this.Tag) })
         [void]$grid.Children.Add($btn)
+    } elseif ($Finding.Open -and $Finding.Severity -ne 'Ok') {
+        # Nobody but the person can change it, and Windows has a page for it.
+        $btn = New-JuicerUi Button @{ Content = 'Abrir Configuración'; Tag = [string]$Finding.Open; Margin = '8,0,0,0'; VerticalAlignment = 'Top' }
+        Set-JuicerUiName $btn "Abrir Configuración: $($Finding.Title)"
+        Set-JuicerGridColumn $btn 2
+        $btn.Add_Click({ Open-JuicerGuiSettings ([string]$this.Tag) })
+        [void]$grid.Children.Add($btn)
     }
     $border.Child = $grid
     $border
 }
 
 # The tabs a finding can send to (its Go), and what they are called.
-$script:GuiPlaces = @{ TabMantenimiento = 'Mantenimiento'; TabInicio = 'Arranque'; TabRed = 'Mi red' }
+$script:GuiPlaces = @{ TabMantenimiento = 'Mantenimiento'; TabInicio = 'Arranque'; TabRed = 'Mi red'; TabAjusteFino = 'Ajuste fino' }
 
 # Goes to that tab. In the simple window it is hidden: then the advanced mode is turned on, as its box
 # at the top would, and said, because there are more tabs all of a sudden.
@@ -3967,6 +4204,24 @@ function Open-JuicerGuiPlace {
 }
 
 # --- What waits for a restart ---------------------------------------------------------
+
+# Said wherever a restart is asked for: with fast startup, on by default, «Apagar» leaves Windows's core
+# asleep and it wakes up as it was.
+$script:GuiRestartNotOff = 'Tiene que ser Reiniciar, no Apagar: con el inicio rápido, apagar no completa estos cambios.'
+
+# What was applied before this window opened and still waits for a restart, in the shape of the list below.
+# When Windows started is only asked for when some change needs it. Not known, nothing is said.
+function Get-JuicerGuiRebootWaiting {
+    param([System.Collections.IList]$Journal, [hashtable]$States)
+    if (@($Journal | Where-Object { $_ -and $_.Reboot -eq 'Reinicio' }).Count -eq 0) { return @{} }
+    try {
+        $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        Get-JuicerRebootWaiting -Journal $Journal -Boot $boot -States $States
+    } catch {
+        Write-JuicerLog "No se sabe si queda algo por reiniciar: $_"
+        @{}
+    }
+}
 
 # Adds to Waiting (id → @{ Kind = 'Reinicio' | 'Sesion'; Id; Undone; Title }) what these results leave
 # waiting for a restart or a new sign-in, and takes out what no longer does. Changed back before
@@ -4004,6 +4259,7 @@ function Show-JuicerGuiReboot {
     $c = $script:Gui.C
     $need = Get-JuicerGuiRebootNeed $script:Gui.RebootIds
     $c.RebootNote.Text = $need.Note
+    $c.RebootNote.ToolTip = $(if ($need.Kind -eq 'Reinicio') { $script:GuiRestartNotOff } else { $null })
     $c.RebootNote.Visibility = $(if ($need.Kind) { 'Visible' } else { 'Collapsed' })
     foreach ($name in 'BtnReboot', 'BtnHomeReboot') {
         $c[$name].Visibility = $c.RebootNote.Visibility
@@ -4034,7 +4290,7 @@ function Invoke-JuicerGuiRestart {
     }
     $wait = & $busy
     if ($wait) { Show-JuicerGuiMessage $wait 'Warning' | Out-Null; return }
-    $text = $(if ($out) { '¿Cerrar sesión ahora?' } else { '¿Reiniciar el equipo ahora?' }) + " Se cerrarán todos los programas: guarda antes lo que tengas abierto.`n`n$(if ($out) { 'Cuando vuelvas a entrar' } else { 'Con el reinicio' }) se completan:"
+    $text = $(if ($out) { '¿Cerrar sesión ahora?' } else { '¿Reiniciar el equipo ahora?' }) + " Se cerrarán todos los programas: guarda antes lo que tengas abierto.`n`n$(if ($out) { 'Cuando vuelvas a entrar' } else { "$script:GuiRestartNotOff`n`nCon el reinicio" }) se completan:"
     $titles = @($script:Gui.RebootIds.Values | ForEach-Object { [string]$_.Title } | Sort-Object)
     if (-not (Confirm-JuicerGui $text 'Warning' -YesText $(if ($out) { 'Cerrar sesión' } else { 'Reiniciar ahora' }) -NoText 'Más tarde' -List $titles)) { return }
     $wait = & $busy
@@ -4083,14 +4339,25 @@ function Show-JuicerGuiAudit {
         foreach ($f in @($net.Findings)) { [void]$p.Children.Add((New-JuicerFindingCard $f)) }
         [void]$p.Children.Add((New-JuicerUi Border @{ Height = 10 }))
     }
+    # The same for a measure: it has been asked for, and it goes over what is always here.
+    $script:Gui.MeasureHead = $null
+    if (@($script:Gui.Measure).Count -gt 0) {
+        $when = if ($script:Gui.MeasureAt) { " ($((Format-JuicerWhen $script:Gui.MeasureAt).ToLowerInvariant()))" } else { '' }
+        $script:Gui.MeasureHead = New-JuicerUi TextBlock @{ Text = "Antes y después$when"; Foreground = '#F5B400'; FontWeight = 'SemiBold'; FontSize = 14; Margin = '0,4,0,4' }
+        [void]$p.Children.Add($script:Gui.MeasureHead)
+        foreach ($f in $script:Gui.Measure) { [void]$p.Children.Add((New-JuicerFindingCard $f)) }
+        [void]$p.Children.Add((New-JuicerUi Border @{ Height = 10 }))
+    }
     [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = 'Este equipo'; Foreground = '#F5B400'; FontWeight = 'SemiBold'; FontSize = 14; Margin = '0,4,0,4' }))
     foreach ($l in (Format-JuicerHardwareSummary $script:Gui.Hw)) { [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = $l; TextWrapping = 'Wrap'; Margin = '0,1' })) }
-    if (@($script:Gui.Measure).Count -gt 0) {
-        [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = 'Antes y después'; Foreground = '#F5B400'; FontWeight = 'SemiBold'; FontSize = 14; Margin = '0,14,0,4' }))
-        foreach ($f in $script:Gui.Measure) { [void]$p.Children.Add((New-JuicerFindingCard $f)) }
+    # What has changed since the last review the person asked for: how many things there are, and what of
+    # the PC is not as it was. The second one stays true when something is put right, and stays here.
+    $gap = 14
+    foreach ($line in $script:Gui.AuditTrend, $script:Gui.AuditFacts) {
+        if (-not $line) { continue }
+        [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = $line; Foreground = '#C8C8D0'; TextWrapping = 'Wrap'; MaxWidth = 900; HorizontalAlignment = 'Left'; Margin = "0,$gap,0,0" }))
+        $gap = 4
     }
-    # What has changed since the last review the person asked for.
-    if ($script:Gui.AuditTrend) { [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = $script:Gui.AuditTrend; Foreground = '#C8C8D0'; TextWrapping = 'Wrap'; MaxWidth = 900; HorizontalAlignment = 'Left'; Margin = '0,14,0,0' })) }
     $top = @($Findings | Where-Object { $_.Severity -in 'Alto', 'Medio' } | Sort-Object { $script:SeverityOrder[$_.Severity] })
     if ($top.Count -gt 0) {
         [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = 'Lo que más rinde arreglar'; Foreground = '#F5B400'; FontWeight = 'SemiBold'; FontSize = 14; Margin = '0,14,0,4' }))
@@ -4138,6 +4405,7 @@ function Show-JuicerGuiDebloat {
             }
             $cb = New-JuicerUi CheckBox @{ Content = $row; Tag = $a.Name; Width = 367; Margin = '0,4,8,8'; VerticalContentAlignment = 'Top' }
             Set-JuicerUiName $cb "$($a.Title)$(if ($a.Need) { ', necesaria en este equipo' })"
+            $cb.Add_Click({ Update-JuicerGuiDebloatCount })
             $script:Gui.AppChecks[$a.Name] = @{ Check = $cb; App = $a }
             [void]$wrap.Children.Add($cb)
         }
@@ -4148,6 +4416,7 @@ function Show-JuicerGuiDebloat {
         if (-not $s -or $s.State -notin 'Pendiente', 'Parcial') { continue }
         [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = 'Otros'; Foreground = '#F5B400'; FontWeight = 'SemiBold'; FontSize = 14; Margin = '0,12,0,4' }))
         $cb = New-JuicerUi CheckBox @{ Content = $t.Title; Tag = $t.Id; ToolTip = (Get-JuicerGuiTweakTip $t) }
+        $cb.Add_Click({ Update-JuicerGuiDebloatCount })
         $script:Gui.AppChecks[$t.Id] = @{ Check = $cb; Tweak = $t }
         [void]$p.Children.Add($cb)
     }
@@ -4155,6 +4424,29 @@ function Show-JuicerGuiDebloat {
     if ($script:Gui.AppChecks.Count -eq 0) {
         [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = 'No queda instalada ninguna de las apps que Win Juicer sabe quitar.'; Foreground = '#4CC38A'; Margin = '0,12' }))
     }
+    Update-JuicerGuiDebloatCount
+}
+
+# How many would go. With none ticked the button is off, and says what is missing.
+function Update-JuicerGuiDebloatCount {
+    $n = @(Get-JuicerCheckedTags $script:Gui.AppChecks).Count
+    $script:Gui.C.BtnDebloatRemove.Content = $(if ($n -gt 0) { "Quitar seleccionadas ($n)" } else { 'Quitar seleccionadas' })
+    Set-JuicerGuiButton 'BtnDebloatRemove' ($n -gt 0) 'Marca antes las apps que quieras quitar.'
+}
+
+# An empty page does not say whether there is nothing or it is still being read: this does, only where
+# nothing is drawn yet. The list takes its place; if it could not be read, the text says how to try again.
+function Show-JuicerGuiReading {
+    param($Panel, [string]$Text)
+    # Trying again after it could not be read.
+    if ($Panel.Children.Count -eq 1 -and [string]$Panel.Children[0].Tag -eq 'Leyendo') { $Panel.Children[0].Text = $Text }
+    if ($Panel.Children.Count -gt 0) { return }
+    [void]$Panel.Children.Add((New-JuicerUi TextBlock @{ Text = $Text; Tag = 'Leyendo'; FontSize = 14; Foreground = '#9A9AA5'; TextWrapping = 'Wrap'; Margin = '0,12' }))
+}
+
+function Show-JuicerGuiNotRead {
+    param($Panel, [string]$How)
+    if ($Panel.Children.Count -eq 1 -and [string]$Panel.Children[0].Tag -eq 'Leyendo') { $Panel.Children[0].Text = "No se ha podido leer. $How" }
 }
 
 function Show-JuicerGuiApps {
@@ -4216,15 +4508,17 @@ function Update-JuicerGuiInstallCount {
 function Show-JuicerGuiStartup {
     param([object[]]$Items)
     $script:Gui.Startup = @($Items)
+    $rows = @(Get-JuicerGuiStartupOrder -Items $Items -Order $script:Gui.StartupOrder)
+    $script:Gui.StartupOrder = @($rows | ForEach-Object { [string]$_.Id })
     $p = $script:Gui.C.StartupPanel
     $p.Children.Clear()
-    $script:Gui.C.BtnStartupStore.Visibility = $(if (@($Items | Where-Object { $_ -and $_.ReadOnly }).Count -gt 0) { 'Visible' } else { 'Collapsed' })
+    # Not every one that is only read is from the Store: the protection's task has nothing to change in Configuración.
+    $script:Gui.C.BtnStartupStore.Visibility = $(if (@($Items | Where-Object { $_ -and $_.Kind -eq 'Tienda' }).Count -gt 0) { 'Visible' } else { 'Collapsed' })
     if (@($Items).Count -eq 0) { [void]$p.Children.Add((New-JuicerUi TextBlock @{ Text = 'No hay nada configurado para arrancar al iniciar sesión.'; Foreground = '#4CC38A' })); return }
     # What has been clicked and is still waiting shows as it was left, not as it was read.
     $waiting = @{}
     foreach ($q in $script:Gui.Queue) { if ($q.Work -eq 'Startup' -and $q.Arguments.Item) { $waiting[[string]$q.Arguments.Item.Id] = [bool]$q.Arguments.Enable } }
-    # What is on first, and among that the entries Windows measured slowing the boot, slowest first.
-    foreach ($i in @($Items | Sort-Object { -not $_.Enabled }, { -[double]$_.BootDelay }, { $_.Name })) {
+    foreach ($i in $rows) {
         # In columns, with a gap between them: a long name is cut before it touches what follows.
         $row = New-JuicerGuiRow @('270', '190', '100', '70', '*')
         $vc = @{ Prescindible = '#4CC38A'; Opcional = '#F5B400'; Necesario = '#4EA1FF' }
@@ -4264,6 +4558,8 @@ function Show-JuicerGuiStartup {
                     $bad = @($r.Results | Where-Object { $_.Outcome -eq 'Error' })
                     if ($bad.Count -gt 0) { Show-JuicerGuiMessage (Format-JuicerResultsText $r.Results) 'Warning' | Out-Null }
                     Show-JuicerGuiUndo
+                    $say = Format-JuicerGuiStartupDone -Item $r.Item -Items $r.Items -Results $r.Results
+                    if ($say) { Set-JuicerGuiStatus $say }
                 } -Failed { Show-JuicerGuiStartup @($script:Gui.Startup) }
             })
         [void]$p.Children.Add($cb)
@@ -4389,6 +4685,13 @@ function New-JuicerGuiUndoRow {
         & $add "  $text" '#9A9AA5'
         $say += $text
     }
+    # Undoing it goes to that account: whoever undoes it from another one should know.
+    $whose = Get-JuicerEntryAccount -Entry $Entry
+    if ($whose) {
+        [void]$row.Inlines.Add((New-Object System.Windows.Documents.LineBreak))
+        & $add "De la cuenta $whose" '#9A9AA5'
+        $say += "de la cuenta $whose"
+    }
     $gone = Test-JuicerAppGone ([string]$Entry.Id)
     if ($gone) {
         & $add '  Microsoft ya no la ofrece' '#F5B400'
@@ -4441,7 +4744,7 @@ function Get-JuicerGuiGoneApps {
 
 # Off the list of Deshacer, if the person says so: with its entry there, «Deshacer todo» would fail for ever.
 function Invoke-JuicerGuiForgetApp {
-    param([string[]]$Ids)
+    param([string[]]$Ids, [switch]$ThenUninstall)
     $ids2 = @($Ids | Where-Object { $_ })
     if ($ids2.Count -eq 0) { return }
     $names = @($ids2 | ForEach-Object { $app = Find-JuicerDebloatApp $_.Substring(4); if ($app) { $app.Title } else { $_.Substring(4) } })
@@ -4451,11 +4754,20 @@ function Invoke-JuicerGuiForgetApp {
         "Hay $($ids2.Count) apps que no se pueden reinstalar`n`nLa Tienda de Microsoft ya no ofrece $(($names | Select-Object -First ($names.Count - 1)) -join ', ') ni $($names[-1]). Quitarlas de la lista de Deshacer no cambia nada en el equipo: siguen quitadas, y Win Juicer deja de intentar traerlas de vuelta.`n`n¿Las quito de la lista de Deshacer?"
     }
     if (-not (Confirm-JuicerGui $ask 'Warning' -YesText 'Quitar de la lista' -NoText 'Dejar como está')) { return }
-    Start-JuicerGuiTask 'Quitando de la lista de Deshacer…' 'ForgetApp' @{ Ids = $ids2 } -Key ('olvidar|' + ($ids2 -join ',')) -Failed { Show-JuicerGuiUndo } -Done {
+    Start-JuicerGuiTask 'Quitando de la lista de Deshacer…' 'ForgetApp' @{ Ids = $ids2; Again = [bool]$ThenUninstall } -Key ('olvidar|' + ($ids2 -join ',')) -Failed { Show-JuicerGuiUndo } -Done {
+        param($r)
         Show-JuicerGuiUndo
         Show-JuicerGuiHome
         Set-JuicerGuiStatus 'Hecho: ya no sale en Deshacer. En el equipo no ha cambiado nada.'
+        # They were what kept Win Juicer from being taken off, and nothing else is left: it is offered
+        # again, with its question.
+        if ($r.Again) { Start-JuicerGuiUninstallPlan }
     }
+}
+
+# Looks up what would go and what would stay, and asks.
+function Start-JuicerGuiUninstallPlan {
+    Start-JuicerGuiTask 'Mirando qué hay que quitar…' 'UninstallPlan' @{} { param($r) Invoke-JuicerGuiUninstall $r }
 }
 
 # «Quitar Win Juicer de este PC…», with what would go and what would stay already looked up (R: the
@@ -4468,7 +4780,17 @@ function Invoke-JuicerGuiUninstall {
     }
     $keep = [bool]$script:Gui.C.ChkKeepRecords.IsChecked
     $ask = Add-JuicerGuiNetCut (Format-JuicerUninstallConfirm $R.Plan -KeepRecords:$keep) @($R.Plan.Entries | Where-Object { $_ } | ForEach-Object { [string]$_.Id }) -Undo
-    if (-not (Confirm-JuicerGui $ask 'Warning' -YesText 'Quitar Win Juicer')) { return }
+    if (-not (Confirm-JuicerGui $ask 'Warning' -YesText 'Quitar Win Juicer')) {
+        # The question has just said that the protection it had can be put back first: here is where.
+        if ($R.Plan.Lost -and -not ($script:Gui.Shield -and $script:Gui.Shield.Active)) {
+            $script:Gui.ShieldLost = $R.Plan.Lost
+            Show-JuicerGuiShieldLost
+            $script:Gui.C.Tabs.SelectedItem = $script:Gui.C.TabHome
+            $script:Gui.C.ShieldCard.BringIntoView()
+            Set-JuicerGuiStatus 'No se ha quitado nada. La protección que tenías se puede volver a poner desde aquí.'
+        }
+        return
+    }
     Start-JuicerGuiTask 'Quitando Win Juicer…' 'Uninstall' @{ Keep = $keep } -Key 'quitar' -Failed { Start-JuicerGuiSnapshotRefresh } -Done { param($x) Complete-JuicerGuiUninstall $x }
 }
 
@@ -4500,6 +4822,8 @@ function Complete-JuicerGuiUninstall {
     Update-JuicerGuiPendingWatch $R.Pending
     Start-JuicerGuiSnapshotRefresh
     Show-JuicerGuiMessage $R.Message 'Warning' | Out-Null
+    # An app that Microsoft no longer offers would stop it every time: here is the way out.
+    Invoke-JuicerGuiForgetApp @($R.Gone | Where-Object { $_ }) -ThenUninstall
 }
 
 function Show-JuicerGuiMyths {
@@ -4761,6 +5085,10 @@ function Invoke-JuicerGuiApply {
         # One on its own may come from a finding or from «Listo para jugar», where nothing else says what it costs.
         # (An Extremo has just said it, and the ones that cut the network say it in the question.)
         if ($items.Count -eq 1 -and $items[0].Level -lt 3 -and $script:NetCutIds -notcontains [string]$items[0].Id -and $items[0].Cost -and $items[0].Cost -notmatch '^Ninguno\.?\s*$') { $text += "`n`nQué cuesta: $($items[0].Cost)" }
+        # Wherever they come from (a profile, a finding, one by one): the list already says it, but who
+        # ticks a whole profile does not read them all. An Extremo has asked on its own.
+        $no = @(Get-JuicerAdvisedAgainst -Tweaks $tweaks -Advice $script:Gui.Advice)
+        if ($no.Count -gt 0) { $text += "`n`nNo conviene en este equipo:`n$(@($no | ForEach-Object { "· $($_.Title): $($_.Reason)" }) -join "`n")" }
         if (-not (Confirm-JuicerGui (Add-JuicerGuiNetCut "$text`n`n¿Seguir?" @($tweaks | ForEach-Object { [string]$_.Id })) -YesText 'Aplicar')) { return }
     }
     $verb = if ($Simulate) { 'Simulando…' } else { 'Aplicando…' }
@@ -4785,6 +5113,7 @@ function Start-JuicerGuiAudit {
         $script:Gui.Sync.AuditAsked = $false
         $script:Gui.Findings = @($r.Findings)
         $script:Gui.AuditTrend = [string]$r.Trend
+        $script:Gui.AuditFacts = [string]$r.Facts
         Show-JuicerGuiAudit $script:Gui.Findings
         Show-JuicerGuiHome
         if ($asked) { Set-JuicerGuiStatus 'Diagnóstico terminado.' }
@@ -4805,12 +5134,60 @@ function Invoke-JuicerGuiConnection {
 
 function Start-JuicerGuiReady {
     param([hashtable]$Arguments = @{})
+    # Here and not when it ends: a reading that fails is not tried again at every click, and a page of
+    # Configuración opened while it reads still asks for the next one.
+    $script:Gui.ReadyAsk = $false
+    $script:Gui.ReadyAt = [DateTime]::UtcNow
     Start-JuicerGuiTask 'Revisando si todo está listo para jugar…' 'Ready' $Arguments {
         param($r)
         $script:Gui.ReadyLines = @($r.Ready)
+        $script:Gui.ReadyAt = [DateTime]::UtcNow
         if ($r.Changes) { $script:Gui.Snapshot.Changes = $r.Changes; $script:Gui.ChangesPending = $false; Update-JuicerGuiTweakDetail }
+        Update-JuicerGuiReadyFindings
         Show-JuicerGuiHome
-    } -Quiet
+        if ($r.Asked) {
+            $bad = @($script:Gui.ReadyLines | Where-Object { $_ -and -not $_.Ok }).Count
+            Set-JuicerGuiStatus $(if ($bad -gt 0) { "Mirado otra vez: $(Format-JuicerCount $bad 'cosa por mirar' 'cosas por mirar')." } else { 'Mirado otra vez: listo para jugar.' })
+        }
+    } -Quiet:(-not $Arguments.Asked)
+}
+
+# What the review said and «Listo para jugar» has just seen right goes to «hecho» in Equipo too: one
+# of them cannot say that the monitor is fine and the other that it is not.
+function Update-JuicerGuiReadyFindings {
+    $before = @($script:Gui.Findings | Where-Object { $_ })
+    if ($before.Count -eq 0) { return }
+    $after = @(Update-JuicerFindingsForReady -Findings $before -Lines @($script:Gui.ReadyLines))
+    $changed = $false
+    for ($i = 0; $i -lt $before.Count; $i++) { if ([string]$before[$i].Title -cne [string]$after[$i].Title) { $changed = $true } }
+    if (-not $changed) { return }
+    $script:Gui.Findings = $after
+    # The sentence counts what there was in the review: with less left, it would no longer be true.
+    $script:Gui.AuditTrend = ''
+    # It is drawn from nothing: whoever is reading Equipo stays where they were.
+    $at = $script:Gui.C.AuditScroll.VerticalOffset
+    Show-JuicerGuiAudit $script:Gui.Findings
+    $script:Gui.C.AuditScroll.ScrollToVerticalOffset($at)
+}
+
+# Whether coming back to the window is a reason to look again at «Listo para jugar». Yes after opening
+# Configuración from here. Otherwise, only with something on the list that is changed in Windows (a page
+# of its own, or plugging the laptop in) and not more than once a minute: what the BIOS or a restart
+# has to solve would be read again at every Alt+Tab for nothing.
+function Test-JuicerGuiReadyDue {
+    param([bool]$Asked, [double]$Age, [object[]]$Lines)
+    if ($Asked) { return $true }
+    if ($Age -lt 60) { return $false }
+    @($Lines | Where-Object { $_ -and -not $_.Ok -and ($_.Open -or $_.Key -eq 'bateria') }).Count -gt 0
+}
+
+# The window comes to the front, or somebody goes to one of the two tabs that show it.
+function Update-JuicerGuiReadyOnReturn {
+    $c = $script:Gui.C
+    if (-not $script:Gui.Ready -or $script:Gui.Closing) { return }
+    if (-not $script:Gui.ReadyAsk -and $c.Tabs.SelectedItem -ne $c.TabHome -and $c.Tabs.SelectedItem -ne $c.TabEquipo) { return }
+    $age = if ($script:Gui.ReadyAt) { ([DateTime]::UtcNow - $script:Gui.ReadyAt).TotalSeconds } else { 0 }
+    if (Test-JuicerGuiReadyDue $script:Gui.ReadyAsk $age $script:Gui.ReadyLines) { Start-JuicerGuiReady }
 }
 
 function Start-JuicerGuiMeasure {
@@ -4818,20 +5195,28 @@ function Start-JuicerGuiMeasure {
     Start-JuicerGuiTask 'Midiendo…' 'Measure' @{ Reset = $Reset } {
         param($r)
         $script:Gui.Measure = @($r.Findings)
+        $script:Gui.MeasureAt = Get-Date
         Show-JuicerGuiAudit $script:Gui.Findings
-        Set-JuicerGuiStatus 'Medida hecha: está arriba del todo en Equipo.'
+        # To its title, wherever that is: over it there may be a test of the connection.
+        $c = $script:Gui.C
+        if ($script:Gui.MeasureHead) {
+            $c.AuditPanel.UpdateLayout()
+            $c.AuditScroll.ScrollToVerticalOffset($script:Gui.MeasureHead.TranslatePoint((New-Object System.Windows.Point 0, 0), $c.AuditPanel).Y)
+        }
+        Set-JuicerGuiStatus 'Medida hecha: está en Equipo, en «Antes y después».'
     }
 }
 
 function Start-JuicerGuiDebloat {
     $script:Gui.DebloatLoaded = $true
+    Show-JuicerGuiReading $script:Gui.C.DebloatPanel 'Leyendo las apps instaladas… Tarda unos segundos.'
     # On failure the flag goes back, so selecting the tab again retries.
     Start-JuicerGuiTask 'Leyendo las apps instaladas…' 'Debloat' @{} {
         param($r)
         $script:Gui.Snapshot = Merge-JuicerGuiSnapshot $script:Gui.Snapshot $r.Snapshot
         Show-JuicerGuiDebloat $r.Apps
         Update-JuicerGuiFindings
-    } -First -Quiet -Failed { $script:Gui.DebloatLoaded = $false }
+    } -First -Quiet -Failed { $script:Gui.DebloatLoaded = $false; Show-JuicerGuiNotRead $script:Gui.C.DebloatPanel 'Pulsa «Volver a leer».' }
 }
 
 # After a Run that failed: what it did before failing must show in the lists and in Deshacer.
@@ -4867,7 +5252,11 @@ function Start-JuicerGuiFineTune {
     param([hashtable]$Arguments = @{})
     $script:Gui.FineLoaded = $true
     $change = Test-JuicerGuiMutating 'FineTune' $Arguments
-    Start-JuicerGuiTask $(if ($change) { 'Guardando tu ajuste fino…' } else { 'Leyendo tu ajuste fino…' }) 'FineTune' $Arguments -First:(-not $change) -Quiet:(-not $change) -Failed { $script:Gui.FineLoaded = $false } -Done {
+    if (-not $change) { Show-JuicerGuiReading $script:Gui.C.FineGuidePanel 'Buscando los valores de partida para tu procesador y tu gráfica…' }
+    Start-JuicerGuiTask $(if ($change) { 'Guardando tu ajuste fino…' } else { 'Leyendo tu ajuste fino…' }) 'FineTune' $Arguments -First:(-not $change) -Quiet:(-not $change) -Failed {
+        $script:Gui.FineLoaded = $false
+        Show-JuicerGuiNotRead $script:Gui.C.FineGuidePanel 'Pulsa F5 para volver a intentarlo.'
+    } -Done {
         param($r)
         $c = $script:Gui.C
         $c.FineGuidePanel.Children.Clear()
@@ -5666,10 +6055,12 @@ function Start-JuicerGuiGameAction {
         # on a result that went through (NVIDIA's own cap lowered the rate) is
         # shown too: what was asked is not what was set.
         $bad = @($r.Results | Where-Object { $_.Outcome -in 'Error', 'NoAplica', 'NoSeMantuvo' -or ($_.Outcome -in 'Aplicado', 'YaEstaba' -and $_.Message) })
-        # What was put in the game, in plain words, after the changes that set the pacer.
+        # What was put in the game, in plain words, after the changes that set the pacer. As a message only after
+        # «Optimizar», where one click sets several things: after the rest, the page has just written it and the status
+        # bar says it, and a window for each click of a choice would only get in the way.
         $did = $(if ($r.Applied) { "`n`n$($r.Applied)" } else { '' })
         if ($bad.Count -gt 0) { Show-JuicerGuiMessage ((@($bad | ForEach-Object { '{0}: {1}' -f $_.Title, $_.Message } | Select-Object -Unique) -join "`n") + $did) 'Warning' | Out-Null }
-        elseif ($did) { Show-JuicerGuiMessage $r.Applied | Out-Null }
+        elseif ($did -and $r.Action -eq 'Optimizar') { Show-JuicerGuiMessage $r.Applied | Out-Null }
         Show-JuicerGuiUndo
         Show-JuicerGuiHome
         Update-JuicerGuiPendingWatch $r.Pending
@@ -5728,9 +6119,9 @@ function Set-JuicerGuiStartFor {
 }
 
 # What to do, step by step, once «Empezar» is pressed. First: a step before those. Again: the scene is the one of the
-# last measurement. NoStop: while it runs there is no «Cancelar» (verifying may put the old rate back).
+# last measurement. What the beeps mean goes here too: once in the game there is nothing else to go by.
 function Format-JuicerGuiMeasureSteps {
-    param([int]$Seconds, [switch]$WaitKey, [string]$First = '', [switch]$Again, [switch]$NoStop)
+    param([int]$Seconds, [switch]$WaitKey, [string]$First = '', [switch]$Again)
     $scene = if ($Again) { 'la misma escena exigente de antes (no un menú)' } else { 'tu escena más exigente y habitual (no un menú)' }
     $steps = if ($WaitKey) {
         @('Pulsa «Empezar» y vuelve al juego, sin prisa.', "En $scene, pulsa ${script:HotKeyName}: oirás un pitido.", "Juega con normalidad $Seconds segundos, sin Alt-Tab, hasta oír dos pitidos.")
@@ -5739,8 +6130,8 @@ function Format-JuicerGuiMeasureSteps {
     }
     $n = 0
     $text = @(@($First) + $steps | Where-Object { $_ } | ForEach-Object { $n++; "$n. $_" }) -join "`n"
-    if (-not $WaitKey) { return $text }
-    "$text`n`nSi al pulsarla no suena nada, este juego no deja pasar la tecla: $(if ($NoStop) { 'a los 5 minutos se para sola, sin medir nada, y la próxima vez usa la cuenta atrás.' } else { 'cancela y elige la cuenta atrás.' })"
+    if (-not $WaitKey) { return "$text`n`nUn pitido dice que empieza y dos que ha acabado." }
+    "$text`n`nSi al pulsarla no suena nada, este juego no deja pasar la tecla: cancela y elige la cuenta atrás.`n`nSi oyes tres pitidos, algo no ha salido como pediste: lo dice el aviso (la tecla la usa otro programa, no se ha pulsado o el juego se ha cerrado)."
 }
 
 # The question before measuring or calibrating. Page is what the page of that game shows: without a
@@ -5797,14 +6188,16 @@ function Start-JuicerGuiGameMeasure {
 function Format-JuicerGuiCalibrated {
     param([hashtable]$Finding, [int]$Fps)
     $did = [string]$Finding.Outcome
+    # The rate that the person had chosen, for whoever wants it back: only the finding knows it by now.
+    $own = $(if ([string]$Finding.Detail -match 'Antes tenías \d+ FPS elegidos por ti\.') { " $($Matches[0])" } else { '' })
     if ($did -in 'Aplicado', 'YaEstaba') {
         return @{ Ok = $true; Kind = 'Information'; Status = 'Calibrado. Pulsa «Verificar (45 s)» cuando el juego esté abierto con el ritmo nuevo.'
-            Text = "Ritmo aplicado: $Fps FPS.`n`nPara comprobarlo: abre el juego, ve a tu escena exigente y pulsa «Verificar (45 s)» en esta página."
+            Text = "Ritmo aplicado: $Fps FPS.$own`n`nPara comprobarlo: abre el juego, ve a tu escena exigente y pulsa «Verificar (45 s)» en esta página."
         }
     }
     if ($did -eq 'Pendiente') {
         return @{ Ok = $true; Kind = 'Information'; Status = 'Calibrado: el ritmo nuevo se pone al cerrar el juego, si esta ventana sigue abierta.'
-            Text = "El ritmo de $Fps FPS se pondrá al cerrar el juego.`n`nPara comprobarlo: ciérralo sin cerrar esta ventana, ábrelo otra vez, vuelve a tu escena exigente y pulsa «Verificar (45 s)» en esta página."
+            Text = "El ritmo de $Fps FPS se pondrá al cerrar el juego.$own`n`nPara comprobarlo: ciérralo sin cerrar esta ventana, ábrelo otra vez, vuelve a tu escena exigente y pulsa «Verificar (45 s)» en esta página."
         }
     }
     $head = $(if ($Finding.Title) { [string]$Finding.Title } else { "No se ha podido poner el ritmo de $Fps FPS" })
@@ -5817,7 +6210,8 @@ function Format-JuicerGuiCalibrated {
 # proposal. So it does when what was measured may be the shaders of a new driver, and not what the PC can do.
 function Invoke-JuicerGuiCalibrationProposal {
     param([hashtable]$Proposal, [hashtable]$Game, [int]$Manual = 0)
-    $mine = $(if ($Manual -gt 0) { "Los $Manual FPS de ahora los elegiste tú. Si aplicas la propuesta, este juego deja de usarlos y pasa al ritmo automático; puedes volver a ponerlos en «Elegido por mí».`n`n" } else { '' })
+    $mine = Get-JuicerManualRateNote $Manual ([string]$Proposal.Exe) ([int]$Proposal.New)
+    if ($mine) { $mine += "`n`n" }
     $text = "Propuesta para $($Game.Name): de $($Proposal.Old) a $($Proposal.New) FPS.`n`n$($Proposal.Why)`n`n${mine}Todavía no se ha cambiado nada. ¿Aplicar $($Proposal.New) FPS?"
     $kind = $(if ($Manual -gt 0 -or $Proposal.ShaderChange) { 'Warning' } else { 'Question' })
     if (-not (Confirm-JuicerGui $text $kind -YesText 'Aplicar' -NoText 'Descartar')) { Set-JuicerGuiStatus 'Propuesta descartada: no se ha cambiado nada.'; return }
@@ -5841,7 +6235,7 @@ function Start-JuicerGuiGameVerify {
     $page = $script:Gui.Page
     if (-not $g -or -not $page -or $page.Game.Id -ne $g.Id -or -not $page.Verify) { return }
     $key = Test-JuicerGuiStartKey 'GameStart'
-    $steps = Format-JuicerGuiMeasureSteps 45 -WaitKey:$key -Again -NoStop -First 'El juego tiene que haber arrancado con el ritmo nuevo: si estaba abierto al aplicarlo, ciérralo y ábrelo.'
+    $steps = Format-JuicerGuiMeasureSteps 45 -WaitKey:$key -Again -First 'El juego tiene que haber arrancado con el ritmo nuevo: si estaba abierto al aplicarlo, ciérralo y ábrelo.'
     if (-not (Confirm-JuicerGui "Para verificar $($g.Name) a $($page.Verify.New) FPS:`n`n$steps" -YesText 'Empezar')) { return }
     Start-JuicerGuiTask "Vuelve a $($g.Name)…" 'GameVerify' @{ Game = $g.Clone(); Proposal = $page.Verify; WaitKey = $key } -Failed { Start-JuicerGuiGameRead } -Done {
         param($r)
@@ -5859,7 +6253,7 @@ function Start-JuicerGuiGameVerify {
 function Set-JuicerGuiUpkeep {
     param([bool]$On)
     $script:Gui.SettingUpkeep = $true
-    try { $script:Gui.C.ChkUpkeep.IsChecked = $On; $script:Gui.C.ChkUpkeep.IsEnabled = $true } finally { $script:Gui.SettingUpkeep = $false }
+    try { $script:Gui.C.ChkUpkeep.IsChecked = $On; $script:Gui.C.ChkUpkeep.IsEnabled = $On -or -not $script:Gui.AccountReason } finally { $script:Gui.SettingUpkeep = $false }
 }
 
 # Adding a game, choosing another .exe, searching again, or optimizing them
@@ -6082,7 +6476,34 @@ function Show-JuicerGuiGames {
 
 function Start-JuicerGuiStartupList {
     $script:Gui.StartupLoaded = $true
-    Start-JuicerGuiTask 'Leyendo los programas de inicio…' 'Startup' @{} { param($r) Show-JuicerGuiStartup $r.Items } -First -Quiet -Failed { $script:Gui.StartupLoaded = $false }
+    Show-JuicerGuiReading $script:Gui.C.StartupPanel 'Leyendo los programas de inicio…'
+    Start-JuicerGuiTask 'Leyendo los programas de inicio…' 'Startup' @{} {
+        param($r)
+        # Asked for again: in its own order, and not in the one it had.
+        $script:Gui.StartupOrder = $null
+        Show-JuicerGuiStartup $r.Items
+    } -First -Quiet -Failed { $script:Gui.StartupLoaded = $false; Show-JuicerGuiNotRead $script:Gui.C.StartupPanel 'Pulsa «Volver a leer».' }
+}
+
+# The list of Arranque in its order: what is on first, and among that the entries Windows measured
+# slowing the boot, slowest first. Order: the Ids as they were drawn the last time; a program that has just been
+# clicked stays where it was, and only what was not there goes to the end.
+function Get-JuicerGuiStartupOrder {
+    param([object[]]$Items, [string[]]$Order)
+    $sorted = @($Items | Where-Object { $_ } | Sort-Object { -not $_.Enabled }, { -[double]$_.BootDelay }, { $_.Name })
+    foreach ($id in @($Order | Where-Object { $_ } | Select-Object -Unique)) { $sorted | Where-Object { [string]$_.Id -eq $id } }
+    $sorted | Where-Object { $Order -notcontains [string]$_.Id }
+}
+
+# What to say after a click in Arranque: what is so now, as it has just been read. '' when it went wrong,
+# which is told in a message.
+function Format-JuicerGuiStartupDone {
+    param([hashtable]$Item, [object[]]$Items, [object[]]$Results)
+    $all = @($Results | Where-Object { $_ })
+    if (-not $Item -or $all.Count -eq 0 -or @($all | Where-Object { $_.Outcome -eq 'Error' }).Count -gt 0) { return '' }
+    $now = @($Items | Where-Object { $_ -and [string]$_.Id -eq $Item.Id })[0]
+    if ($now -and [bool]$now.Enabled -eq $Item.Enable) { return "$($Item.Name): $(if ($Item.Enable) { 'vuelve a arrancar' } else { 'ya no arranca' }) con Windows." }
+    if ($all[-1].Message) { "$($Item.Name): $($all[-1].Message)" } else { '' }
 }
 
 # What is ticked, on screen or hidden by a search: what is hidden is still chosen, and the question
@@ -6266,6 +6687,15 @@ function Get-JuicerGuiNetSession {
     [string]$n.Session.Setup
 }
 
+# Whose data filling the line would spend: 'Medida' (Windows has the connection as metered), 'Movil' (through a
+# phone, also when that was only said in this session) or ''.
+function Get-JuicerGuiNetPaid {
+    $s = $script:Gui.Net.State
+    if (-not $s) { return '' }
+    $session = Get-JuicerGuiNetSession
+    Get-JuicerPaidLine $s.Metered $(if ($session) { $session } else { [string]$s.Setup }) $s.Link $s.Route
+}
+
 function Show-JuicerGuiNet {
     Show-JuicerGuiNetTrial
     Show-JuicerGuiNetHow
@@ -6296,7 +6726,7 @@ function Show-JuicerGuiNetHow {
     $c.NetMeasureText.Visibility = $(if ($n.Run) { 'Collapsed' } else { 'Visible' })
     # Where the data are paid for: filling the line oneself, with what is going to be downloaded anyway. Under the
     # result it is already offered when it is needed.
-    $c.BtnNetOwn.Visibility = $(if ($s -and $s.Metered -eq $true -and -not ($n.Run -and $n.Run.OfferOwn)) { 'Visible' } else { 'Collapsed' })
+    $c.BtnNetOwn.Visibility = $(if ((Get-JuicerGuiNetPaid) -and -not ($n.Run -and $n.Run.OfferOwn)) { 'Visible' } else { 'Collapsed' })
 }
 
 function Get-JuicerGuiNetChoice {
@@ -6545,8 +6975,10 @@ function Show-JuicerGuiNetOffers {
     # Through a phone the network is not theirs to tune. The engine leaves the tweaks out when it knows, but it
     # does not know of an answer that could not be kept.
     $offers = @(if ($s -and (Get-JuicerGuiNetSession) -ne 'Movil') { $s.Offers | Where-Object { $_ } })
-    $said = @()
-    if ($n.Run -and $n.Run.Verdict) { $said = @($n.Run.Advice | Where-Object { $_ -and $_.Fix } | Select-Object -First $(if ($n.ShowAll) { 1000 } else { 3 }) | ForEach-Object { [string]$_.Fix }) }
+    $shown = @()
+    if ($n.Run -and $n.Run.Verdict) { $shown = @($n.Run.Advice | Where-Object { $_ } | Select-Object -First $(if ($n.ShowAll) { 1000 } else { 3 })) }
+    if ($n.Watch -and -not $n.Watching) { $shown += @($n.Watch.Advice | Where-Object { $_ } | Select-Object -First 3) }
+    $said = @($shown | Where-Object { $_.Fix } | ForEach-Object { [string]$_.Fix })
     foreach ($offer in $offers) {
         if ($said -contains [string]$offer.Id) { continue }
         $card = New-JuicerGuiNetCard
@@ -6574,10 +7006,13 @@ function Show-JuicerGuiNetWatch {
     $c.BtnNetWatch.Visibility = $(if ($n.Watching) { 'Collapsed' } else { 'Visible' })
     $c.BtnNetWatchStop.Visibility = $(if ($n.Watching) { 'Visible' } else { 'Collapsed' })
     $c.BtnNetWatchCopy.Visibility = $(if ($w -and $w.Text -and -not $n.Watching) { 'Visible' } else { 'Collapsed' })
+    # The shortcut of the first card says the same.
+    $c.NetGoWatch.Content = $(if ($n.Watching) { 'Vigilando: ver' } else { 'Vigilar mientras juego' })
+    Set-JuicerUiName $c.NetGoWatch "$($c.NetGoWatch.Content), más abajo en esta página"
     $limits = 'Mira dos veces por segundo: un tirón muy corto puede no verse. Para solo a las 3 horas o al cerrar Win Juicer.'
     Set-JuicerGuiLine $c.NetWatchNote $(if ($n.Watching) {
             "Puedes jugar: al terminar, vuelve aquí y pulsa «Parar». Con menos de 10 minutos no se puede comparar con otro día. $limits"
-        } elseif ($w) { '' } else { "Apunta a qué hora hay parones mientras juegas, y si son de tu casa o de fuera. $limits" })
+        } elseif ($w) { '' } else { "Apunta a qué hora hay parones mientras juegas, y si son de tu casa o de fuera. Si ve varios, al acabar te dice qué hacer primero. $limits" })
     $body = $c.NetWatchBody.Children
     $body.Clear()
     if ($n.Watching) { Update-JuicerGuiNetClock; return }
@@ -6586,14 +7021,38 @@ function Show-JuicerGuiNetWatch {
         foreach ($m in @($w.Moments | Where-Object { $_ })) { [void]$body.Add((New-JuicerGuiNetText $m.Text '#C8C8D0' '0,2,0,2')) }
         # What these figures cannot say, beside them.
         [void]$body.Add((New-JuicerGuiNetText "Mira dos veces por segundo: un tirón muy corto puede no verse.$(if (-not $w.Saved) { ' No se ha guardado para comparar otro día.' })" '#9A9AA5' '0,6,0,0'))
+        Add-JuicerGuiNetWatchAdvice $body $w
     }
-    # Whether not searching for networks helps, once there are watches with it and without it.
+    # Whether not searching for networks helps, or what has changed since another day. Its words as they are: a better
+    # result at home can come with a worse one outside.
     $verdict = if ($w -and $w.Compare) { $w.Compare } elseif ($n.State) { $n.State.Watches } else { $null }
     if (-not $verdict -or -not $verdict.Text) { return }
     if ($verdict.Undo) {
         [void]$body.Add((New-JuicerGuiNetUndo $verdict.Text $verdict.Undo ([string](Find-JuicerTweak $verdict.Undo).Title)))
     } else {
         [void]$body.Add((New-JuicerGuiNetText $verdict.Text '#E8E8E8' '0,6,0,0'))
+    }
+}
+
+# What to do about the pauses it has seen, as after a measurement: the first three. With hardly any pause the engine
+# gives none, and nothing is said. The device is only asked for while it is not known and the question is on the page.
+function Add-JuicerGuiNetWatchAdvice {
+    param($Body, [hashtable]$Watch)
+    $advice = @($Watch.Advice | Where-Object { $_ } | Select-Object -First 3)
+    if ($advice.Count -eq 0) { return }
+    [void]$Body.Add((New-JuicerGuiNetText 'Qué hacer, por orden' '#F5B400' '0,14,0,6' -Strong))
+    $nth = 0
+    foreach ($a in $advice) {
+        $nth++
+        $card = New-JuicerGuiNetAdvice $a $nth
+        # Inside a card, in line with the rest of its text.
+        $card.Padding = '0'
+        $card.Margin = '0,0,0,12'
+        [void]$Body.Add($card)
+    }
+    $s = $script:Gui.Net.State
+    if (-not $Watch.Setup -and $Watch.Seen -and [int]$Watch.Seen.HomePauses -ge 2 -and $s -and $s.Question -and -not $s.Asked -and -not (Get-JuicerGuiNetSession)) {
+        [void]$Body.Add((New-JuicerGuiNetText 'Dime arriba a qué aparato te conectas y el consejo será el de tu casa.' '#CFE3F0' '0,0,0,8'))
     }
 }
 
@@ -6624,6 +7083,8 @@ function Complete-JuicerGuiNetWatch {
     $n.Watching = $true
     $n.Watch = $null
     $script:Gui.NetTimer.Start()
+    # The advice of the last one goes with it, and the tweaks that were only told there come back to their place.
+    Show-JuicerGuiNetOffers
     Show-JuicerGuiNetWatch
     $script:Gui.C.NetWatchCard.BringIntoView()
     Set-JuicerGuiStatus 'Vigilando tu conexión: puedes ponerte a jugar.'
@@ -6632,8 +7093,10 @@ function Complete-JuicerGuiNetWatch {
 # «Parar», and also when it has ended by itself. The clock stops first, or it would ask for it every second.
 function Stop-JuicerGuiNetWatch {
     $script:Gui.NetTimer.Stop()
+    # «Parar» again while it is already doing it.
+    if ($script:Gui.Task -and $script:Gui.Task.Work -eq 'NetWatchStop') { return }
     $script:Gui.C.NetWatchClock.Text = 'Parando y sacando las cuentas…'
-    Start-JuicerGuiTask 'Sacando las cuentas de lo vigilado…' 'NetWatchStop' @{} {
+    Start-JuicerGuiTask 'Sacando las cuentas de lo vigilado…' 'NetWatchStop' @{ Setup = (Get-JuicerGuiNetSession) } {
         param($r)
         $n = $script:Gui.Net
         $n.Watching = $false
@@ -6642,7 +7105,7 @@ function Stop-JuicerGuiNetWatch {
         Show-JuicerGuiNet
         $script:Gui.C.NetWatchCard.BringIntoView()
         Set-JuicerGuiStatus 'Vigilancia terminada: lo que ha visto está en Mi red.'
-    } -First -Quiet -Failed {
+    } -First -Quiet -Key 'red|parar' -Failed {
         # If it is still going, the button is there to try again.
         $script:Gui.Net.Watching = [bool](Get-JuicerNetWatch -Quick).Running
         if ($script:Gui.Net.Watching) { $script:Gui.NetTimer.Start() }
@@ -6702,9 +7165,10 @@ function Invoke-JuicerGuiNetMeasure {
     if (($Load -or $OwnLoad) -and (Test-JuicerGuiNetWatchFirst)) { return }
     $n = $script:Gui.Net
     $metered = if ($n.State) { $n.State.Metered } else { $null }
-    $paid = [bool]($Load -and $metered -eq $true)
+    $kind = Get-JuicerGuiNetPaid
+    $paid = [bool]($Load -and $kind)
     $head = if ($OwnLoad) { '¿Medir mientras ocupas tú la línea?' } elseif ($Load) { '¿Medir tu conexión?' } else { '¿Medir sin ocupar la línea?' }
-    $ask = "$head`n`n$(Get-JuicerHomeNetNotice -Load:$Load -OwnLoad:$OwnLoad -Metered $metered)"
+    $ask = "$head`n`n$(Get-JuicerHomeNetNotice -Load:$Load -OwnLoad:$OwnLoad -Metered $metered -Paid $kind)"
     if (-not (Confirm-JuicerGui $ask $(if ($paid) { 'Warning' } else { 'Question' }) -YesText 'Medir')) { return }
     Start-JuicerGuiTask 'Midiendo tu conexión…' 'HomeNet' @{
         Load = [bool]$Load; OwnLoad = [bool]$OwnLoad; AllowMetered = $paid; Setup = (Get-JuicerGuiNetSession); CityMs = $(if ($n.Cities) { $n.Cities.Nearest })
@@ -6878,7 +7342,7 @@ function Register-JuicerGuiHandlers {
             $cpu = ([string]$c.FineCpu.Text).Trim(); $gpu = ([string]$c.FineGpu.Text).Trim()
             if (-not $cpu -and -not $gpu) { Show-JuicerGuiMessage 'Escribe qué has aplicado al procesador, a la gráfica o a los dos.' | Out-Null; return }
             $tool = if ($c.FineGpuTool.SelectedItem) { [string]$c.FineGpuTool.SelectedItem.Tag } else { '' }
-            Start-JuicerGuiFineTune @{ Save = $true; Cpu = $cpu; Gpu = $gpu; Tool = $tool; Watch = [bool]$c.FineWatch.IsChecked }
+            Start-JuicerGuiFineTune @{ Save = $true; Cpu = $cpu; Gpu = $gpu; Tool = $tool; Watch = $(if ($c.FineWatch.IsEnabled) { [bool]$c.FineWatch.IsChecked }) }
         }
         BtnFineForget         = {
             if (-not (Confirm-JuicerGui '¿Olvidar tu ajuste apuntado y dejar de comprobarlo al iniciar sesión? No cambia nada en la BIOS ni en la gráfica.' 'Warning' -YesText 'Olvidar')) { return }
@@ -6933,7 +7397,9 @@ function Register-JuicerGuiHandlers {
         }
         BtnAuditSave          = {
             if (@($script:Gui.Findings).Count -eq 0) { Show-JuicerGuiMessage 'El diagnóstico todavía no ha terminado.' | Out-Null; return }
-            $p = Save-JuicerAuditReport '' (Format-JuicerHardwareSummary $script:Gui.Hw) $script:Gui.Findings
+            # What Windows has undone comes from the last reading: finding it out again takes the whole catalog.
+            $changes = Get-JuicerReportChanges -Drift @($script:Gui.Snapshot.Drift | Where-Object { $_ })
+            $p = Save-JuicerAuditReport '' (Format-JuicerHardwareSummary $script:Gui.Hw) $script:Gui.Findings -Changes $changes
             Show-JuicerGuiMessage "Informe guardado en el escritorio`n`n$p`n`n$(Get-JuicerReportNotice)" | Out-Null
         }
         BtnLibRefresh         = { Start-JuicerGuiGames }
@@ -7025,6 +7491,8 @@ function Register-JuicerGuiHandlers {
         BtnHomeOptimize       = { Invoke-JuicerGuiHomeOptimize }
         BtnShieldOn           = { Invoke-JuicerGuiShieldOn 2 }
         BtnShieldOnSoft       = { Invoke-JuicerGuiShieldOn 1 }
+        BtnShieldBack         = { Invoke-JuicerGuiShieldRestore }
+        BtnHomeShieldLost     = { $script:Gui.C.ShieldCard.BringIntoView() }
         BtnShieldUp           = { Invoke-JuicerGuiShieldUp }
         BtnShieldX            = { Invoke-JuicerGuiShieldBlock 'X' }
         BtnShieldReddit       = { Invoke-JuicerGuiShieldBlock 'Reddit' }
@@ -7152,9 +7620,9 @@ function Register-JuicerGuiHandlers {
             if (-not $item) { return }
             Start-JuicerGuiTask 'Cambiando el DNS…' 'Run' @{ Dns = [string]$item.Tag } { param($r) Complete-JuicerGuiRun $r } -Key 'dns'
         }
-        BtnDnsUndo            = { Start-JuicerGuiUndo @('red.dns') 'Devolviendo el DNS…' 'dns' }
-        BtnDebloatRecommended = { foreach ($e in $script:Gui.AppChecks.Values) { if ($e.App) { $e.Check.IsChecked = [bool]$e.App.Recommended } } }
-        BtnDebloatNone        = { foreach ($e in $script:Gui.AppChecks.Values) { $e.Check.IsChecked = $false } }
+        BtnDnsUndo            = { $script:Gui.DnsChosen = ''; Start-JuicerGuiUndo @('red.dns') 'Devolviendo el DNS…' 'dns' }
+        BtnDebloatRecommended = { foreach ($e in $script:Gui.AppChecks.Values) { if ($e.App) { $e.Check.IsChecked = [bool]$e.App.Recommended } }; Update-JuicerGuiDebloatCount }
+        BtnDebloatNone        = { foreach ($e in $script:Gui.AppChecks.Values) { $e.Check.IsChecked = $false }; Update-JuicerGuiDebloatCount }
         BtnDebloatRefresh     = { Start-JuicerGuiDebloat }
         BtnDebloatReinstall   = { Show-JuicerGuiUndo; $script:Gui.C.Tabs.SelectedItem = $script:Gui.C.TabDeshacer }
         BtnDebloatRemove      = {
@@ -7230,7 +7698,8 @@ function Register-JuicerGuiHandlers {
             Start-JuicerGuiTask 'Mirando qué hay que deshacer…' 'ActiveTasks' @{} { param($r) Invoke-JuicerGuiUndoAll @($r.Tasks) } -First -Quiet -Key 'deshacer todo|antes'
         }
         # Its tasks and its folders are looked up in the background too, before asking anything.
-        BtnRemoveJuicer       = { Start-JuicerGuiTask 'Mirando qué hay que quitar…' 'UninstallPlan' @{} { param($r) Invoke-JuicerGuiUninstall $r } }
+        BtnRemoveJuicer       = { Start-JuicerGuiUninstallPlan }
+        BtnReadyCheck         = { Start-JuicerGuiReady @{ Asked = $true } }
     }
     $script:Gui.Handlers = $h
     foreach ($name in $h.Keys) {
@@ -7244,6 +7713,7 @@ function Register-JuicerGuiHandlers {
             })
     }
     foreach ($name in 'CancelTask', 'NetCancel') { $c[$name].Add_Click({ Stop-JuicerGuiTask }) }
+    $c.NetGoWatch.Add_Click({ $script:Gui.C.NetWatchCard.BringIntoView() })
     foreach ($name in 'NetComparePrevious', 'NetCompareFirst') { $c[$name].Add_Checked({ Show-JuicerGuiNetCompare }) }
     $c.HomeScroll.Add_SizeChanged({ Set-JuicerGuiHomeLayout $this.ActualWidth })
     # Its lines are placed for a width: with another one, they are drawn again.
@@ -7253,6 +7723,11 @@ function Register-JuicerGuiHandlers {
     $c.TweakSearch.Add_TextChanged({ Set-JuicerGuiDetailPin $false; Set-JuicerGuiTweakFilter })
     $c.TweakLevel.Add_SelectionChanged({ Set-JuicerGuiDetailPin $false; Set-JuicerGuiTweakFilter })
     $c.TweakShow.Add_SelectionChanged({ Set-JuicerGuiDetailPin $false; Set-JuicerGuiTweakFilter })
+    $c.DnsCombo.Add_SelectionChanged({
+            if ($script:Gui.SettingDns) { return }
+            $script:Gui.DnsChosen = $(if ($this.SelectedItem) { [string]$this.SelectedItem.Tag } else { '' })
+            Show-JuicerGuiDnsNote
+        })
     $c.ChkUpkeep.Add_Click({
             if ($script:Gui.SettingUpkeep) { return }
             $on = [bool]$script:Gui.C.ChkUpkeep.IsChecked
@@ -7323,7 +7798,8 @@ function Open-JuicerGuiTab {
     # Every time: in between, a cable may have been plugged in.
     elseif ($Tab -eq $c.TabRed) { Start-JuicerGuiNet }
     elseif ($Tab -eq $c.TabDeshacer) { Show-JuicerGuiUndo }
-    elseif ($Tab -eq $c.TabHome) { Show-JuicerGuiHome }
+    elseif ($Tab -eq $c.TabHome) { Show-JuicerGuiHome; Update-JuicerGuiReadyOnReturn }
+    elseif ($Tab -eq $c.TabEquipo) { Update-JuicerGuiReadyOnReturn }
 }
 
 # --- Simple, or every option --------------------------------------------------------
@@ -7619,6 +8095,14 @@ function Open-JuicerSettingsPage {
     }
 }
 
+# The page of Configuración that a line or a finding names. What is changed there is looked at again on
+# coming back (Update-JuicerGuiReadyOnReturn).
+function Open-JuicerGuiSettings {
+    param([Parameter(Mandatory)][string]$Uri)
+    $script:Gui.ReadyAsk = $true
+    Open-JuicerSettingsPage $Uri
+}
+
 # «Listo para jugar»: one line per thing, a tick or a warning with its reason, and the button that puts
 # it right if there is one. What could not be read is not in the list, so a card with nothing to say stays hidden.
 function Show-JuicerGuiReady {
@@ -7636,13 +8120,14 @@ function Show-JuicerGuiReady {
         $markColor = $(if ($l.Info) { '#9A9AA5' } elseif ($l.Ok) { '#4CC38A' } else { '#F5B400' })
         [void]$row.Children.Add((New-JuicerUi TextBlock @{ Text = ('{0} {1}' -f $mark, $l.Title); Foreground = $markColor; TextWrapping = 'Wrap' }))
         $do = Get-JuicerGuiReadyAction $l $script:Gui.Snapshot.States $script:Gui.Advice
-        # With a button beside, how to do it by hand (and the name of the tweak inside the program) is not needed.
-        $why = $(if ($do -and $do.Fix -and $l.Plain) { [string]$l.Plain } else { [string]$l.Reason })
+        # Reason ends in how to do it from the command line, with the name of the tweak inside the program;
+        # Plain is the same without that, for here.
+        $why = $(if ($l.Plain) { [string]$l.Plain } else { [string]$l.Reason })
         if ($why) { [void]$row.Children.Add((New-JuicerUi TextBlock @{ Text = $why; Foreground = '#9A9AA5'; TextWrapping = 'Wrap'; Margin = '18,0,0,0' })) }
         if ($do) {
             $btn = New-JuicerUi Button @{ Content = $do.Text; Tag = $(if ($do.Fix) { $do.Fix } else { $do.Open }); HorizontalAlignment = 'Left'; Margin = '18,4,0,6' }
             Set-JuicerUiName $btn "$($do.Text): $($l.Title)"
-            if ($do.Fix) { $btn.Add_Click({ Invoke-JuicerGuiApply @([string]$this.Tag) }) } else { $btn.Add_Click({ Open-JuicerSettingsPage ([string]$this.Tag) }) }
+            if ($do.Fix) { $btn.Add_Click({ Invoke-JuicerGuiApply @([string]$this.Tag) }) } else { $btn.Add_Click({ Open-JuicerGuiSettings ([string]$this.Tag) }) }
             [void]$row.Children.Add($btn)
         }
         [void]$c.ReadyPanel.Children.Add($row)
@@ -7739,7 +8224,7 @@ function Start-JuicerGuiBackground {
             $script:Gui.C.HomeUserWarning.Text = Get-JuicerUserMismatchText $x.User
             $script:Gui.C.HomeUserWarning.Visibility = 'Visible'
         }
-        if ($x.Shield) { Show-JuicerGuiShield $x.Shield }
+        if ($x.Shield) { $script:Gui.ShieldLost = $x.Lost; Show-JuicerGuiShield $x.Shield }
         Update-JuicerGuiPendingWatch $x.Pending
         $fixes = @($x.GameFixes | Where-Object { $_.Outcome -in 'Aplicado', 'Deshecho' })
         if ($fixes.Count -gt 0) { Set-JuicerGuiStatus "Puesto al día lo de tus juegos ($(Format-JuicerCount $fixes.Count 'cambio'))." }
@@ -7761,7 +8246,11 @@ function Start-JuicerGuiBackground {
         }
     } -Quiet
     # The very last: with accounts of a company it can take a while, and nobody is waiting for it.
-    Start-JuicerGuiTask 'Mirando las cuentas de este PC…' 'AdminAccounts' @{} { param($x) Show-JuicerGuiShieldAccount $x.Accounts } -Quiet
+    Start-JuicerGuiTask 'Mirando las cuentas de este PC…' 'AdminAccounts' @{} {
+        param($x)
+        if ($x.Shortcut -and $x.Shortcut.There) { $script:Gui.ShieldShortcut = [string]$x.Shortcut.Path }
+        Show-JuicerGuiShieldAccount $x.Accounts
+    } -Quiet
 }
 
 # The first reading of the PC failed: the window says so by itself, and is left usable with what
@@ -7772,6 +8261,19 @@ function Resolve-JuicerGuiInitFailure {
     Start-JuicerGuiBackground -NoReading
 }
 
+# With the permissions of another account, the two tasks that would run in this person's sign-in cannot be
+# made from here: off beforehand, with the reason, instead of failing when clicked.
+function Show-JuicerGuiAccountLimits {
+    if (-not $script:Gui.AccountReason) { return }
+    foreach ($name in 'ChkUpkeep', 'FineWatch') {
+        $box = $script:Gui.C[$name]
+        $box.ToolTip = $script:Gui.AccountReason
+        ('System.Windows.Controls.ToolTipService' -as [type])::SetShowOnDisabled($box, $true)
+    }
+    $script:Gui.C.FineWatch.IsChecked = $false
+    $script:Gui.C.FineWatch.IsEnabled = $false
+}
+
 function Complete-JuicerGuiInit {
     param([hashtable]$R)
     $script:Gui.Hw = $R.Hw
@@ -7779,6 +8281,11 @@ function Complete-JuicerGuiInit {
     $script:Gui.Advice = $R.Advice
     $script:Gui.Snapshot = $R.Snapshot
     $script:Gui.ChangesPending = $true
+    $script:Gui.AccountReason = [string]$R.AccountReason
+    # A window closed without restarting must not forget what was left waiting for it.
+    if ($R.RebootWaiting) { $script:Gui.RebootIds = $R.RebootWaiting }
+    Show-JuicerGuiReboot
+    Show-JuicerGuiAccountLimits
     Show-JuicerGuiTweaks
     Show-JuicerGuiApps
     Show-JuicerGuiUndo
@@ -7834,6 +8341,8 @@ function Show-JuicerGui {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $reader = New-Object System.Xml.XmlNodeReader ([xml]$script:GuiXaml)
     $win = ('System.Windows.Markup.XamlReader' -as [type])::Load($reader)
+    # On a slow PC it can take a while yet: the console that opened it knows it is on its way (WinJuicer.ps1).
+    Send-JuicerLoadingSignal
     $script:Gui = @{
         # Sync: what the window and the task that is running tell each other. Closing and Cancel, the window;
         # Mutating (something is being changed right now) and the rest, the task.
@@ -7850,8 +8359,20 @@ function Show-JuicerGui {
         Shield = $null; LastError = $null; Update = $null; ReadyLines = @(); LastRun = $null; Spoken = $false
         Connection = $null; AuditTrend = ''; News = $null; NewsTitle = ''
         Net = (New-JuicerGuiNet); NetTimer = $null
+        # When «Listo para jugar» was last looked at, and whether a page of Configuración has been opened since.
+        ReadyAt = $null; ReadyAsk = $false
+        # What a user's setting says when Win Juicer is open with another account; '' the rest of the time.
+        AccountReason = ''
+        # The DNS chosen in its list and not applied yet.
+        DnsChosen = ''; SettingDns = $false
+        # Arranque: the order of the list, until it is asked for again.
+        StartupOrder = $null
+        MeasureAt = $null; MeasureHead = $null; AuditFacts = ''
         MeasureStart = 'Tecla'; SettingStart = $false; StartFor = ''; GameMeasureWarn = ''
         ShieldAccounts = $null; AccountsOpened = $false; ShieldMore = $null
+        # The protection this PC had and has no more (Get-JuicerShieldLost), or null. The path of the shortcut of the
+        # help, when there is one. The tooltips of the restore point as they come, without the protection's sentence.
+        ShieldLost = $null; ShieldShortcut = ''; RestoreTips = @{}
     }
     foreach ($n in (Get-JuicerGuiNames)) { $script:Gui.C[$n] = $win.FindName($n) }
     try { $win.Icon = New-JuicerGuiIcon } catch { Write-JuicerLog "Sin icono propio: $_" }
@@ -7876,7 +8397,7 @@ function Show-JuicerGui {
                 $now = [DateTime]::UtcNow
                 if (-not $script:Gui.LastError -or $script:Gui.LastError.Message -ne $ex.Message -or ($now - $script:Gui.LastError.At).TotalSeconds -ge 60) {
                     $script:Gui.LastError = @{ Message = $ex.Message; At = $now }
-                    Show-JuicerGuiMessage "Algo ha fallado: $($ex.Message)`n`nLo que se haya aplicado queda en «Deshacer»; los detalles están en el archivo registro.log." 'Error' | Out-Null
+                    Show-JuicerGuiMessage (Format-JuicerGuiCrash $ex.Message $script:Gui.Task) 'Error' | Out-Null
                 }
             } catch {
                 Write-Verbose "Sin poder avisar del error: $_"
@@ -7932,11 +8453,13 @@ function Show-JuicerGui {
     Show-JuicerGuiNews
     Show-JuicerGuiHome
     Show-JuicerGuiNet
+    Update-JuicerGuiDebloatCount
     if ($NoShow) {
         $script:Gui.Silent = New-Object System.Collections.ArrayList
         return $script:Gui
     }
     Set-JuicerGuiPlacement $win
+    $win.Add_Activated({ Update-JuicerGuiReadyOnReturn })
     $win.Add_ContentRendered({
             # On screen for real: the console that opened it can close now (see WinJuicer.ps1).
             Send-JuicerWindowSignal $script:Gui.Window
@@ -7947,5 +8470,6 @@ function Show-JuicerGui {
             $aside = Get-JuicerHomeNotice
             if ($aside) { Show-JuicerGuiMessage $aside 'Warning' | Out-Null }
         })
+    Send-JuicerLoadingSignal
     [void]$win.ShowDialog()
 }
