@@ -1455,8 +1455,7 @@ function Get-JuicerShieldLostText {
 function Restore-JuicerShieldLost {
     $lost = Get-JuicerShieldLost
     if (-not $lost) { throw 'No hay ninguna protección que volver a poner.' }
-    [void](Add-JuicerShieldNames $lost.Blocked $lost.Whole)
-    Enable-JuicerShield -Level $lost.Level -Since $lost.Since
+    Enable-JuicerShield -Level $lost.Level
 }
 
 # --- Checking that it works ------------------------------------------------------------
@@ -1920,15 +1919,22 @@ function Add-JuicerShieldStrictSites {
 # Turns it on, at a level (2, estricta, unless asked otherwise), or raises it:
 # the marks first, so that even a start cut halfway is finished by the task or
 # the next time Win Juicer opens; then every part. There is no function that
-# turns it off or lowers it: that is the point of it.
-# Since: only to put back one that was lost (Restore-JuicerShieldLost), with its day.
+# turns it off or lowers it: that is the point of it. Over one that was lost
+# (Get-JuicerShieldLost), from whichever button, its sites and its day come back
+# too: what was blocked for good is not forgotten, nor is it written over.
 function Enable-JuicerShield {
-    param([ValidateSet(1, 2)][int]$Level = 2, [string]$Since = (Get-Date).ToString('s', [Globalization.CultureInfo]::InvariantCulture))
+    param([ValidateSet(1, 2)][int]$Level = 2)
     if (-not (Test-JuicerShield)) {
+        $since = (Get-Date).ToString('s', [Globalization.CultureInfo]::InvariantCulture)
+        $lost = Get-JuicerShieldLost
+        if ($lost) {
+            $since = $lost.Since
+            try { [void](Add-JuicerShieldNames $lost.Blocked $lost.Whole) } catch { Write-JuicerLog "Protección: sin los sitios que tenía: $_" }
+        }
         if ($Level -ge 2) { Add-JuicerShieldStrictSites }
         Write-JuicerReg $script:ShieldKey 'Nivel' 'DWord' $Level
         Write-JuicerReg $script:ShieldKey 'Activada' 'DWord' 1
-        Write-JuicerReg $script:ShieldKey 'Desde' 'String' $Since
+        Write-JuicerReg $script:ShieldKey 'Desde' 'String' $since
         Write-JuicerLog "Protección contra contenido adulto activada ($($script:ShieldLevels[$Level].Title.ToLowerInvariant()))"
     } elseif ($Level -gt (Get-JuicerShieldLevel)) {
         Add-JuicerShieldStrictSites

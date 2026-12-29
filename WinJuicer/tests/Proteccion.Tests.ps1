@@ -19,7 +19,8 @@ BeforeAll {
 
     # Ethernet and Wi-Fi, both by DHCP, and nothing answering out there.
     function New-ShieldMachine {
-        $machine = New-FakeMachine
+        param([switch]$KeepShield)
+        $machine = New-FakeMachine -KeepShield:$KeepShield
         Remove-Item -LiteralPath (Get-JuicerJournalPath) -ErrorAction SilentlyContinue
         $wired = '{22222222-AAAA-BBBB-CCCC-000000000001}'
         $wifi = '{22222222-AAAA-BBBB-CCCC-000000000002}'
@@ -1336,7 +1337,7 @@ Describe 'La protección, después de restaurar Windows' {
         Write-JuicerReg $Key 'SitiosEnteros' 'MultiString' @('ejemplo.com')
         [void](Repair-JuicerShield)
         # The registry of before; the file is still there.
-        $script:M = New-ShieldMachine
+        $script:M = New-ShieldMachine -KeepShield
         $lost = Get-JuicerShieldLost
         $lost.Level | Should -Be 2
         Get-JuicerShieldLostText $lost | Should -Be 'Tenías puesta la protección (estricta, desde el 10 de enero de 2026) y ya no está. Suele pasar al restaurar Windows a un punto anterior.'
@@ -1351,6 +1352,19 @@ Describe 'La protección, después de restaurar Windows' {
         Get-ListEntry "$($Chromium[0])\URLBlocklist" | Should -Contain 'ejemplo.com'
         Get-JuicerShieldLost | Should -BeNullOrEmpty
         { Restore-JuicerShieldLost } | Should -Throw 'No hay ninguna protección*'
+    }
+
+    It 'activarla desde cero tampoco olvida los sitios ni el día que tenía' {
+        Set-OldShield 1 @('ejemplo.com', 'www.ejemplo.com')
+        Write-JuicerReg $Key 'SitiosEnteros' 'MultiString' @('ejemplo.com')
+        [void](Repair-JuicerShield)
+        $script:M = New-ShieldMachine -KeepShield
+        [void](Enable-JuicerShield -Level 2)
+        (Get-JuicerShieldInfo).Level | Should -Be 2
+        (Read-JuicerReg $Key 'Desde').Value | Should -Be '2026-01-10T09:00:00'
+        @((Read-JuicerReg $Key 'Bloqueadas').Value) | Should -Contain 'www.ejemplo.com'
+        Get-ListEntry "$($Chromium[0])\URLBlocklist" | Should -Contain 'ejemplo.com'
+        [IO.File]::ReadAllText($Witness) | Should -BeLike '*www.ejemplo.com*'
     }
 
     It 'un archivo que no vale no ofrece nada: <Case>' -ForEach @(
@@ -1381,7 +1395,7 @@ Describe 'La protección, después de restaurar Windows' {
         Set-OldShield 2
         (Invoke-JuicerUninstall).Ok | Should -BeTrue
         $Clean.Argument | Should -BeLike "*'proteccion.json'*"
-        $script:M = New-ShieldMachine
+        $script:M = New-ShieldMachine -KeepShield
         $text = Format-JuicerUninstallConfirm (Get-JuicerUninstallPlan)
         $text | Should -BeLike '*Tenías puesta la protección (estricta*vuelve a ponerla antes de quitar Win Juicer.*¿Quitarlo[?]'
     }

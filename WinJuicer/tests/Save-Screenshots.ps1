@@ -134,6 +134,8 @@ $psm = Join-Path (Split-Path -Parent $PSScriptRoot) 'WinJuicer.psm1'
             $draw = {
                 param([string]$Name, $Root, $Background, [double]$W, [double]$H)
                 $Root.Background = $Background
+                # What has just changed settles at the size it had: otherwise, in a new size, a card can keep its old height.
+                $Root.UpdateLayout()
                 $Root.Measure((New-Object System.Windows.Size $W, $H))
                 $Root.Arrange((New-Object System.Windows.Rect 0, 0, $W, $H))
                 $Root.UpdateLayout()

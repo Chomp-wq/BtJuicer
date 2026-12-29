@@ -330,7 +330,7 @@ Describe 'Parámetros: WinJuicer.ps1, Start-Juicer y el README no se separan' {
         $n = & (Get-Module WinJuicer) { @{ Runs = $script:ProofRuns; Clicks = $script:ProofClicks; Down = $script:NetOwnDownMbps; Up = $script:NetOwnUpMbps; Watch = $script:NetWatchMinMinutes } }
         $n.Runs | Should -Be 2 -Because 'el README dice «dos veces con él y dos sin él»'
         $up = $n.Up.ToString([Globalization.CultureInfo]::InvariantCulture).Replace('.', ',')
-        foreach ($text in 'mide la misma escena dos veces con él y dos sin él', "si hay $($n.Clicks) clics o más en cada medida", "vale desde $($n.Down) Mb/s de bajada o $up de subida", "si fue por el mismo aparato y las dos duraron al menos $($n.Watch) minutos") {
+        foreach ($text in 'mide la misma escena dos veces con él y dos sin él', "si hay $($n.Clicks) clics o más en cada medida", "vale desde $($n.Down) Mb/s de bajada o $up de subida", "si las dos duraron al menos $($n.Watch) minutos") {
             $script:ReadmePlain.Contains($text) | Should -BeTrue -Because $text
         }
     }
@@ -998,6 +998,28 @@ Describe 'La protección, por línea de órdenes: el código dice lo que se ha c
         Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 1 -Exactly
     }
 
+    It 'la que era estricta vuelve estricta: con -Si o escribiendo, y con o sin la equilibrada pedida' {
+        $script:CliChecks = @(@{ Key = 'Prueba'; Ok = $true; Title = 'La prueba'; Detail = '' })
+        Mock -ModuleName WinJuicer Get-JuicerShieldLost { if (-not $script:CliActive) { @{ Level = 2; Since = '2026-01-10T09:00:00'; Blocked = @(); Whole = @() } } }
+        Mock -ModuleName WinJuicer Restore-JuicerShieldLost { $script:CliActive = $true }
+        Mock -ModuleName WinJuicer Test-JuicerConsolePreflight { $true }
+        Mock -ModuleName WinJuicer Read-Host { 'ACTIVAR' }
+        $times = 0
+        foreach ($with in @{ Si = $true }, @{ Si = $true; NivelProteccion = 'Equilibrado' }, @{ NivelProteccion = 'Equilibrado' }) {
+            $times++
+            $script:CliActive = $false
+            $out = @(Start-Juicer -ProteccionAdultos Activar @with 6>&1)
+            $out[-1] | Should -Be 0
+            # It says so: the level it had, and that the lower one is not what comes back.
+            (Get-CliText $out) | Should -BeLike '*Tenías puesta la protección (estricta*'
+            if ($with.NivelProteccion) { (Get-CliText $out) | Should -BeLike '*Vuelve la estricta, que es la que tenías, no la equilibrada.*' }
+            Should -Invoke -ModuleName WinJuicer Restore-JuicerShieldLost -Times $times -Exactly
+            # The network is asked about the strict filter, not about the other one.
+            Should -Invoke -ModuleName WinJuicer Test-JuicerConsolePreflight -Times $times -Exactly -ParameterFilter { $Level -eq 2 }
+        }
+        Should -Invoke -ModuleName WinJuicer Enable-JuicerShield -Times 0 -Exactly
+    }
+
     It 'volver a ponerla también se escribe, con la ayuda a una letra, y sin nadie no se hace nada' {
         Mock -ModuleName WinJuicer Get-JuicerShieldLost { @{ Level = 2; Since = '2026-01-10T09:00:00'; Blocked = @(); Whole = @() } }
         Mock -ModuleName WinJuicer Restore-JuicerShieldLost { $script:CliActive = $true }
@@ -1255,6 +1277,15 @@ Describe '-MiRed' {
         Mock -ModuleName WinJuicer Read-Host { 's' }
         @(Start-Juicer -MiRed 6>$null)[-1] | Should -Be 0
         (Get-CliNetCalls 'load Down*').Count | Should -Be 1
+    }
+
+    It 'sin nadie y con una línea que se paga por lo que gasta, no ofrece -Si para ocuparla' {
+        Mock -ModuleName WinJuicer Read-Host { $null }
+        $out = @(Start-Juicer -MiRed -ConectadoPor 'Movil' 6>&1)
+        $out[-1] | Should -Be 2
+        (Get-CliText $out) | Should -BeLike '*No hay nadie para contestar: añade -SinCarga*hay que aceptarlo a mano*'
+        (Get-CliText $out) | Should -Not -BeLike '*sin preguntar*'
+        (Get-CliNetCalls 'load*').Count | Should -Be 0
     }
 
     It '-Si la ocupa sin preguntar; de uso medido no basta, y hace falta un sí escrito' {

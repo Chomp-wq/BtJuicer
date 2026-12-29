@@ -437,7 +437,9 @@ Describe 'Ventana: qué cambia algo y qué se puede cancelar' {
     It 'la tarea de verificar sólo dice que cambia algo justo antes de escribir, y lo retira aunque falle' {
         $script:Seen = @()
         $script:Breaks = $false
-        Mock -ModuleName WinJuicer Get-JuicerGuiGamePage { @{ Game = $Game } }
+        # Cancelling while the page is read would say that nothing has been kept, with the rate already written.
+        $script:Reading = @()
+        Mock -ModuleName WinJuicer Get-JuicerGuiGamePage { $script:Reading += [bool]$script:Watched.Mutating; @{ Game = $Game } }
         Mock -ModuleName WinJuicer Get-JuicerGuiPending { $null }
         $sync = @{ Status = ''; Mutating = $false; Closing = $false; Cancel = $false }
         $script:Watched = $sync
@@ -451,6 +453,7 @@ Describe 'Ventana: qué cambia algo y qué se puede cancelar' {
         $with = @{ Game = @{ ExeName = 'uno.exe' }; Proposal = @{ Exe = 'uno.exe'; New = 160 }; WaitKey = $true }
         $null = & $Wj { param($Sync, $A) & $script:GuiWork.GameVerify } $sync $with
         $Seen | Should -Be @($false, $true)
+        $Reading | Should -Be @($true)
         $sync.Mutating | Should -BeFalse
         $script:Breaks = $true
         { & $Wj { param($Sync, $A) & $script:GuiWork.GameVerify } $sync $with } | Should -Throw '*ocupado*'
@@ -724,6 +727,19 @@ Describe 'Ventana: lo que hace al abrirse' {
         $gui = Set-FakeGui @{ AuditRunning = $false; ShieldShortcut = '' }
         Start-JuicerGuiBackground
         $gui.ShieldShortcut | Should -Be ''
+    }
+
+    It 'con la protección puesta, el DNS se vuelve a pintar en cuanto se sabe, para que no se pueda elegir otro' {
+        $script:On = $true
+        foreach ($n in 'Show-JuicerGuiHome', 'Show-JuicerGuiShield', 'Show-JuicerGuiShieldAccount', 'Update-JuicerGuiPendingWatch', 'Show-JuicerGuiPowerAndDns') { Mock -ModuleName WinJuicer $n { return } }
+        Mock -ModuleName WinJuicer Start-JuicerGuiTask { if ($Work -eq 'Extras') { & $Done @{ Shield = @{ Active = $script:On }; Lost = $null; Pending = @(); Mismatch = $null } } }
+        [void](Set-FakeGui @{ AuditRunning = $false })
+        Start-JuicerGuiBackground
+        Should -Invoke -ModuleName WinJuicer Show-JuicerGuiPowerAndDns -Times 1 -Exactly
+        $script:On = $false
+        [void](Set-FakeGui @{ AuditRunning = $false })
+        Start-JuicerGuiBackground
+        Should -Invoke -ModuleName WinJuicer Show-JuicerGuiPowerAndDns -Times 1 -Exactly -Because 'sin ella, la lista ya está bien'
     }
 
     It 'pone al día la vigilancia del ajuste fino de quien ya la tenía, y si no puede sigue con lo demás' {
@@ -1078,6 +1094,49 @@ Describe 'Ventana: lo que dice es lo que ha pasado' {
         $say.Text | Should -BeLike 'No se ha podido saber qué conviene*'
     }
 
+    It 'con otra cuenta, lo que es de tu usuario no cuenta como aplicado' {
+        $tweaks = @(@{ Id = 'a'; Level = 1; Title = 'Uno' }, @{ Id = 'b'; Level = 1; Title = 'Dos' }, @{ Id = 'c'; Level = 1; Title = 'Tres' })
+        $advice = @{ a = @{ Verdict = 'Recomendado' }; b = @{ Verdict = 'Recomendado' }; c = @{ Verdict = 'Recomendado' } }
+        $states = @{ a = @{ State = 'Aplicado' }; b = @{ State = 'NoAplica'; Reason = 'Es de otra cuenta.' }; c = @{ State = 'NoAplica'; Reason = 'Tu equipo no lo tiene.' } }
+        [void](Set-FakeGui @{ AccountReason = 'Es de otra cuenta.' })
+        $say = Get-JuicerGuiNothingLeft $tweaks $states $advice
+        $say.All | Should -BeFalse
+        $say.Text | Should -Be 'Desde aquí no queda nada por aplicar. Otro ajuste que conviene es cosa de tu usuario, y Win Juicer está abierto con otra cuenta.'
+        $states.c.Reason = 'Es de otra cuenta.'
+        (Get-JuicerGuiNothingLeft $tweaks $states $advice).Text | Should -BeLike '*Otros 2 ajustes que convienen son cosa de tu usuario*'
+        [void](Set-FakeGui @{ AccountReason = '' })
+        (Get-JuicerGuiNothingLeft $tweaks $states $advice).All | Should -BeTrue
+    }
+
+    It 'cerrar una pregunta de Win Juicer no es volver de Windows: no mira nada por delante de lo que se ha contestado' {
+        $script:Looked = 0
+        Mock -ModuleName WinJuicer Start-JuicerGuiTask { $script:Looked++ }
+        # The main window comes to the front while its own question is closing.
+        $question = New-Object psobject
+        $question | Add-Member ScriptMethod ShowDialog { Update-JuicerGuiReadyOnReturn; $true }
+        $gui = Set-FakeGui @{ Ready = $true; ReadyAsk = $true; ReadyLines = @(); ReadyAt = [DateTime]::UtcNow }
+        Wait-JuicerGuiDialog $question | Should -BeTrue
+        $Looked | Should -Be 0
+        $gui.ReadyAsk | Should -BeTrue -Because 'lo que se abrió en Configuración sigue por mirar'
+        $broken = New-Object psobject
+        $broken | Add-Member ScriptMethod ShowDialog { throw 'no se abre' }
+        { Wait-JuicerGuiDialog $broken } | Should -Throw
+        Update-JuicerGuiReadyOnReturn
+        $Looked | Should -Be 1 -Because 'después, volver a la ventana cuenta otra vez'
+        # Before there is a window, or after it.
+        & $Wj { $script:Gui = $null }
+        Wait-JuicerGuiDialog $question | Should -BeTrue
+        # Every question of ours goes through there: the only one left on its own is the main window.
+        $text = Get-Content -LiteralPath (Join-Path $Root 'src/Gui.ps1') -Raw -Encoding UTF8
+        [regex]::Matches($text, '\$win\.ShowDialog\(\)').Count | Should -Be 1
+    }
+
+    It 'pulsar varias veces «Volver a mirar» con algo en marcha lo pide una vez' {
+        $gui = Set-FakeGui @{ Task = (New-Running 'Audit') }
+        foreach ($i in 1..3) { Start-JuicerGuiReady @{ Asked = $true } }
+        @($gui.Queue | ForEach-Object { $_.Work }) | Should -Be @('Ready')
+    }
+
     It 'la página de un juego no dice «Hecho» si no se ha hecho' {
         $again = 'se aplica solo cada vez que abras el juego'
         $wait = 'al cerrarlo, si esta ventana sigue abierta.'
@@ -1429,6 +1488,40 @@ Describe 'Ventana: la protección dice lo que ha comprobado' {
             & $Wj { $script:Gui.Shield = $null; $script:Gui.ShieldLost = $null }
             Invoke-JuicerGuiShieldRestore
             $Started | Should -BeNullOrEmpty
+        }
+
+        It 'si la que había era la estricta, no se activa la equilibrada, ni aunque se pidiera antes de saberlo' {
+            Mock -ModuleName WinJuicer Show-JuicerGuiShieldLost { return }
+            $script:Lost = @{ Level = 2; Since = '2026-02-03T09:00:00'; Blocked = @(); Whole = @() }
+            Mock -ModuleName WinJuicer Start-JuicerGuiTask {
+                $script:Started += "$Work $($Arguments.Level)"
+                if ($Work -eq 'ShieldPreflight') { & $Done @{ Preflight = @{ Stop = $false; Items = @() }; Level = $Arguments.Level; Up = $false; Restore = $false; Lost = $script:Lost } }
+            }
+            & $Wj { $script:Gui.C.ShieldCard = New-Object psobject; $script:Gui.C.ShieldCard | Add-Member ScriptMethod BringIntoView { return } }
+            # The window did not know yet: the look at the network brings it, and nothing is asked.
+            Invoke-JuicerGuiShieldOn 1
+            $Started | Should -Be @('ShieldPreflight 1')
+            @($ShieldSaid).Count | Should -Be 1
+            $ShieldSaid[0] | Should -BeLike 'Warning: La protección que tenías era la estricta*'
+            # Now it does: not even the network is looked at.
+            Invoke-JuicerGuiShieldOn 1
+            $Started.Count | Should -Be 1
+            # The strict one can still be turned on, and so can either after losing the other one.
+            foreach ($a in $true, $true) { $Answers.Enqueue($a) }
+            Invoke-JuicerGuiShieldOn 2
+            $Started[-1] | Should -Be 'Shield 2'
+            $script:Lost.Level = 1
+            & $Wj { $script:Gui.ShieldLost = $null }
+            foreach ($a in $true, $true) { $Answers.Enqueue($a) }
+            Invoke-JuicerGuiShieldOn 1
+            $Started[-1] | Should -Be 'Shield 1'
+        }
+
+        It 'al mirar la red dice también la que había, sólo a quien la activa de nuevas' {
+            Mock -ModuleName WinJuicer Get-JuicerShieldPreflight { @{ Stop = $false; Items = @() } }
+            Mock -ModuleName WinJuicer Get-JuicerShieldLost { @{ Level = 2 } }
+            (& $Wj { param($Sync, $A) & $script:GuiWork.ShieldPreflight } @{ Status = '' } @{ Level = 1 }).Lost.Level | Should -Be 2
+            foreach ($way in 'Up', 'Restore') { (& $Wj { param($Sync, $A) & $script:GuiWork.ShieldPreflight } @{ Status = '' } @{ Level = 2; $way = $true }).Lost | Should -BeNullOrEmpty }
         }
 
         It 'si no se puede mirar no impide nada, y lo dice' {
@@ -5244,8 +5337,13 @@ Describe 'Ventana: «Mi red», con la ventana de verdad' -Skip:(-not $OnWindows)
             function script:Get-JuicerNetWatch { @{ Running = $true; Started = [datetime]'2026-05-01T21:05:00'; Seconds = 754; Minutes = 12; Why = '' } }
             $c.Tabs.SelectedItem = $c.TabRed
             Complete-JuicerGuiNet @{ State = (New-GuiNetState 'Router') }
+            # Nothing in between: the button itself is right under it.
+            $alone = [string]$c.NetGoWatch.Visibility
+            $script:Gui.Net.At = Get-Date
+            $script:Gui.Net.Run = New-GuiNetRun 'Router' 5 5 1
+            Show-JuicerGuiNet
             Set-GuiSize 960 620
-            $o = @{ Above = (Get-GuiBox $c.NetGoWatch).Bottom; Edge = (Get-GuiBox $c.NetScroll).Bottom }
+            $o = @{ Alone = $alone; Above = (Get-GuiBox $c.NetGoWatch).Bottom; Edge = (Get-GuiBox $c.NetScroll).Bottom }
             $script:Gui.Went = 0
             $c.NetWatchCard.Add_RequestBringIntoView({ $script:Gui.Went++ })
             Push-GuiButton $c.NetGoWatch
@@ -5259,6 +5357,7 @@ Describe 'Ventana: «Mi red», con la ventana de verdad' -Skip:(-not $OnWindows)
             $script:Gui.Window.Close()
             $o
         }
+        $r.Alone | Should -Be 'Collapsed'
         $r.Above | Should -BeLessThan $r.Edge
         $r.Went | Should -Be 1
         $r.Asked | Should -Be '0 0'
@@ -5515,13 +5614,19 @@ Describe 'Ventana: la protección, con la ventana de verdad' -Skip:(-not $OnWind
             Trace-GuiTask
             function script:Show-JuicerGuiPowerAndDns { return }
             $c.Tabs.SelectedItem = $c.TabHome
-            $tip = [string]$c.BtnRestorePoint.ToolTip
+            $tips = { @([string]$c.BtnRestorePoint.ToolTip, [string]$c.ChkRestorePoint.ToolTip) }
+            $before = @(& $tips)
+            # Whether the balanced one can be turned on, and what its button says when it cannot.
+            $soft = { @((-not $script:Gui.Off.ContainsKey('BtnShieldOnSoft')), [string]$c.BtnShieldOnSoft.ToolTip) }
             $see = { @([string]$c.HomeShieldLost.Visibility, [string]$c.ShieldLostPanel.Visibility, [string]$c.ShieldOffPanel.Visibility, ($c.BtnShieldOn.Style -eq $script:Gui.Window.FindResource('Accent'))) }
             Show-JuicerGuiShield @{ Active = $false }
-            $o = @{ Never = @(& $see); Cut = @() }
+            $o = @{ Never = @(& $see); Cut = @(); SoftNever = @(& $soft) }
             $script:Gui.ShieldLost = @{ Level = 2; Since = '2026-02-03T09:00:00'; Blocked = @('uno.com'); Whole = @() }
             Show-JuicerGuiShield @{ Active = $false }
             $o.Lost = @(& $see)
+            $o.SoftLost = @(& $soft)
+            $o.SoftOff = [bool]$c.BtnShieldOnSoft.IsEnabled
+            $o.HardOff = $script:Gui.Off.ContainsKey('BtnShieldOn')
             $o.Text = [string]$c.ShieldLostText.Text
             $o.Quiet = "$($script:Gui.Asked.Count) $($script:Gui.Questions.Count)"
             foreach ($size in @(1220, 800), @(960, 620)) {
@@ -5534,7 +5639,6 @@ Describe 'Ventana: la protección, con la ventana de verdad' -Skip:(-not $OnWind
             $o.Went = "$($script:Gui.Went) $($script:Gui.Asked.Count)"
             Invoke-GuiButton 'BtnShieldBack'
             $o.Back = "$($script:Gui.Asked[-1].Work) $($script:Gui.Asked[-1].Arguments.Level) $($script:Gui.Asked[-1].Arguments.Restore)"
-            $o.TipOff = [string]$c.BtnRestorePoint.ToolTip -eq $tip
             Complete-GuiTask 0 @{ Preflight = @{ Stop = $false; Items = @() }; Level = 2; Up = $false; Restore = $true }
             $o.Ask = $script:Gui.Questions[-1]
             $o.Then = "$($script:Gui.Asked[-1].Work) $($script:Gui.Asked[-1].Arguments.Restore) $($script:Gui.Questions.Count)"
@@ -5542,10 +5646,13 @@ Describe 'Ventana: la protección, con la ventana de verdad' -Skip:(-not $OnWind
             Complete-GuiTask 1 @{ Info = $on; Fixed = @(); Added = @() }
             $o.On = @(& $see)
             $o.Gone = $null -eq $script:Gui.ShieldLost
-            # Beside where a restore point is asked for, and said once however many times it is redrawn.
-            Show-JuicerGuiShield $on
-            $o.Tips = @([string]$c.BtnRestorePoint.ToolTip, [string]$c.ChkRestorePoint.ToolTip)
-            $o.Base = $tip
+            # Beside where a restore point is asked for, nothing about the protection: it would read as a way out.
+            $o.Tips = @(& $tips)
+            $o.Before = $before
+            # The one lost was the balanced one: either will do.
+            $script:Gui.ShieldLost = @{ Level = 1; Since = '2026-02-03T09:00:00'; Blocked = @(); Whole = @() }
+            Show-JuicerGuiShield @{ Active = $false }
+            $o.SoftSame = @(& $soft)
             $script:Gui.Window.Close()
             $o
         }
@@ -5556,14 +5663,19 @@ Describe 'Ventana: la protección, con la ventana de verdad' -Skip:(-not $OnWind
         $r.Cut | Should -BeNullOrEmpty
         $r.Went | Should -Be '1 0'
         $r.Back | Should -Be 'ShieldPreflight 2 True'
-        $r.TipOff | Should -BeTrue
+        $r.SoftNever | Should -Be @($true, '')
+        $r.SoftLost[0] | Should -BeFalse -Because 'perder la estricta no es una forma de bajar de nivel'
+        $r.SoftLost[1] | Should -BeLike '*era la estricta*no se baja de nivel*Volver a ponerla como estaba*'
+        $r.SoftOff | Should -BeFalse
+        $r.HardOff | Should -BeFalse
+        $r.SoftSame | Should -Be @($true, '')
         $r.Ask.Kind | Should -Be 'Warning'
         $r.Ask.Text | Should -BeLike '*¿Volver a ponerla como estaba, con las webs que tenías bloqueadas?'
         $r.Then | Should -Be 'Shield True 1'
         $r.On[0..2] | Should -Be @('Collapsed', 'Collapsed', 'Collapsed')
         $r.Gone | Should -BeTrue
-        foreach ($t in $r.Tips) { [regex]::Matches($t, 'te ofrecerá volver a ponerla si puede').Count | Should -Be 1 }
-        $r.Tips[0].StartsWith($r.Base) | Should -BeTrue
+        $r.Tips | Should -Be $r.Before
+        "$($r.Tips)" | Should -Not -Match 'protección contra|volver a ponerla'
     }
 
     It 'el acceso directo de la ayuda: sólo con la protección puesta, dice cómo ha ido y no deja rastro' {

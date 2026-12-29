@@ -2931,7 +2931,9 @@ function Invoke-JuicerHomeNetCli {
                 # Somebody has read that it spends of their data and has said yes; -Si is not enough for that.
                 if ($paid) { $go.AllowMetered = $true }
             } elseif ($script:InputClosed) {
-                Write-JuicerWrapped 'No hay nadie para contestar: añade -SinCarga para medir sin ocupar la línea, o -Si para ocuparla sin preguntar.' 2 'Yellow'
+                # Through a phone or a metered line -Si does not fill it: it is not offered for that.
+                Write-JuicerWrapped $(if ($paid) { 'No hay nadie para contestar: añade -SinCarga para medir sólo en calma. Ocupar la línea hay que aceptarlo a mano, porque gasta datos.' }
+                    else { 'No hay nadie para contestar: añade -SinCarga para medir sin ocupar la línea, o -Si para ocuparla sin preguntar.' }) 2 'Yellow'
                 return 2
             } else {
                 $go.Remove('Load')

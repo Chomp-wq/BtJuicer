@@ -8,7 +8,10 @@ function Initialize-JuicerTest {
 
 # A tiny model of the machine powercfg and bcdedit talk to. Returned so tests
 # can look at it; the responder closes over it.
+# KeepShield: with the file that says how the protection was, which another test may have left.
 function New-FakeMachine {
+    param([switch]$KeepShield)
+    if (-not $KeepShield -and $env:WINJUICER_HOME) { Remove-Item -LiteralPath (Join-Path $env:WINJUICER_HOME 'proteccion.json') -ErrorAction SilentlyContinue }
     $fake = @{
         Active = '381b4222-f694-41f0-9685-ff5bb260df2e'
         Plans  = [System.Collections.ArrayList]@('381b4222-f694-41f0-9685-ff5bb260df2e', '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c')

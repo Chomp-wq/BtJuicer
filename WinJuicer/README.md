@@ -133,10 +133,10 @@ vuelve a funcionar solo. Usa los datos del móvil, o pregunta en recepción si p
 185.228.168.168 y 185.228.169.168 (nivel estricto) o 185.228.168.10 y 185.228.169.11
 (equilibrado).
 
-**Las webs para adultos se abren con la protección puesta.** Pulsa **Comprobar**: te dice qué
-falla. Si parece que en tu red contesta otro en lugar del filtro, puede que sea tu router o tu
-operador. Mira si el router tiene una opción de DNS, «DNS seguro» o control parental que ponga
-el suyo, o pregunta a tu operador cómo quitarlo.
+**Las webs para adultos se abren con la protección puesta.** Pulsa **Comprobar que
+funciona**: te dice qué falla. Si parece que en tu red contesta otro en lugar del filtro, puede
+que sea tu router o tu operador. Mira si el router tiene una opción de DNS, «DNS seguro» o
+control parental que ponga el suyo, o pregunta a tu operador cómo quitarlo.
 
 **Quiero pedir ayuda.** En **Equipo**, **Guardar informe** deja un archivo de texto en
 el escritorio con el diagnóstico y lo que ha cambiado Win Juicer, y le quita tu nombre de
@@ -1901,9 +1901,9 @@ Medir no cambia nada en Windows.
 - **Vigilar mientras juego.** Pregunta dos veces por segundo mientras juegas y, al pararla, dice a
   qué hora hubo parones y si vinieron de tu casa, de fuera o de este PC, que sólo cuenta si de
   verdad estaba llenando la línea (un vídeo no lo hace). Te dice qué hacer primero, y compara con la
-  partida anterior si fue por el mismo aparato y las dos duraron al menos 10 minutos: con muy pocos
-  parones, dice que no se puede saber. Un tirón muy corto puede no verse. Para sola a las 3 horas o
-  al cerrar Win Juicer.
+  partida anterior si las dos duraron al menos 10 minutos. Si has cambiado de aparato, dice por cuál
+  fue cada una, y si la diferencia es poca, dice que no está clara. Un tirón muy corto puede no
+  verse. Para sola a las 3 horas o al cerrar Win Juicer.
 - **Ping a otras ciudades.** Cuánto tardan en contestar 12 centros de datos de Europa, América,
   Asia y Oceanía, para elegir la región de un juego. Son de Amazon, no los servidores de tu juego.
 - **Probar mi conexión** (en **Equipo**, la opción 1 de «Mi red» en el menú de texto, o

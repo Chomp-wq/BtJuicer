@@ -83,6 +83,12 @@ function Get-JuicerGuiNothingLeft {
             $_.Level -ge 1 -and $Advice[$_.Id] -and $Advice[$_.Id].Verdict -eq 'Recomendado' -and
             (-not $States[$_.Id] -or -not $States[$_.Id].State -or $States[$_.Id].State -eq 'Error')
         })
+    # Open with another account, what belongs to this person is neither applied nor can be from here.
+    $account = [string]$script:Gui.AccountReason
+    $theirs = @(if ($account) { $Tweaks | Where-Object { $_.Level -ge 1 -and $Advice[$_.Id] -and $Advice[$_.Id].Verdict -eq 'Recomendado' -and $States[$_.Id] -and $States[$_.Id].State -eq 'NoAplica' -and [string]$States[$_.Id].Reason -eq $account } })
+    if ($unread.Count -eq 0 -and $theirs.Count -gt 0) {
+        return @{ All = $false; Text = "Desde aquí no queda nada por aplicar. $(if ($theirs.Count -eq 1) { 'Otro ajuste que conviene es cosa' } else { "Otros $($theirs.Count) ajustes que convienen son cosa" }) de tu usuario, y Win Juicer está abierto con otra cuenta." }
+    }
     if ($unread.Count -eq 0) { return @{ All = $true; Text = 'Ya tienes aplicado todo lo que conviene a tu equipo.' } }
     $what = $(if ($unread.Count -eq 1) { "«$($unread[0].Title)»" } else { "$($unread.Count) ajustes que convienen a tu equipo" })
     @{ All = $false; Text = "No se ha podido leer cómo está$(if ($unread.Count -gt 1) { 'n' }) ${what}. Abre Win Juicer otra vez para volver a mirarlo; lo demás ya está aplicado." }
@@ -1568,6 +1574,18 @@ function New-JuicerGuiDialog {
     $dialog
 }
 
+# Shows a window of ours over the main one and waits: whether its first button closed it. Closing it puts the main one
+# in front again, and that is not coming back from Windows (Update-JuicerGuiReadyOnReturn). A message may come before
+# there is a window, or after it.
+function Wait-JuicerGuiDialog {
+    param([Parameter(Mandatory)]$Window)
+    $gui = $script:Gui
+    if (-not $gui) { return [bool]$Window.ShowDialog() }
+    $before = [bool]$gui.Asking
+    $gui.Asking = $true
+    try { [bool]$Window.ShowDialog() } finally { $gui.Asking = $before }
+}
+
 # A message, or a question with two buttons. Returns 'Yes', 'No' or 'OK'; closing it without answering
 # is 'No' (or 'OK').
 #   Text     paragraphs separated by an empty line; see Get-JuicerDialogParts for where each one goes.
@@ -1595,7 +1613,7 @@ function Show-JuicerGuiMessage {
             $win.WindowStartupLocation = 'CenterScreen'
             $win.ShowInTaskbar = $true
         }
-        $yes = [bool]$win.ShowDialog()
+        $yes = Wait-JuicerGuiDialog $win
         if ($Buttons -ne 'YesNo') { return 'OK' }
         return $(if ($yes) { 'Yes' } else { 'No' })
     } catch {
@@ -1661,7 +1679,7 @@ function Show-JuicerGuiPanel {
     Set-JuicerWindowDark $win
     $win.Owner = $script:Gui.Window
     $win.WindowStartupLocation = 'CenterOwner'
-    [bool]$win.ShowDialog()
+    Wait-JuicerGuiDialog $win
 }
 
 # The buttons that only move around, tick boxes or show something that is already there: never off
@@ -2108,10 +2126,12 @@ $script:GuiWork = @{
     GameVerify = {
         try {
             $v = Invoke-JuicerPacerVerify $A.Proposal -Seconds 45 -Delay 20 -WaitKey:([bool]$A.WaitKey) -OnStatus { param($t) $Sync.Status = $t } -OnWrite { Enter-JuicerGuiChange $Sync }
+            # Still in here: if it has written, cancelling now would say that nothing has been kept.
+            $page = Get-JuicerGuiGamePage $A.Game
         } finally {
             $Sync.Mutating = $false
         }
-        @{ Findings = @($v.Findings); Decision = $v.Decision; Next = $v.NextProposal; Page = (Get-JuicerGuiGamePage $A.Game); Pending = (Get-JuicerGuiPending) }
+        @{ Findings = @($v.Findings); Decision = $v.Decision; Next = $v.NextProposal; Page = $page; Pending = (Get-JuicerGuiPending) }
     }
     # Turning the content protection on, putting back the one this PC had (Restore), raising it or blocking a
     # site for good: there is no work item that turns it off, lowers it or unblocks.
@@ -2149,7 +2169,9 @@ $script:GuiWork = @{
         $p = $null
         try { $p = Get-JuicerShieldPreflight -Level ([int]$A.Level) } catch { Write-JuicerLog "Protección: sin la comprobación de antes de activar: $_" }
         if (-not $p) { $p = @{ Stop = $false; Items = @(@{ Key = 'SinComprobar'; Text = 'No se ha podido comprobar si esta red deja usar el filtro.' }) } }
-        @{ Preflight = $p; Level = [int]$A.Level; Up = [bool]$A.Up; Restore = [bool]$A.Restore }
+        # The one this PC had, for whoever starts from nothing: it goes ahead of the review that tells the window.
+        $lost = if ($A.Up -or $A.Restore) { $null } else { Get-JuicerShieldLost }
+        @{ Preflight = $p; Level = [int]$A.Level; Up = [bool]$A.Up; Restore = [bool]$A.Restore; Lost = $lost }
     }
     # Whether the account at the screen is an administrator: for the card of the protection and for its help, which starts
     # nothing by itself. And where the shortcut of that help is, if there is one: finding the desktop asks Windows, and
@@ -3456,7 +3478,6 @@ function Show-JuicerGuiShield {
     $on = [bool]($Info -and $Info.Active)
     if ($on) { $script:Gui.ShieldLost = $null }
     Show-JuicerGuiShieldLost
-    Show-JuicerGuiRestoreTips $on
     $c.ShieldOffPanel.Visibility = $(if ($on) { 'Collapsed' } else { 'Visible' })
     $c.ShieldOnPanel.Visibility = $(if ($on) { 'Visible' } else { 'Collapsed' })
     if (-not $on) {
@@ -3487,8 +3508,8 @@ function Show-JuicerGuiShield {
 }
 
 # The notice of a protection that this PC had and has no more: in its card, with the button that puts it back, and at
-# the top of Empezar. It stays there without asking anything. That button is then the highlighted one, and the ones to
-# start from nothing stay.
+# the top of Empezar. It stays there without asking anything. That button is then the highlighted one. Starting from
+# nothing is still there, but never at a lower level than the one it had.
 function Show-JuicerGuiShieldLost {
     $c = $script:Gui.C
     $lost = $script:Gui.ShieldLost
@@ -3496,17 +3517,14 @@ function Show-JuicerGuiShieldLost {
     $c.ShieldLostPanel.Visibility = $(if ($lost) { 'Visible' } else { 'Collapsed' })
     $c.HomeShieldLost.Visibility = $c.ShieldLostPanel.Visibility
     if ($lost) { $c.BtnShieldOn.ClearValue(('System.Windows.FrameworkElement' -as [type])::StyleProperty) } else { $c.BtnShieldOn.Style = $script:Gui.Window.FindResource('Accent') }
+    Set-JuicerGuiButton 'BtnShieldOnSoft' (-not (Test-JuicerGuiShieldLower 1)) $script:GuiShieldNotLower
 }
 
-# Beside the two places where a restore point is offered, and only with the protection on: going back to one from before
-# takes it away. It is not said that Win Juicer always notices: it does when the protection has gone.
-function Show-JuicerGuiRestoreTips {
-    param([bool]$On)
-    foreach ($name in 'BtnRestorePoint', 'ChkRestorePoint') {
-        $control = $script:Gui.C[$name]
-        if (-not $script:Gui.RestoreTips.ContainsKey($name)) { $script:Gui.RestoreTips[$name] = [string]$control.ToolTip }
-        $control.ToolTip = $script:Gui.RestoreTips[$name] + $(if ($On) { ".`n`nSi vuelves a un punto de restauración de antes de activar la protección contra contenido adulto, se quita: abre Win Juicer y te ofrecerá volver a ponerla si puede." } else { '' })
-    }
+# Losing the strict one, as when going back to a restore point, is not a way of ending up in the other one.
+$script:GuiShieldNotLower = 'La protección que tenías era la estricta, y no se baja de nivel. Para recuperarla: «Volver a ponerla como estaba…».'
+function Test-JuicerGuiShieldLower {
+    param([int]$Level)
+    [bool]($script:Gui.ShieldLost -and $Level -lt [int]$script:Gui.ShieldLost.Level)
 }
 
 # The line about the account, when it can take everything apart, with what helps. Accounts, what has been read in the
@@ -3686,6 +3704,8 @@ function Start-JuicerGuiShieldPreflight {
         param($r)
         # It may have been found on meanwhile: only what was asked for is asked about.
         $on = [bool]($script:Gui.Shield -and $script:Gui.Shield.Active)
+        # Asked for before the window knew that this PC had one: now it does.
+        if ($r.Lost -and -not $on) { $script:Gui.ShieldLost = $r.Lost; Show-JuicerGuiShieldLost }
         if ($r.Restore) { if (-not $on) { Confirm-JuicerGuiShieldRestore $r.Preflight } } elseif ($r.Up -and $on) { Confirm-JuicerGuiShieldUp $r.Preflight } elseif (-not $r.Up -and -not $on) { Confirm-JuicerGuiShieldOn $r.Preflight ([int]$r.Level) }
     }
 }
@@ -3723,13 +3743,14 @@ function Confirm-JuicerGuiShieldRestore {
 
 function Invoke-JuicerGuiShieldOn {
     param([int]$Level = 2)
-    if ($script:Gui.Shield -and $script:Gui.Shield.Active) { return }
+    if (($script:Gui.Shield -and $script:Gui.Shield.Active) -or (Test-JuicerGuiShieldLower $Level)) { return }
     Start-JuicerGuiShieldPreflight $Level
 }
 
 # Two questions, the second a warning: there is no way back from Win Juicer.
 function Confirm-JuicerGuiShieldOn {
     param([hashtable]$Preflight, [int]$Level = 2)
+    if (Test-JuicerGuiShieldLower $Level) { Show-JuicerGuiMessage $script:GuiShieldNotLower 'Warning' | Out-Null; $script:Gui.C.ShieldCard.BringIntoView(); return }
     if (-not (Confirm-JuicerGuiShieldStart $Preflight 'Protección contra contenido adulto' $Level '¿Activarla?' 'Activar…' 'Activar igualmente…')) { return }
     $name = $script:ShieldLevels[$Level].Title.ToLowerInvariant()
     if (-not (Confirm-JuicerGui "Última confirmación: después no se puede desactivar desde Win Juicer, ni con «Deshacer todo», ni bajar de nivel. ¿Activar la protección contra contenido adulto, $name, para siempre en este equipo?" 'Warning' -YesText 'Activar para siempre')) { return }
@@ -5149,7 +5170,7 @@ function Start-JuicerGuiReady {
             $bad = @($script:Gui.ReadyLines | Where-Object { $_ -and -not $_.Ok }).Count
             Set-JuicerGuiStatus $(if ($bad -gt 0) { "Mirado otra vez: $(Format-JuicerCount $bad 'cosa por mirar' 'cosas por mirar')." } else { 'Mirado otra vez: listo para jugar.' })
         }
-    } -Quiet:(-not $Arguments.Asked)
+    } -Quiet:(-not $Arguments.Asked) -Key $(if ($Arguments.Asked) { 'listo|mirar' } else { '' })
 }
 
 # What the review said and «Listo para jugar» has just seen right goes to «hecho» in Equipo too: one
@@ -5184,7 +5205,8 @@ function Test-JuicerGuiReadyDue {
 # The window comes to the front, or somebody goes to one of the two tabs that show it.
 function Update-JuicerGuiReadyOnReturn {
     $c = $script:Gui.C
-    if (-not $script:Gui.Ready -or $script:Gui.Closing) { return }
+    # Not when what closes is a question of ours either: the reading would go ahead of what has just been answered.
+    if (-not $script:Gui.Ready -or $script:Gui.Closing -or $script:Gui.Asking) { return }
     if (-not $script:Gui.ReadyAsk -and $c.Tabs.SelectedItem -ne $c.TabHome -and $c.Tabs.SelectedItem -ne $c.TabEquipo) { return }
     $age = if ($script:Gui.ReadyAt) { ([DateTime]::UtcNow - $script:Gui.ReadyAt).TotalSeconds } else { 0 }
     if (Test-JuicerGuiReadyDue $script:Gui.ReadyAsk $age $script:Gui.ReadyLines) { Start-JuicerGuiReady }
@@ -6780,6 +6802,7 @@ function Show-JuicerGuiNetResult {
     $c = $script:Gui.C
     $n = $script:Gui.Net
     $r = $n.Run
+    Show-JuicerGuiNetGoWatch
     $v = if ($r) { $r.Verdict } else { $null }
     $c.NetResult.Visibility = $(if ($v) { 'Visible' } else { 'Collapsed' })
     if (-not $v) { return }
@@ -6953,6 +6976,7 @@ function Show-JuicerGuiNetCities {
     $c = $script:Gui.C
     $r = $script:Gui.Net.Cities
     $c.NetCitiesCard.Visibility = $(if ($r) { 'Visible' } else { 'Collapsed' })
+    Show-JuicerGuiNetGoWatch
     if (-not $r) { return }
     Set-JuicerGuiLine $c.NetCitiesWarning ([string]$r.Warning)
     Set-JuicerGuiLine $c.NetCitiesGame ([string]$r.Game)
@@ -6999,6 +7023,16 @@ function Show-JuicerGuiNetOffers {
 
 # --- «Vigilar mientras juego»
 
+# The shortcut of the first card, with something in between or while it is going: otherwise the button it leads to is
+# right under it, and it would say the same twice.
+function Show-JuicerGuiNetGoWatch {
+    $c = $script:Gui.C
+    $n = $script:Gui.Net
+    $c.NetGoWatch.Visibility = $(if ($n.Run -or $n.Cities -or $n.Watching) { 'Visible' } else { 'Collapsed' })
+    $c.NetGoWatch.Content = $(if ($n.Watching) { 'Vigilando: ver' } else { 'Vigilar mientras juego' })
+    Set-JuicerUiName $c.NetGoWatch "$($c.NetGoWatch.Content), más abajo en esta página"
+}
+
 function Show-JuicerGuiNetWatch {
     $c = $script:Gui.C
     $n = $script:Gui.Net
@@ -7006,9 +7040,7 @@ function Show-JuicerGuiNetWatch {
     $c.BtnNetWatch.Visibility = $(if ($n.Watching) { 'Collapsed' } else { 'Visible' })
     $c.BtnNetWatchStop.Visibility = $(if ($n.Watching) { 'Visible' } else { 'Collapsed' })
     $c.BtnNetWatchCopy.Visibility = $(if ($w -and $w.Text -and -not $n.Watching) { 'Visible' } else { 'Collapsed' })
-    # The shortcut of the first card says the same.
-    $c.NetGoWatch.Content = $(if ($n.Watching) { 'Vigilando: ver' } else { 'Vigilar mientras juego' })
-    Set-JuicerUiName $c.NetGoWatch "$($c.NetGoWatch.Content), más abajo en esta página"
+    Show-JuicerGuiNetGoWatch
     $limits = 'Mira dos veces por segundo: un tirón muy corto puede no verse. Para solo a las 3 horas o al cerrar Win Juicer.'
     Set-JuicerGuiLine $c.NetWatchNote $(if ($n.Watching) {
             "Puedes jugar: al terminar, vuelve aquí y pulsa «Parar». Con menos de 10 minutos no se puede comparar con otro día. $limits"
@@ -8225,6 +8257,8 @@ function Start-JuicerGuiBackground {
             $script:Gui.C.HomeUserWarning.Visibility = 'Visible'
         }
         if ($x.Shield) { $script:Gui.ShieldLost = $x.Lost; Show-JuicerGuiShield $x.Shield }
+        # The list of DNS was drawn before knowing it: with the protection on, it is off and says why.
+        if ($x.Shield -and $x.Shield.Active) { Show-JuicerGuiPowerAndDns }
         Update-JuicerGuiPendingWatch $x.Pending
         $fixes = @($x.GameFixes | Where-Object { $_.Outcome -in 'Aplicado', 'Deshecho' })
         if ($fixes.Count -gt 0) { Set-JuicerGuiStatus "Puesto al día lo de tus juegos ($(Format-JuicerCount $fixes.Count 'cambio'))." }
@@ -8360,7 +8394,8 @@ function Show-JuicerGui {
         Connection = $null; AuditTrend = ''; News = $null; NewsTitle = ''
         Net = (New-JuicerGuiNet); NetTimer = $null
         # When «Listo para jugar» was last looked at, and whether a page of Configuración has been opened since.
-        ReadyAt = $null; ReadyAsk = $false
+        # Asking: a question or a message of this window is on screen.
+        ReadyAt = $null; ReadyAsk = $false; Asking = $false
         # What a user's setting says when Win Juicer is open with another account; '' the rest of the time.
         AccountReason = ''
         # The DNS chosen in its list and not applied yet.
@@ -8371,8 +8406,8 @@ function Show-JuicerGui {
         MeasureStart = 'Tecla'; SettingStart = $false; StartFor = ''; GameMeasureWarn = ''
         ShieldAccounts = $null; AccountsOpened = $false; ShieldMore = $null
         # The protection this PC had and has no more (Get-JuicerShieldLost), or null. The path of the shortcut of the
-        # help, when there is one. The tooltips of the restore point as they come, without the protection's sentence.
-        ShieldLost = $null; ShieldShortcut = ''; RestoreTips = @{}
+        # help, when there is one.
+        ShieldLost = $null; ShieldShortcut = ''
     }
     foreach ($n in (Get-JuicerGuiNames)) { $script:Gui.C[$n] = $win.FindName($n) }
     try { $win.Icon = New-JuicerGuiIcon } catch { Write-JuicerLog "Sin icono propio: $_" }
