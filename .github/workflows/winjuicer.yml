@@ -29,7 +29,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: PSScriptAnalyzer
         shell: pwsh
@@ -58,7 +58,7 @@ jobs:
       # La máquina del runner es desechable: aquí sí se prueba contra Windows de verdad.
       WINJUICER_PRUEBAS_REALES: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Pester en Windows PowerShell 5.1
         if: matrix.powershell == '5.1'
@@ -101,7 +101,7 @@ jobs:
     env:
       WINJUICER_PRUEBAS_REALES: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Instalar Brave
         shell: pwsh
@@ -141,7 +141,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Dibujar la ventana
         shell: powershell
@@ -189,7 +189,7 @@ jobs:
       version: ${{ steps.construir.outputs.version }}
     steps:
       # Por su commit y no por su etiqueta, que se puede mover: este trabajo puede escribir en la release.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -223,7 +223,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Descargar lo publicado
         shell: pwsh
