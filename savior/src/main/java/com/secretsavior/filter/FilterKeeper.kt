@@ -9,8 +9,10 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import com.secretsavior.R
 import com.secretsavior.data.Store
 import com.secretsavior.guard.Notice
@@ -34,8 +36,11 @@ sealed interface FilterState {
     /** Filtra el propio Android con [provider]. [verified]: la red actual lo ha validado. */
     data class On(val provider: Provider, val verified: Boolean) : FilterState
 
-    /** Filtra la VPN local: o el teléfono no tiene DNS privado, o la app no puede ponerlo, o esta red no lo deja pasar. */
-    data class OnVpn(val networkBlocks: Boolean) : FilterState
+    /**
+     * Filtra la VPN local: o el teléfono no tiene DNS privado, o la app no puede ponerlo, o esta red
+     * no lo deja pasar, o son datos móviles ([mobile]), donde va mejor.
+     */
+    data class OnVpn(val networkBlocks: Boolean, val mobile: Boolean = false) : FilterState
 
     /** No hay filtro. [otherHost]: hay DNS privado estricto con un nombre que no es de los nuestros. */
     data class Off(val otherHost: Boolean) : FilterState
@@ -54,6 +59,7 @@ sealed interface FilterState {
 object FilterKeeper {
 
     const val ALWAYS_ON = "always_on_vpn_app"
+    private const val TAG = "SecretSavior"
 
     private val _state = MutableStateFlow<FilterState>(FilterState.Checking)
     val state: StateFlow<FilterState> = _state.asStateFlow()
@@ -62,6 +68,7 @@ object FilterKeeper {
     private val stepTask = Runnable {
         safely("filtro") {
             register()
+            moved() // si la VPN arrancó o paró, la misma red por defecto significa otra cosa
             machine.step()
         }
     }
@@ -129,6 +136,7 @@ object FilterKeeper {
     /** El DNS de la VPN se atasca: que Android compruebe la red de verdad y, si va mal, la recupere. */
     internal fun revalidate() {
         handler.post { safely("revalidar la red") { World.nudge() } }
+        poke()
     }
 
     private fun poke() {
@@ -142,6 +150,12 @@ object FilterKeeper {
     private val machine = FilterMachine(World)
     private var network: Network? = null
     private var net: Net? = null
+
+    /** La red por defecto según Android (ver [moved]). */
+    private var default: Pair<Network, NetworkCapabilities>? = null
+
+    /** Las que no son una VPN; desde Android 12, sólo la mejor. */
+    private val real = LinkedHashMap<Network, NetworkCapabilities>()
     private var wifi: Network? = null
     private var wifiNet: Net? = null
     private var watchingNetwork = false
@@ -157,18 +171,38 @@ object FilterKeeper {
         if (!watchingNetwork) safely("avisos de red") {
             val cm = c.getSystemService(ConnectivityManager::class.java)
             // La de ahora, ya: decidir sin red conocida sería decidir a ciegas.
-            cm.activeNetwork?.let { n -> cm.getNetworkCapabilities(n)?.let { onNetwork(n, it) } }
+            cm.activeNetwork?.let { n -> cm.getNetworkCapabilities(n)?.let { default = n to it } }
+            moved()
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, nc: NetworkCapabilities) =
-                    safely("cambio de red") { if (onNetwork(network, nc)) poke() }
+                    safely("cambio de red") {
+                        default = network to nc
+                        if (moved()) poke()
+                    }
 
                 override fun onLost(network: Network) = safely("red perdida") {
-                    if (network == this@FilterKeeper.network) {
-                        net = null // [network] se queda: así se sabe si la siguiente es otra
-                        poke()
-                    }
+                    if (network == default?.first) default = null
+                    if (moved()) poke()
                 }
             }, handler)
+            val best = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            val underneath = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, nc: NetworkCapabilities) =
+                    safely("cambio de red") {
+                        if (best) real.clear()
+                        real[network] = nc
+                        if (moved()) poke()
+                    }
+
+                override fun onLost(network: Network) = safely("red perdida") {
+                    real.remove(network)
+                    if (moved()) poke()
+                }
+            }
+            // Así construida, la petición ya excluye las VPN.
+            val noVpn = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+            if (best) cm.registerBestMatchingNetworkCallback(noVpn, underneath, handler)
+            else cm.registerNetworkCallback(noVpn, underneath, handler)
             // Con los datos encendidos, una Wi-Fi que no deja pasar el filtro nunca llega a ser la de
             // ahora: Android se queda en los datos sin decir nada.
             val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -205,22 +239,44 @@ object FilterKeeper {
         }
     }
 
-    /** Devuelve si cambió algo que importe: Android avisa también de cada cambio de cobertura. */
-    private fun onNetwork(n: Network, nc: NetworkCapabilities): Boolean {
-        val now = facts(n, nc)
-        if (now == net) return false
-        val moved = network != null && n != network
-        network = n
-        net = now
-        if (moved) SaviorVpnService.networkChanged()
+    /**
+     * Pone [net] al día. Devuelve si cambió algo que importe: Android avisa también de cada cambio de
+     * cobertura.
+     *
+     * A la dueña de una VPN Android le enseña esa VPN como red por defecto aunque ella vaya fuera del
+     * túnel. Creérselo es no salir nunca de la reserva: las pruebas se hacen contra el propio túnel,
+     * fallan todas, y pasar de Wi-Fi a datos no se ve. Con la nuestra puesta vale la de debajo.
+     */
+    private fun moved(): Boolean {
+        val now = default?.takeUnless { isOurVpn(it.second) }
+            ?: real.entries.maxByOrNull { rank(it.value) }?.toPair()
+        val facts = now?.let { facts(it.first, it.second) }
+        if (facts == net) return false
+        net = facts
+        if (now != null) { // sin red, [network] se queda: así se sabe si la siguiente es otra
+            val other = network != null && network != now.first
+            network = now.first
+            if (other) SaviorVpnService.networkChanged()
+        }
         return true
     }
+
+    private fun isOurVpn(nc: NetworkCapabilities): Boolean = nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+        (SaviorVpnService.running || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && nc.ownerUid == Process.myUid())
+
+    /** Como elige Android: antes una que funcione, y entre iguales la que no gasta datos. */
+    private fun rank(nc: NetworkCapabilities): Int =
+        (if (nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 2 else 0) +
+            (if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) 0 else 1)
 
     private fun facts(n: Network, nc: NetworkCapabilities) = Net(
         n.networkHandle,
         validated = nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
         portal = nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
-        otherVpn = nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && !SaviorVpnService.running,
+        otherVpn = nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+        cell = nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+        // No hay otra forma pública de saberlo. Si un Android no lo escribe sólo se tarda un poco más.
+        dnsBroken = !nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && "PrivateDnsBroken" in nc.toString(),
     )
 
     private object World : FilterMachine.World {
@@ -237,9 +293,11 @@ object FilterKeeper {
             vpnAllowed = { Status.isDeviceOwner(c) || Status.isVpnPermitted(c) },
             net = net,
             spareWifi = wifiNet?.takeIf { it.id != net?.id && !it.validated && !it.portal },
+            vpnStuck = SaviorVpnService.dnsHealth?.broken == true,
         )
 
         override fun setDns(p: Provider): Boolean {
+            Log.i(TAG, "filtro: DNS privado $p en $net")
             // Entre parar la VPN y poner el DNS no puede colarse un arranque que estuviera en camino.
             SaviorVpnService.halted = true
             try {
@@ -251,6 +309,7 @@ object FilterKeeper {
         }
 
         override fun useVpn(): Boolean {
+            Log.i(TAG, "filtro: VPN en $net")
             if (!SystemDns.clear(c)) return false
             if (SaviorVpnService.running) {
                 // Corría desde antes de ser propietaria: que quede como siempre activa.
@@ -310,6 +369,7 @@ object FilterKeeper {
             }
             Thread({
                 val r = safelyOr("prueba de red", Probe()) { probeFor(n).run(dns, SaviorVpnService.PRIMARY + SaviorVpnService.FALLBACK, system) }
+                Log.i(TAG, "filtro: la red $n da $r")
                 handler.post { safely("resultado de la prueba") { done(r) } }
             }, "savior-probe").apply { isDaemon = true }.start()
         }

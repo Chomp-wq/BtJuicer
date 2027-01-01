@@ -1,12 +1,16 @@
 package com.secretsavior.filter
 
-/** La red por defecto del teléfono. La app va fuera de su propio túnel, así que nunca es nuestra VPN. */
+/** La red por la que sale el teléfono. Nunca es nuestra VPN, sino la que lleva debajo. */
 data class Net(
     val id: Long,
     /** Android la da por buena. Con DNS privado estricto eso incluye que el DNS privado conteste. */
     val validated: Boolean,
     val portal: Boolean = false,
     val otherVpn: Boolean = false,
+    /** Datos móviles. */
+    val cell: Boolean = false,
+    /** Android acaba de comprobar que hay internet pero el DNS privado no le contesta. */
+    val dnsBroken: Boolean = false,
 )
 
 /** Lo que se vio al probar una red (ver [NetProbe]). Sin datos todo es «no», y con eso no se cambia nada. */
@@ -36,6 +40,8 @@ class Inputs(
     val net: Net?,
     /** Una Wi-Fi conectada que Android no usa porque no la da por buena: mientras tanto gasta los datos. */
     val spareWifi: Net? = null,
+    /** La VPN está en marcha pero a la mayoría de las consultas no les contesta nadie. */
+    val vpnStuck: Boolean = false,
 ) {
     val strict: Boolean = dns.mode == SystemDns.STRICT
     val ours: Provider? = if (strict) Provider.byHost(dns.host) else null
@@ -49,6 +55,10 @@ data class Memory(
     val started: Boolean = false,
     // --- La red actual: se olvida al cambiar de red
     val net: Long? = null,
+    /** Desde cuándo se está en ella. */
+    val netAt: Long = 0,
+    /** Datos móviles donde la VPN no resuelve: se queda el DNS privado. */
+    val cellDns: Boolean = false,
     val validated: Boolean = false,
     /** Desde cuándo está la red sin validar con lo que hay puesto. */
     val badSince: Long = 0,
@@ -80,6 +90,8 @@ data class Memory(
     val ours: Provider? = null,
     /** Cuándo se puso el DNS actual: la validación anterior no dice nada de él. */
     val dnsAt: Long = LONG_AGO,
+    /** Cuánto hay que llevar en una Wi-Fi para volver al DNS privado: algo sólo si se va y se viene. */
+    val stay: Long = 0,
     /** Últimas redes que no dejan pasar el 853: al volver a una no se repite la espera. */
     val blocked: List<Long> = emptyList(),
     val vpnAt: Long? = null,
@@ -122,9 +134,15 @@ class Decision(val action: Action, val state: FilterState, val memory: Memory, v
 /**
  * Qué filtro toca. Pura: se prueba sin Android.
  *
- * Lo normal es el DNS privado con el proveedor preferido. La VPN sólo entra si la app no puede
- * ponerlo o si está demostrado que esta red no lo deja pasar, y se deja en cuanto pasa. Con los
- * dos a la vez el teléfono se queda sin DNS: eso se deshace antes que nada.
+ * En una Wi-Fi, el DNS privado con el proveedor preferido. La VPN entra si la app no puede ponerlo o
+ * si está demostrado que esta red no lo deja pasar, y se deja en cuanto pasa. Con los dos a la vez
+ * el teléfono se queda sin DNS: eso se deshace antes que nada.
+ *
+ * Con datos móviles, la VPN siempre que se pueda. El DNS privado de Android va por una única
+ * conexión cifrada, y la cobertura las corta sin avisar: medido, una que muere en silencio deja al
+ * teléfono 55 s sin abrir nada con la red dada por buena (el motor propio, por UDP, 6 s), y si falla
+ * justo al conectar Android no lo vuelve a intentar hasta pasado un minuto, luego dos, cuatro...
+ * Además el cambio sale gratis: al pasar de Wi-Fi a datos las conexiones se cortan igual.
  *
  * Cada cambio corta conexiones, así que hace falta la prueba de red para cambiar algo que ya está
  * puesto: que Android diga «sin validar» sólo sirve para decidir probar.
@@ -133,6 +151,18 @@ object FilterLogic {
 
     /** Lo que se le da a Android para validar una red o un proveedor nuevo antes de sospechar. */
     const val SETTLE_MS = 8_000L
+
+    /**
+     * Con el DNS privado puesto y la red sin validar, lo que se espera antes de probarla: lo que
+     * tarda Android en rendirse con una consulta. Probar no cambia nada; esperar es estar sin internet.
+     */
+    const val PATIENCE_MS = 4_000L
+
+    /** El proveedor contesta pero Android aún no lo usa: se mira otra vez por si estaba en ello. */
+    const val RETRY_MS = 3_000L
+
+    /** Volver a los datos antes de esto tras poner el DNS de una Wi-Fi es ir y venir: la próxima tendrá que durar. */
+    const val FLAP_MS = 10 * 60_000L
 
     /** Tras pedirle que vuelva a mirar. */
     const val NUDGE_MS = 10_000L
@@ -147,6 +177,9 @@ object FilterLogic {
     const val DISTRUST_MS = 6 * 60 * 60_000L
 
     const val VPN_START_MS = 6_000L
+
+    /** Si no arranca tantas veces seguidas, con datos móviles se deja el DNS privado, que funciona. */
+    const val MAX_VPN_FAILS = 3
 
     /** Con la reserva puesta por una Wi-Fi: lo que se le da a Android para pasarse a ella. */
     const val WIFI_TRIAL_MS = 60_000L
@@ -168,7 +201,7 @@ object FilterLogic {
         return when {
             i.vpnRunning && i.strict -> when {
                 !canSet || resting(i, m) -> Decision(Action.StopVpn, asIs(i), m)
-                m.blockedHere -> repair(i, m, Action.UseVpn)
+                wantsVpn(i, m) -> repair(i, m, Action.UseVpn)
                 i.ours != null -> Decision(Action.StopVpn, asIs(i), m)
                 else -> repair(i, m, Action.SetDns(m.choice ?: i.preferred))
             }
@@ -192,7 +225,8 @@ object FilterLogic {
         }
         if (!m.started || i.net?.id != m.net) {
             m = m.copy(
-                net = i.net?.id, validated = ok, badSince = i.now, probe = null, probingUntil = 0, nextProbe = 0,
+                net = i.net?.id, netAt = i.now, cellDns = false,
+                validated = ok, badSince = i.now, probe = null, probingUntil = 0, nextProbe = 0,
                 tries = 0, nudged = false, distrust = emptySet(), choice = null, backAt = 0,
             )
         }
@@ -228,6 +262,10 @@ object FilterLogic {
         val net = i.net
         // Sin red no hay nada que probar, y en un portal hay que iniciar sesión primero.
         if (net == null || net.portal) return wait(m, FilterState.On(p, verified = false))
+        val reserve = canSet && prefersVpn(i, m)
+        if (reserve && canUseVpn(i, m)) {
+            return useVpn(i, m.copy(stay = if (i.now - m.dnsAt < FLAP_MS) FLAP_MS else 0))
+        }
         val r = m.probe
         val good = r?.usable.orEmpty() - m.distrust
         // Una prueba que no vio nada no contradice a Android: hay ROM que cortan la red a la app.
@@ -250,10 +288,11 @@ object FilterLogic {
             return wait(
                 m, state, m.wifiAt.takeIf { wifi != null },
                 settled.takeIf { !state.verified }, m.backAt.takeIf { away }, m.nextProbe.takeIf { !net.validated },
+                m.vpnNotBefore.takeIf { reserve && it > i.now },
             )
         }
 
-        val patience = if (m.force || m.blockedHere) 0 else SETTLE_MS
+        val patience = if (m.force || m.blockedHere || net.dnsBroken) 0 else PATIENCE_MS
         if (r == null && i.now < m.badSince + patience) {
             return wait(m, FilterState.On(p, verified = false), m.badSince + patience)
         }
@@ -267,16 +306,20 @@ object FilterLogic {
         return wait(m, state, m.nextProbe)
     }
 
-    /** Filtra la VPN porque esta red (u otra anterior) no dejaba pasar el DNS privado. */
+    /** Filtra la VPN: son datos móviles, o esta red (u otra anterior) no dejaba pasar el DNS privado. */
     private fun onFallback(i: Inputs, m: Memory): Decision {
         val net = i.net
         val r = m.probe
+        if (net != null && net.cell && !m.cellDns) return onCell(i, m, r)
         val state = when {
             // Ni el 853 ni el 53: la VPN tampoco puede resolver nada.
             r != null && r.internet && !r.dns53 -> FilterState.NetworkBlocks(i.preferred)
             else -> FilterState.OnVpn(networkBlocks = true)
         }
         if (net == null || net.portal) return wait(m, state)
+        // Recién vuelto a una Wi-Fi que va y viene: cambiar cortaría las conexiones cada vez.
+        val calm = m.netAt + m.stay
+        if (i.now < calm && !i.vpnStuck && !m.force) return wait(m, state, calm)
         pick(r?.usable.orEmpty() - m.distrust, i.preferred)?.let { return setDns(i, m, it) }
         // Aquí la VPN tampoco puede. Con el DNS privado puesto Android la da por mala y usa los datos.
         if (r != null && r.internet && !r.dns53) return repair(i, m, Action.SetDns(m.choice ?: i.preferred))
@@ -284,6 +327,17 @@ object FilterLogic {
         val settled = m.badSince + SETTLE_MS
         if (r == null && !net.validated && !m.force && i.now < settled) return wait(m, state, settled)
         return if (i.now < m.nextProbe) wait(m, state, m.nextProbe) else test(i, m, state)
+    }
+
+    /** La VPN con datos móviles: no se toca mientras resuelva, ni se gasta en probar otra cosa. */
+    private fun onCell(i: Inputs, m: Memory, r: Probe?): Decision {
+        val state = FilterState.OnVpn(networkBlocks = false, mobile = true)
+        if (i.net!!.portal || !i.vpnStuck) return wait(m.copy(force = false), state)
+        if (r != null && r.internet && !r.dns53) {
+            val p = pick(r.usable - m.distrust, i.preferred) ?: i.preferred
+            return repair(i, m.copy(cellDns = true), Action.SetDns(p))
+        }
+        return if (r != null && i.now < m.nextProbe) wait(m, state, m.nextProbe) else test(i, m, state)
     }
 
     /** Ni VPN ni un DNS privado de los nuestros. */
@@ -294,7 +348,7 @@ object FilterLogic {
             m = vpnFailed(i, m)
         }
         if (canSet) {
-            return if (m.blockedHere && canUseVpn(i, m)) repair(i, m, Action.UseVpn)
+            return if (wantsVpn(i, m)) repair(i, m, Action.UseVpn)
             else repair(i, m, Action.SetDns(m.choice ?: i.preferred))
         }
         if (i.strict) return wait(m, asIs(i)) // con otro nombre puesto la VPN no tendría DNS
@@ -308,16 +362,20 @@ object FilterLogic {
         val net = i.net ?: return m to false
         val p = i.working
         val open = p != null && p in r.usable - m.distrust
-        // Android reintenta cada vez más tarde (hasta una hora): si la puerta está abierta, se le avisa.
-        val nudge = p != null && !net.validated && !m.nudged && (r.system || open)
-        // Avisado y sigue sin poder: aquí no sirve, aunque a la prueba le conteste.
-        val distrust = if (open && !net.validated && m.nudged && !r.system) m.distrust + p!! else m.distrust
+        // Ya resuelve, pero Android reintenta cada vez más tarde (hasta una hora): se le avisa.
+        val nudge = p != null && !net.validated && !m.nudged && r.system
+        // A la prueba le contesta y a Android no. Si se le atragantó al conectar no vuelve a probarlo
+        // hasta pasado un minuto (y luego dos, cuatro...) por más que se le avise; con otro empieza ya.
+        val deaf = open && !net.validated && !r.system
+        val again = before.probe?.let { p in it.usable && !it.system } == true
+        val distrust = if (deaf && (net.dnsBroken || again)) m.distrust + p!! else m.distrust
         val good = r.usable - distrust
         val blocks = r.internet && !r.system && good.isEmpty()
         val settled = r.system || (if (p == null) blocks else net.validated && open)
         val pause = when {
             settled -> REPROBE_MS
             nudge -> NUDGE_MS
+            deaf && distrust == m.distrust -> RETRY_MS
             else -> backoff(m.tries)
         }
         return m.copy(
@@ -357,6 +415,13 @@ object FilterLogic {
         probe = null, nextProbe = 0, tries = 0, nudged = false, distrust = emptySet(), backAt = 0,
         vpnNotBefore = 0, writeNotBefore = 0, repairs = 0, force = true,
     )
+
+    /** Aquí filtra mejor la VPN, y se puede usar. */
+    private fun wantsVpn(i: Inputs, m: Memory): Boolean = (m.blockedHere || prefersVpn(i, m)) && canUseVpn(i, m)
+
+    /** Datos móviles, y la VPN no ha demostrado que aquí no sirve o que en este teléfono no arranca. */
+    private fun prefersVpn(i: Inputs, m: Memory): Boolean =
+        i.net?.cell == true && !m.cellDns && m.vpnFails < MAX_VPN_FAILS
 
     private fun canUseVpn(i: Inputs, m: Memory): Boolean =
         // Otra VPN puesta por el usuario no se echa para esto.

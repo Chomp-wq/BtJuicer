@@ -26,6 +26,8 @@ class FilterMachineTest {
         var portal: Boolean = false,
         /** Contestan a la prueba, pero el DNS privado de Android no se entiende con ellos. */
         var androidFails: Set<Provider> = emptySet(),
+        /** No es una Wi-Fi sino los datos móviles. */
+        val cell: Boolean = false,
     )
 
     private class Phone(
@@ -63,8 +65,28 @@ class FilterMachineTest {
         var both = 0L
 
         private fun strictHost() = dns.host.takeIf { dns.mode == SystemDns.STRICT }
+        private fun reaches(p: Provider?) = p != null && wifi!!.names && p in wifi!!.dot && p !in wifi!!.androidFails
+
+        /** Los que Android consiguió usar en esta red. Si falla no vuelve a probarlo hasta pasado un rato, se le diga lo que se le diga. */
+        private val dotReady = HashSet<Provider>()
+        private val dotTrying = HashSet<Provider>()
+        private var visit = 0
         private val strictWorks: Boolean
-            get() = Provider.byHost(strictHost()).let { p -> p != null && wifi!!.names && p in wifi!!.dot && p !in wifi!!.androidFails }
+            get() = Provider.byHost(strictHost()).let { p -> reaches(p) && p in dotReady }
+
+        private fun tryDot(p: Provider?, wait: Long = 60_000L) {
+            if (p == null || wifi == null || p in dotReady) return
+            dotTrying += p
+            if (reaches(p) && wifi!!.internet) { dotReady += p; return }
+            val v = visit
+            later(wait) {
+                if (v != visit) return@later
+                if (Provider.byHost(strictHost()) == p) tryDot(p, minOf(2 * wait, 3_600_000L)) else dotTrying -= p
+            }
+        }
+
+        /** Android comprobó que hay internet y que el DNS privado no contesta. */
+        private var dnsBroken = false
 
         /** ¿Resuelven las apps? */
         fun resolves(): Boolean = when {
@@ -106,15 +128,28 @@ class FilterMachineTest {
                     connect(mobile)
                     return@later
                 }
-                if (validated != ok) { validated = ok; machine.step() }
+                val broken = !ok && w.internet && !w.portal
+                if (validated != ok || dnsBroken != broken) { validated = ok; dnsBroken = broken; machine.step() }
                 if (!ok) later(minOf(600_000L, 1_000L shl minOf(tries, 10))) { evaluate(tries + 1, r) }
             }
         }
 
-        private fun reevaluate() { round++; evaluate(0, round) }
+        private fun reevaluate() {
+            round++
+            Provider.byHost(strictHost()).let { if (it !in dotTrying) tryDot(it) }
+            evaluate(0, round)
+        }
+
+        private fun arrive(w: Wifi?) {
+            wifi = w
+            visit++
+            dotReady.clear()
+            dotTrying.clear()
+            dnsBroken = false
+        }
 
         fun connect(w: Wifi?) {
-            wifi = w
+            arrive(w)
             validated = false
             reevaluate()
             machine.step()
@@ -142,7 +177,8 @@ class FilterMachineTest {
                 if (w !== waiting || !w.internet || w.portal) return@later
                 if (strictHost() != null && Provider.byHost(strictHost()) !in (if (w.names) w.dot - w.androidFails else emptySet())) return@later
                 waiting = null
-                wifi = w
+                arrive(w)
+                tryDot(Provider.byHost(strictHost()))
                 validated = true
                 round++
                 machine.step()
@@ -162,8 +198,9 @@ class FilterMachineTest {
         // --- Lo que hace FilterKeeper
         override fun read() = Inputs(
             now, true, canSet, dns, preferred, vpn, { vpnAllowed },
-            wifi?.let { Net(it.id, validated, it.portal) },
+            wifi?.let { Net(it.id, validated, it.portal, cell = it.cell, dnsBroken = dnsBroken) },
             waiting?.takeIf { !it.portal }?.let { Net(it.id, false) },
+            vpnStuck = vpn && wifi?.let { it.internet && !it.dns53 } == true,
         )
 
         private fun write(s: SystemDns.Setting): Boolean {
@@ -547,6 +584,126 @@ class FilterMachineTest {
         assertEquals(listOf("vpn", "fin vpn", "vpn"), f.changes)
     }
 
+    /** Lo que se vio en un teléfono real: la red móvil conecta, el 853 falla unos segundos y Android no insiste. */
+    @Test
+    fun aHiccupWhileConnectingDoesNotLeaveThePhoneWithoutDns() {
+        for (reserve in listOf(true, false)) {
+            val f = Phone(dns = ours(CLOUDFLARE), vpnAllowed = reserve)
+            f.connect(Wifi(1))
+            f.run(hour)
+            f.connect(Wifi(2, dot = none))
+            f.run(2 * sec)
+            f.alter { dot = Provider.entries.toSet() }
+            f.run(10 * min)
+            assertTrue("${f.state}", (f.state as FilterState.On).verified)
+            assertTrue("reserva=$reserve, sin internet ${f.deaf} ms", f.deaf <= 11 * sec)
+            f.run(24 * hour)
+            assertTrue("${f.changes}", f.changes.size <= 2)
+        }
+    }
+
+    @Test
+    fun mobileDataGoesThroughOurOwnEngineAndWifiThroughAndroid() {
+        val f = Phone(dns = ours(CLOUDFLARE))
+        f.connect(Wifi(1))
+        f.run(hour)
+        f.connect(Wifi(2, cell = true))
+        f.run(3 * sec)
+        assertEquals(FilterState.OnVpn(networkBlocks = false, mobile = true), f.state)
+        f.run(5 * hour)
+        assertEquals(listOf("auto", "vpn"), f.changes)
+        assertEquals("con la reserva andando no se gasta en pruebas", 0, f.tests)
+        assertEquals("sin internet", 0, f.deaf)
+        assertTrue("sin filtro ${f.unfiltered} ms", f.unfiltered <= 1 * sec)
+        f.connect(Wifi(3, cell = true)) // otra celda, otra conexión: nada que cambiar
+        f.run(hour)
+        assertEquals(2, f.changes.size)
+        f.connect(Wifi(4))
+        f.run(10 * sec)
+        assertEquals(FilterState.On(CLOUDFLARE, false).provider, (f.state as FilterState.On).provider)
+        f.run(hour)
+        assertEquals(listOf("auto", "vpn", "fin vpn", CLOUDFLARE.host), f.changes)
+        assertEquals(FilterState.On(CLOUDFLARE, true), f.state)
+    }
+
+    /** En la puerta de casa: cada cambio de filtro corta todo, así que con dos idas y vueltas basta. */
+    @Test
+    fun comingAndGoingBetweenWifiAndMobileDataDoesNotSwitchEveryTime() {
+        val f = Phone(dns = ours(CLOUDFLARE))
+        val home = Wifi(1)
+        f.connect(home)
+        f.run(hour)
+        for (n in 0 until 20L) {
+            f.connect(Wifi(100 + n, cell = true))
+            f.run(40 * sec)
+            f.connect(home)
+            f.run(40 * sec)
+        }
+        assertTrue("${f.changes}", f.changes.size <= 6)
+        f.run(20 * min)
+        assertEquals("cuando se queda en casa, el de Android", FilterState.On(CLOUDFLARE, true), f.state)
+        f.run(hour)
+        val before = f.changes.size
+        f.connect(Wifi(200, cell = true))
+        f.run(hour)
+        f.connect(home)
+        f.run(20 * sec)
+        assertEquals("pasado el baile, al llegar se cambia enseguida", before + 4, f.changes.size)
+        assertEquals(CLOUDFLARE, (f.state as FilterState.On).provider)
+    }
+
+    /** Un teléfono recién encendido va tan cargado que la VPN puede no llegar a tiempo. */
+    @Test
+    fun aReserveThatIsLateIsTriedAgainAndOneThatNeverStartsIsLeftAlone() {
+        val f = Phone(dns = ours(CLOUDFLARE), vpnStarts = false)
+        f.connect(Wifi(1, cell = true))
+        f.run(10 * sec)
+        assertEquals("mientras tanto filtra Android", ours(CLOUDFLARE), f.dns)
+        f.vpnStarts = true
+        f.run(min)
+        assertEquals(FilterState.OnVpn(networkBlocks = false, mobile = true), f.state)
+
+        val g = Phone(dns = ours(CLOUDFLARE), vpnStarts = false)
+        g.connect(Wifi(1, cell = true))
+        g.run(24 * hour)
+        assertEquals(FilterState.On(CLOUDFLARE, true), g.state)
+        assertTrue("${g.changes}", g.changes.size <= 2 * FilterLogic.MAX_VPN_FAILS)
+    }
+
+    @Test
+    fun mobileDataWithoutTheReserveKeepsTheSystemDns() {
+        val f = Phone(dns = ours(CLOUDFLARE), vpnAllowed = false)
+        f.connect(Wifi(1, cell = true))
+        f.run(24 * hour)
+        assertTrue(f.changes.isEmpty())
+        assertEquals(FilterState.On(CLOUDFLARE, true), f.state)
+        assertEquals(0, f.unfiltered)
+
+        // A mano tampoco se toca.
+        val g = Phone(dns = ours(CLOUDFLARE), canSet = false)
+        g.connect(Wifi(1, cell = true))
+        g.run(hour)
+        assertTrue(g.changes.isEmpty())
+    }
+
+    @Test
+    fun mobileDataWhereTheReserveCannotResolveGoesBackToTheSystemDns() {
+        val f = Phone(dns = ours(CLOUDFLARE))
+        f.connect(Wifi(1, dot = setOf(ADGUARD), dns53 = false, cell = true))
+        f.run(min)
+        assertEquals(FilterState.On(ADGUARD, true), f.state)
+        assertTrue("sin internet ${f.deaf} ms", f.deaf <= 15 * sec)
+        f.run(24 * hour)
+        assertTrue("${f.changes}", f.changes.size <= 4)
+
+        // Ni una cosa ni la otra: se dice, y sin dar vueltas.
+        val g = Phone(dns = ours(CLOUDFLARE))
+        g.connect(Wifi(1, dot = none, dns53 = false, cell = true))
+        g.run(24 * hour)
+        assertEquals(FilterState.NetworkBlocks(CLOUDFLARE), g.state)
+        assertTrue("${g.changes}", g.changes.size <= 4)
+    }
+
     /** Días de redes al azar: pase lo que pase acaba donde debe, y con pocos cambios. */
     @Test
     fun whateverTheNetworksDoItSettlesWithFewChanges() {
@@ -567,6 +724,7 @@ class FilterMachineTest {
                         Wifi(
                             100L * seed + known.size, dot = Provider.entries.filter { r.nextInt(3) != 0 }.toSet().takeIf { r.nextInt(4) != 0 } ?: none,
                             names = r.nextInt(8) != 0, dns53 = r.nextInt(6) != 0, internet = r.nextInt(8) != 0, portal = r.nextInt(10) == 0,
+                            cell = r.nextInt(3) == 0,
                         ).also { known += it },
                     )
                 }
@@ -576,13 +734,14 @@ class FilterMachineTest {
                     f.run(r.nextInt(12_000).toLong())
                     return@repeat
                 }
-                f.run(3 * min)
+                f.run(14 * min) // lo que tarda en fiarse de una Wi-Fi a la que se acaba de ir y volver
                 val w = f.wifi!!
                 assertTrue("$what: DNS privado y VPN a la vez", !(f.vpn && f.dns.mode == SystemDns.STRICT))
                 assertTrue("$what: sin filtro", f.vpn || Provider.byHost(f.dns.host) != null)
                 if (!w.internet || w.portal) return@repeat
                 val open = if (w.names) w.dot else none
                 when {
+                    w.cell && w.dns53 && f.vpnAllowed -> assertEquals(what, FilterState.OnVpn(false, mobile = true), f.state)
                     open.isNotEmpty() -> {
                         assertTrue("$what: ${f.state} con $open", (f.state as FilterState.On).verified)
                         assertTrue("$what: sin DNS", f.resolves())
@@ -599,6 +758,6 @@ class FilterMachineTest {
             assertTrue("semilla $seed: ${f.both} ms con los dos", f.both <= moves * 50L)
         }
         println("peor espera sin DNS tras cambiar de red: $worstDeaf ms")
-        assertTrue("$worstDeaf ms", worstDeaf <= 20 * sec)
+        assertTrue("$worstDeaf ms", worstDeaf <= 10 * sec)
     }
 }

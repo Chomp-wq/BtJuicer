@@ -34,6 +34,7 @@ class HomeStateTest {
             // Android 8, o la app ya lo pone sola: no hay nada que ofrecer.
             Triple(good.copy(filter = FilterState.OnVpn(false), dnsSupported = false), Tone.OK, null),
             Triple(good.copy(filter = FilterState.OnVpn(false), setsDns = true), Tone.OK, null),
+            Triple(good.copy(filter = FilterState.OnVpn(false, mobile = true), setsDns = true), Tone.OK, null),
             Triple(good.copy(filter = FilterState.On(Provider.ADGUARD, verified = false)), Tone.CHECKING, null),
             Triple(good.copy(filter = FilterState.Checking), Tone.CHECKING, null),
         )

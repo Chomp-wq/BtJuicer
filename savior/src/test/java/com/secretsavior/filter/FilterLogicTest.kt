@@ -84,10 +84,12 @@ class FilterLogicTest {
     @Test
     fun aNetworkThatDoesNotValidateIsTestedOnlyAfterAWhile() {
         val i = inputs(strict(CLOUDFLARE), net = bad)
-        val early = FilterLogic.decide(i, after(FilterLogic.SETTLE_MS - 1, i))
+        val early = FilterLogic.decide(i, after(FilterLogic.PATIENCE_MS - 1, i))
         check("pronto", early, Action.None, FilterState.On(CLOUDFLARE, false))
         assertEquals("y se vuelve a mirar justo entonces", now + 1, early.wakeAt)
-        assertEquals(Action.Test, FilterLogic.decide(i, after(FilterLogic.SETTLE_MS, i)).action)
+        assertEquals(Action.Test, FilterLogic.decide(i, after(FilterLogic.PATIENCE_MS, i)).action)
+        val sure = inputs(strict(CLOUDFLARE), net = bad.copy(dnsBroken = true))
+        assertEquals("Android ya dice que es el DNS", Action.Test, FilterLogic.decide(sure, after(0, sure)).action)
 
         for ((what, net) in listOf("portal cautivo" to bad.copy(portal = true), "sin red" to null)) {
             val j = inputs(strict(CLOUDFLARE), net = net)
@@ -158,6 +160,38 @@ class FilterLogicTest {
         assertEquals("y además se cerró el 53", Action.SetDns(ADGUARD), FilterLogic.decide(i, after(20_000, i, Probe(https = true))).action)
         // Red nueva ya validada: se prueba sin esperar.
         assertEquals(Action.Test, FilterLogic.decide(i, after(0, i)).action)
+    }
+
+    /** A la prueba le contesta y a Android no: o estaba aún en ello, o se atascó y no lo repite en un minuto. */
+    @Test
+    fun aProviderThatOnlyAnswersTheTestIsGivenOneMoreLook() {
+        val i = inputs(strict(CLOUDFLARE), net = bad, allowed = true)
+        val (once, nudge) = FilterLogic.absorb(i, after(5_000, i), opens(CLOUDFLARE, ADGUARD))
+        assertFalse("avisar a Android no le hace repetirlo", nudge)
+        assertEquals(Action.None, FilterLogic.decide(i, once).action)
+        assertEquals(now + FilterLogic.RETRY_MS, once.nextProbe)
+        val twice = FilterLogic.absorb(i, once, opens(CLOUDFLARE, ADGUARD)).first
+        assertEquals(Action.SetDns(ADGUARD), FilterLogic.decide(i, twice).action)
+
+        val sure = inputs(strict(CLOUDFLARE), net = bad.copy(dnsBroken = true), allowed = true)
+        val now = FilterLogic.absorb(sure, after(5_000, sure), opens(CLOUDFLARE, ADGUARD)).first
+        assertEquals("Android ya se rindió: no hace falta", Action.SetDns(ADGUARD), FilterLogic.decide(sure, now).action)
+        assertTrue("si Android resuelve sólo falta que se entere", FilterLogic.absorb(i, after(5_000, i), opens(CLOUDFLARE).copy(system = true)).second)
+    }
+
+    @Test
+    fun onMobileDataTheReserveGoesFirst() {
+        val cell = good.copy(cell = true)
+        val i = inputs(strict(CLOUDFLARE), net = cell, allowed = true)
+        assertEquals("aunque todo vaya bien", Action.UseVpn, FilterLogic.decide(i, after(60_000, i)).action)
+        val j = inputs(auto, net = cell, allowed = true)
+        assertEquals("sin pasar antes por el otro", Action.UseVpn, FilterLogic.decide(j, after(60_000, j)).action)
+        val k = inputs(auto, net = cell, vpn = true, allowed = true)
+        check("y ahí se queda", FilterLogic.decide(k, after(60_000, k)), Action.None, FilterState.OnVpn(false, mobile = true))
+        askedForVpn = 0
+        val other = inputs(strict(CLOUDFLARE), net = cell.copy(otherVpn = true), allowed = true)
+        check("la de otra app no se echa", FilterLogic.decide(other, after(60_000, other)), Action.None, FilterState.On(CLOUDFLARE, true))
+        assertEquals(0, askedForVpn)
     }
 
     @Test

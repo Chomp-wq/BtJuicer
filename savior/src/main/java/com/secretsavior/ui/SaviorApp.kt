@@ -95,7 +95,7 @@ fun SaviorApp(a: Actions, urge: Boolean, seen: () -> Unit) {
             val fromVpn = rememberSaveable { f.filter is FilterState.OnVpn }
             val done = when (val s = f.filter) {
                 is FilterState.On -> f.setsDns || s.provider == f.preferred
-                is FilterState.OnVpn -> !fromVpn
+                is FilterState.OnVpn -> !fromVpn || s.mobile
                 else -> false
             }
             FixScreen("Enciende el filtro", done, home) { FilterHelp(f, a) }

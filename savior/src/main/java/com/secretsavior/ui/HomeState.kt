@@ -105,6 +105,7 @@ fun resolve(f: Facts): HomeState {
             else HomeState(Tone.CHECKING, "El filtro está puesto", "Lo comprobaremos en cuanto haya internet.")
 
         is FilterState.OnVpn -> when {
+            s.mobile -> HomeState(Tone.OK, "Estás protegido", "Con datos móviles el filtro va por la VPN de la app.")
             s.networkBlocks -> HomeState(Tone.OK, "Estás protegido", "En esta red el filtro va por la VPN de la app.")
             f.dnsSupported && !f.setsDns ->
                 HomeState(Tone.OK, "Estás protegido", "Pero hay un filtro mejor: gasta menos y no usa VPN.", "Cambiar al filtro nuevo", Fix.IMPROVE)

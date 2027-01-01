@@ -21,15 +21,30 @@ El Blindaje es lo recomendado. De Básico se puede subir a Blindaje; nunca al re
 
 ## Cómo filtra
 
-El filtro es el **DNS privado de Android** (Ajustes → DNS privado) puesto en un proveedor familiar.
-Lo hace el sistema: la app no toca el tráfico, no hay VPN y no hay ningún proceso trabajando en cada
-conexión.
+**En Wi‑Fi**, el filtro es el **DNS privado de Android** (Ajustes → DNS privado) puesto en un proveedor
+familiar. Lo hace el sistema: la app no toca el tráfico, no hay VPN y no hay ningún proceso trabajando en
+cada conexión.
+
+**Con datos móviles**, el filtro es la **VPN local de la app**, que sólo lleva las consultas de nombres:
+el resto del tráfico sale como siempre. El DNS privado va por una única conexión cifrada y la cobertura
+las corta sin avisar. Medido en un Android 13 emulado con 80 ms de retraso:
+
+| Con datos móviles | DNS privado de Android | VPN de la app |
+|---|---|---|
+| La conexión con el servidor muere en silencio | 55 s sin abrir nada | 6 s |
+| La red no deja pasar el puerto 853 | 17 s hasta que la 5.0 cambiaba | nada |
+
+Además, si al DNS privado le falla la primera conexión, Android no vuelve a intentarlo hasta pasado un
+minuto, luego dos, cuatro... y enseña «La red móvil no tiene acceso a Internet». Sin permiso para usar la
+VPN (en Básico puede faltar) los datos siguen con el DNS privado.
 
 - Proveedores: **Cloudflare Familia** (por defecto, con servidores en México), CleanBrowsing y AdGuard
   Familia. Se puede cambiar entre ellos una vez al día, por si uno bloquea una página normal.
-- **La VPN local es sólo la reserva.** Entra si el teléfono no tiene DNS privado (Android 8), si la app
+- **En Wi‑Fi la VPN es sólo la reserva.** Entra si el teléfono no tiene DNS privado (Android 8), si la app
   no puede ponerlo, o si está comprobado que esta red no deja pasar el puerto 853. En cuanto se puede,
   se vuelve al DNS del sistema. Nunca corren los dos a la vez: juntos dejan el teléfono sin DNS.
+- **Cada cambio corta las conexiones abiertas**, así que se hace al cambiar de red, cuando se cortan
+  igual. Si se va y se viene de la Wi‑Fi, se espera a llevar diez minutos en ella.
 - La decisión está en `filter/FilterLogic.kt`, sin Android, y se prueba contra redes simuladas durante
   días de reloj virtual (`FilterMachineTest`).
 - **Una Wi‑Fi que bloquea el filtro con los datos encendidos** no se nota: Android se queda en los datos
@@ -37,7 +52,8 @@ conexión.
 
 Lo que bloquean Cloudflare y los demás son nombres de sitios. **X no es uno de ellos.** Por eso X se
 cierra de otra forma: su app no se abre (en Blindaje, ni aparece) y su web se cierra en los navegadores.
-Dentro del navegador interno de otra app (Instagram, la app de Google) la web de X puede abrirse.
+En Wi‑Fi, dentro del navegador interno de otra app (Instagram, la app de Google) la web de X puede
+abrirse; con datos móviles no, porque la VPN de la app sí la tiene en su lista.
 
 ## El guardián
 

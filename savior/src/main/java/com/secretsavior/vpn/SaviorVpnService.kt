@@ -263,8 +263,7 @@ class SaviorVpnService : VpnService() {
      * pero ninguna de ellas es una vía de pornografía. Prime Video no necesita esto: no detecta
      * la VPN.
      *
-     * Esta app también va fuera: así «la red por defecto» que ve [FilterKeeper] es la de verdad, y
-     * lo que prueba en ella no pasa por aquí.
+     * Esta app también va fuera: lo que prueba [FilterKeeper] no pasa por aquí.
      */
     private fun excludeFromTunnel(builder: Builder) {
         for (pkg in EXCLUDED_APPS + packageName) {

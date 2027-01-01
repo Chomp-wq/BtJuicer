@@ -18,6 +18,7 @@ import com.secretsavior.filter.FilterState
 import com.secretsavior.filter.Provider
 import com.secretsavior.guard.Tier
 import com.secretsavior.guard.safelyOr
+import com.secretsavior.vpn.SaviorVpnService
 
 @Composable
 fun MoreScreen(f: Facts, back: () -> Unit, open: (Route) -> Unit, upgrade: () -> Unit) = Screen("Más", back) {
@@ -52,7 +53,7 @@ fun ReasonFields(onReason: (String) -> Unit = {}) {
 @Composable
 fun ProviderScreen(f: Facts, a: Actions, back: () -> Unit, improve: () -> Unit, byHand: () -> Unit) = Screen("Una página normal no abre", back) {
     if (f.filter is FilterState.OnVpn) {
-        Text("Ahora el filtro va por la VPN de la app, y ahí no se puede elegir otro.")
+        Text("Ahora el filtro va por la VPN de la app, y ahí no se puede elegir otro." + if (f.filter.mobile) " Con Wi‑Fi sí." else "")
         if (f.dnsSupported && !f.setsDns) Big("Cambiar al filtro nuevo", onClick = improve)
         return@Screen
     }
@@ -129,7 +130,7 @@ fun DetailsScreen(f: Facts, a: Actions, back: () -> Unit) = Screen("Detalles", b
     val filter = when (val s = f.filter) {
         FilterState.Checking -> "revisando"
         is FilterState.On -> "${s.provider.label}, por DNS privado" + if (s.verified) "" else " (sin comprobar en esta red)"
-        is FilterState.OnVpn -> "por la VPN de la app"
+        is FilterState.OnVpn -> "por la VPN de la app" + if (s.mobile) ", por ir con datos móviles" else ""
         is FilterState.Off -> if (s.otherHost) "apagado: DNS privado tiene otra dirección" else "apagado"
         is FilterState.NetworkBlocks -> "${s.provider.label}, pero esta red bloquea el puerto 853"
     }
@@ -137,6 +138,7 @@ fun DetailsScreen(f: Facts, a: Actions, back: () -> Unit) = Screen("Detalles", b
     Panel {
         for ((k, v) in listOfNotNull(
             "Filtro" to filter,
+            SaviorVpnService.dnsHealth?.let { "Lo que tarda en contestar" to "${it.averageMs} ms" },
             "Guardián encendido" to yes(f.guard),
             "Seguro contra desinstalar" to yes(f.admin),
             "Blindaje" to if (f.tier == Tier.OWNER) "sí" else if (f.owner) "a medias: Android no impide forzar su cierre" else "no",
