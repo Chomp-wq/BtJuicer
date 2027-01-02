@@ -12,11 +12,12 @@ import java.text.Normalizer
 object ContentRules {
 
     /**
-     * Nombres de sitios y palabras que no significan otra cosa. Se vigila en
-     * cualquier app.
+     * Nombres de sitios y palabras que no significan otra cosa. Se vigila también en Telegram y Reddit.
+     * «porn» y «hentai» valen en medio de otra palabra: se escriben pegadas («videosporno», «nhentai»).
      */
     private val strict = Regex(
-        "\\b(porn\\w*|pornhub|xvideos?|xnxx|xhamster|redtube|youporn|chaturbate|onlyfans|hentai|rule34)\\b",
+        "porn|hentai|\\b(p0rn\\w*|pr0n|xvideos?|xn+xx?|xxnxx?|xhamster|redtube|chaturbate|onlyfans|rule\\s?34|" +
+            "brazzers|bangbros|spankbang|redgifs|gonewild|stripchat|bongacams|livejasmin|camsoda|fansly|fapello|poringa)\\b",
     )
 
     /**
@@ -27,7 +28,8 @@ object ContentRules {
     private val search = Regex(
         "\\b(xxx|nsfw|milf|sex(o)?\\s+(video|videos|cam|cams|chat|gratis|free|tube|anal|oral|duro)|" +
             "(video|videos|fotos|imagenes)\\s+(de\\s+)?(sexo|xxx|porno)|" +
-            "nudes?|desnud[ao]s?|naked\\s+(girls?|women|pics?)|tetas|follando|sex\\s*cams?)\\b",
+            "nudes?|desnud[ao]s?|naked\\s+(girls?|women|pics?)|tetas|follando|sex\\s*cams?|" +
+            "nopor|tetonas?|culonas?|encuerad[ao]s?|(mujer|mujeres|chicas|parejas?|viejas|morras)\\s+cogiendo)\\b",
     )
 
     /**

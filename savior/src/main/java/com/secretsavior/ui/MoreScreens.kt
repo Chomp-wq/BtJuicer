@@ -1,5 +1,6 @@
 package com.secretsavior.ui
 
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -13,11 +14,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.secretsavior.data.Store
 import com.secretsavior.filter.FilterState
 import com.secretsavior.filter.Provider
 import com.secretsavior.guard.Tier
 import com.secretsavior.guard.safelyOr
+import com.secretsavior.update.UpdateState
+import com.secretsavior.update.Updater
 import com.secretsavior.vpn.SaviorVpnService
 
 @Composable
@@ -26,6 +30,7 @@ fun MoreScreen(f: Facts, back: () -> Unit, open: (Route) -> Unit, upgrade: () ->
     Soft("Una página normal no abre") { open(Route.PROVIDER) }
     Soft("Bloquear otro sitio") { open(Route.SITE) }
     if (!f.owner) Soft("Subir a Blindaje", onClick = upgrade)
+    Soft("Actualizar la app") { open(Route.UPDATE) }
     Soft("Detalles") { open(Route.DETAILS) }
     Small("No hay botón para apagarlo. Es a propósito.")
 }
@@ -122,11 +127,36 @@ fun SiteScreen(f: Facts, a: Actions, back: () -> Unit) = Screen("Bloquear otro s
     }
 }
 
+private fun version(c: Context): String =
+    safelyOr("versión", null) { c.packageManager.getPackageInfo(c.packageName, 0).versionName } ?: "?"
+
+@Composable
+fun UpdateScreen(f: Facts, a: Actions, back: () -> Unit) = Screen("Actualizar la app", back) {
+    val c = LocalContext.current
+    Text("Tienes la versión ${remember { version(c) }}.")
+    if (!f.owner) {
+        Text("Se descarga con tu navegador. Cuando acabe, ábrela e instálala encima. No hace falta desinstalar nada.")
+        Big("Descargar la última versión") { a.openLink(Updater.LINK) }
+        Small("Si Play Protect la detiene, toca «Más detalles» y luego «Instalar de todas formas».")
+        return@Screen
+    }
+    DisposableEffect(Unit) { onDispose { Updater.forget() } }
+    val s by Updater.state.collectAsStateWithLifecycle()
+    when (val now = s) {
+        UpdateState.Idle -> Text("La app busca si hay una más nueva y la instala sola.")
+        is UpdateState.Downloading -> Callout("Descargando…" + (now.percent?.let { " $it %" } ?: ""), Tone.CHECKING)
+        UpdateState.Installing -> Callout("Instalando. La app se va a cerrar: ábrela otra vez en un minuto. La protección vuelve sola.", Tone.CHECKING)
+        UpdateState.Latest -> Callout("Ya tienes la última versión.", Tone.OK)
+        is UpdateState.Failed -> Callout(now.why)
+    }
+    Big("Buscar versión nueva", s !is UpdateState.Downloading && s != UpdateState.Installing) { Updater.start(c) }
+}
+
 /** El único sitio con palabras técnicas. */
 @Composable
 fun DetailsScreen(f: Facts, a: Actions, back: () -> Unit) = Screen("Detalles", back) {
     val c = LocalContext.current
-    val version = remember { safelyOr("versión", null) { c.packageManager.getPackageInfo(c.packageName, 0).versionName } ?: "?" }
+    val version = remember { version(c) }
     val filter = when (val s = f.filter) {
         FilterState.Checking -> "revisando"
         is FilterState.On -> "${s.provider.label}, por DNS privado" + if (s.verified) "" else " (sin comprobar en esta red)"

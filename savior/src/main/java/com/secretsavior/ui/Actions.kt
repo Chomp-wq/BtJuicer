@@ -198,6 +198,10 @@ class Actions(private val a: ComponentActivity) {
         open(Intent.ACTION_DIAL, Uri.fromParts("tel", phone, null))
     }
 
+    fun openLink(url: String) {
+        open(Intent.ACTION_VIEW, Uri.parse(url)) || run { copy(url); toast("No se pudo abrir el navegador. El enlace quedó copiado."); false }
+    }
+
     fun copy(text: String) = safely("copiar") {
         a.getSystemService<ClipboardManager>()?.setPrimaryClip(ClipData.newPlainText("Secret Savior", text))
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast("Copiado.") // desde Android 13 ya lo dice el sistema

@@ -14,7 +14,7 @@ import com.secretsavior.provision.Provisioner
 import com.secretsavior.provision.ShellVerdict.Goal
 
 /** HOME es la portada con la app cerrada, y el asistente antes. */
-enum class Route { HOME, URGE, MORE, REASON, PROVIDER, SITE, DETAILS, FILTER, GUARD, AWAKE, NETWORK, IMPROVE }
+enum class Route { HOME, URGE, MORE, REASON, PROVIDER, SITE, DETAILS, UPDATE, FILTER, GUARD, AWAKE, NETWORK, IMPROVE }
 
 /** [urge]: se abrió desde el acceso directo «Respirar»; [seen] avisa de que ya se atendió. */
 @Composable
@@ -89,6 +89,7 @@ fun SaviorApp(a: Actions, urge: Boolean, seen: () -> Unit) {
         route == Route.PROVIDER -> ProviderScreen(f, a, back, { open(if (f.locked) Route.IMPROVE else Route.FILTER) }) { open(Route.FILTER) }
         route == Route.SITE -> SiteScreen(f, a, back)
         route == Route.DETAILS -> DetailsScreen(f, a, back)
+        route == Route.UPDATE -> UpdateScreen(f, a, back)
         route == Route.FILTER -> {
             // Quien entra filtrando por VPN viene a cambiarla: seguir en ella no cuenta como hecho. Y
             // puesto a mano tiene que ser el que se eligió; si lo pone la app, ya sabe cuál va aquí.
@@ -115,4 +116,4 @@ fun SaviorApp(a: Actions, urge: Boolean, seen: () -> Unit) {
     }
 }
 
-private val FROM_MORE = setOf(Route.REASON, Route.PROVIDER, Route.SITE, Route.DETAILS)
+private val FROM_MORE = setOf(Route.REASON, Route.PROVIDER, Route.SITE, Route.DETAILS, Route.UPDATE)

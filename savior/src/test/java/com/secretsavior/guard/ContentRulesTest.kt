@@ -18,8 +18,29 @@ class ContentRulesTest {
 
     private val wanted = listOf(
         "porno gratis", "ver porno", "porno", "pornografía", "videos porno gratis", "free porn", "xnxx",
-        "porno hd", "porn videos",
+        "porno hd", "porn videos", "videosporno", "freeporn", "p0rno", "pr0n", "nhentai", "xxnx", "xnx", "rule 34", "r/gonewild",
     )
+
+    /** Sólo donde se busca: en un chat de Telegram pueden querer decir otra cosa. */
+    private val onlyInSearches = listOf("nopor", "tetonas", "mujeres cogiendo", "encueradas", "xxx", "nudes")
+
+    private val innocent = listOf(
+        "popcorn", "no por favor", "reporte", "soporte técnico", "cogiendo el autobús", "regla 34", "xn", "importante", "deporte",
+        "onda corta", "spank", "brasero", "gone with the wind", "fan", "webcam", "exnovia",
+    )
+
+    @Test
+    fun slangOnlyCountsWhereThingsAreSearched() {
+        for (t in onlyInSearches) {
+            assertTrue("navegador: $t", ContentRules.isExplicit(t, inBrowser = true))
+            assertFalse("Telegram o Reddit: $t", ContentRules.isExplicit(t, inBrowser = false))
+        }
+    }
+
+    @Test
+    fun ordinaryWordsAreLeftAlone() {
+        for (t in innocent) assertFalse(t, ContentRules.isExplicit(t, inBrowser = true))
+    }
 
     @Test
     fun lookingForHelpIsNeverClosed() {

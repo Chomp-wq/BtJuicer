@@ -119,12 +119,17 @@ Ningún bloqueo en el propio teléfono es imposible de quitar:
 - El proveedor del filtro recibe los nombres de los sitios que se abren, como los recibiría el DNS del
   operador. No recibe lo que se hace en ellos.
 - El guardián no guarda ni envía lo que ve o se escribe. Ignora las contraseñas.
+- «Buscar versión nueva» descarga el APK de GitHub, que ve la dirección IP. Sólo al tocarlo: la app no busca sola.
 - La app guarda en el teléfono: la fecha, tu razón, tu contacto, los sitios añadidos y los ajustes.
 
 ## Instalar y actualizar
 
 CI publica `Secret-Savior.apk` en la release `latest`. Se instala encima de la anterior, también con el
-Blindaje puesto. Desde la 4.0.1 el bloqueo se conserva, y la app ofrece pasar al filtro nuevo.
+Blindaje puesto. Con Blindaje también se hace desde la app, en Más → Actualizar la app (`update/Updater.kt`):
+descarga, comprueba que es esta app y más nueva, y la instala sin abrir el instalador; que la firma sea la
+misma lo exige Android. En Básico ese botón abre la descarga en el navegador.
+
+Viniendo de la 4.0.1 el bloqueo se conserva, y la app ofrece pasar al filtro nuevo.
 
 ## Desarrollo
 
@@ -137,6 +142,7 @@ Blindaje puesto. Desde la 4.0.1 el bloqueo se conserva, y la app ofrece pasar al
 |---|---|
 | `filter` | Qué filtro toca y cómo se comprueba cada red |
 | `vpn` | La reserva: túnel local que sólo lleva DNS |
+| `update` | Actualizarse con un botón |
 | `guard` | Guardián, propietaria, autorreparación y vigilante |
 | `provision` | Vinculación por ADB desde el propio teléfono y lo que corre como `shell` |
 | `ui` | Portada, asistente y ajustes |
