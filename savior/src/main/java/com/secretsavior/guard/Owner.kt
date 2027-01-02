@@ -143,6 +143,7 @@ object Owner {
             step("ocultar $pkg") { if (installed(c, pkg)) d.setApplicationHidden(admin, pkg, true) }
         }
         manageBrowsers(c, d, admin, now.domains)
+        manageInAppWeb(c, d, admin, now.domains)
         enforced = readEnforced(c)
         GuardService.refresh() // con el Blindaje puesto deja de vigilar Ajustes
     }
@@ -232,9 +233,26 @@ object Owner {
         managed = done
     }
 
+    /**
+     * X y los sitios de la lista, también en las páginas que otras apps abren por dentro. Los
+     * navegadores hechos sobre WebView (DuckDuckGo, alguno de fabricante) la obedecen igual.
+     */
+    private fun manageInAppWeb(c: Context, d: DevicePolicyManager, admin: ComponentName, domains: Set<String>) {
+        val list = OwnerPolicy.blocklist(domains)
+        for (pkg in OwnerPolicy.IN_APP_WEB + Browsers.all() - OwnerPolicy.CHROME - OwnerPolicy.CHROME_LIKE) {
+            step("páginas dentro de $pkg") {
+                if (!installed(c, pkg)) return@step
+                val cur = d.getApplicationRestrictions(admin, pkg)
+                if (cur.getString(OwnerPolicy.KEY_WEBVIEW_BLOCKLIST) == list) return@step
+                d.setApplicationRestrictions(admin, pkg, Bundle(cur).apply { putString(OwnerPolicy.KEY_WEBVIEW_BLOCKLIST, list) })
+            }
+        }
+    }
+
     /** Recién instalado: ¿hay que ocultarlo o mandarle las políticas? */
     fun caresAbout(pkg: String): Boolean =
-        pkg in OwnerPolicy.HIDDEN_APPS || pkg in OwnerPolicy.CHROME || pkg in OwnerPolicy.CHROME_LIKE
+        pkg in OwnerPolicy.HIDDEN_APPS || pkg in OwnerPolicy.CHROME || pkg in OwnerPolicy.CHROME_LIKE ||
+            pkg in OwnerPolicy.IN_APP_WEB || pkg in Browsers.all()
 
     /** Las apps ocultas no cuentan como instaladas. */
     private fun installed(c: Context, pkg: String): Boolean = try {

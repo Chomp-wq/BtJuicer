@@ -42,6 +42,10 @@ class Srv(
     val received = AtomicInteger()
     val names = CopyOnWriteArrayList<String>()
 
+    /** A qué puertos contesta: con esto un puerto «se muere» como cuando al operador se le olvida. */
+    @Volatile
+    var answersTo: (Int) -> Boolean = { true }
+
     @Volatile
     var ip = byteArrayOf(1, 1, 1, 1)
     private val delayer = Executors.newSingleThreadScheduledExecutor()
@@ -59,7 +63,7 @@ class Srv(
                 received.incrementAndGet()
                 val query = buf.copyOf(p.length)
                 DnsPacket.parseQuestion(query)?.let { names += it.name.lowercase() }
-                if (silent) continue
+                if (silent || !answersTo(p.port)) continue
                 val reply = build(query)
                 val to = p.socketAddress
                 delayer.schedule({ runCatching { socket.send(DatagramPacket(reply, reply.size, to)) } }, delayMs, TimeUnit.MILLISECONDS)

@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Reenvía consultas DNS sin bloquear un hilo por consulta. Sin Android: se prueba suelto.
  *
- * Un único socket, protegido una sola vez, y un hilo que recibe. Cada consulta sale con un
+ * Un único socket, protegido una sola vez, y un hilo que lo escucha. Cada consulta sale con un
  * identificador propio (para que dos apps con el mismo id no se crucen) y se le devuelve
  * el suyo al contestar. Así una página que pide cincuenta nombres a la vez no hace cola.
  *
@@ -40,9 +40,11 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Paquetes por consulta ([ServerStats]): sale a los dos mejores primarios (uno por familia si hay
  * IPv6), y pasado un retraso adaptativo (2,5 × el mejor RTT, 150–800 ms) se pregunta además a los
- * demás, [fallbacks] incluidos. Sin respuesta en [giveUpAfterMs] se contesta null (o con la
- * caducada, si la hay) y el llamador manda SERVFAIL. Si los primarios fallan varias veces seguidas,
- * durante un rato se pregunta a todos desde el principio.
+ * demás, [fallbacks] incluidos. Desde ahí se insiste cada [INSIST_MS]: un microcorte de cobertura se
+ * lleva el envío y el reintento, y antes la consulta se quedaba callada hasta rendirse aunque la red
+ * hubiera vuelto al instante. Sin respuesta en [giveUpAfterMs] se contesta null (o con la caducada,
+ * si la hay) y el llamador manda SERVFAIL. Si los primarios fallan varias veces seguidas, durante un
+ * rato se pregunta a todos desde el principio.
  *
  * Consultas idénticas en vuelo se agrupan: la segunda no sale, espera la misma respuesta y se
  * contesta con su id y las mayúsculas de su pregunta (0x20).
@@ -51,6 +53,10 @@ import java.util.concurrent.atomic.AtomicLong
  * momento (y si está a punto de caducar se renueva); caducada se pregunta a la red y sólo si no hay
  * respuesta en [staleFallbackMs], o la consulta falla, se contesta con la caducada. Servirla de
  * entrada mandaba la primera conexión tras caducar a una IP que quizá ya no servía.
+ *
+ * Camino muerto en silencio (al operador se le olvida nuestro puerto, y lo que contestan se pierde):
+ * si al insistir no ha contestado nadie a nada desde que salió la consulta, se sigue por un socket
+ * nuevo ([freshPath]). El viejo se escucha unos segundos más: si sólo era lento, su respuesta vale.
  *
  * Atasco: si [stallQueries] consultas seguidas caducan sin respuesta de nadie ([StallDetector]) se
  * reconstruye el socket (puede estar atascado por estado viejo de NAT/ruta tras un cambio de radio),
@@ -125,6 +131,9 @@ class DnsForwarder(
         /** A quién se le preguntó y cuándo (la primera vez): sólo de ellos se acepta respuesta. */
         val sentAt = ConcurrentHashMap<InetSocketAddress, Long>()
 
+        /** A quién se le repitió: no se sabe a cuál de los envíos contesta, así que no mide su tiempo. */
+        val repeated: MutableSet<InetSocketAddress> = ConcurrentHashMap.newKeySet()
+
         /** Quiénes contestaron con un error, y el primero de esos errores. */
         val refusedBy: MutableSet<InetSocketAddress> = ConcurrentHashMap.newKeySet()
 
@@ -179,6 +188,16 @@ class DnsForwarder(
     private var socket: DatagramSocket = newSocket()
     private val socketLock = Any()
 
+    /** Sustituidos por [freshPath] que aún se escuchan. */
+    private val retired: MutableSet<DatagramSocket> = ConcurrentHashMap.newKeySet()
+
+    /** La última vez que contestó alguien, aunque fuera con un error. */
+    @Volatile
+    private var lastAnswerAt = Long.MIN_VALUE
+
+    @Volatile
+    private var freshPathAt = Long.MIN_VALUE
+
     @Volatile
     private var closed = false
 
@@ -215,30 +234,13 @@ class DnsForwarder(
     private val consecutiveStalls = AtomicInteger()
     private val dotTransport: DotTransport? = dot?.invoke { m, from -> accept(m, m.size, from, viaDot = true) }
 
-    // Nada deja morir al receptor: sin él el teléfono entero se queda sin DNS con la VPN «activa». Si
-    // el bucle sale por una excepción cualquiera (Throwable) se rehace el socket y se vuelve a empezar.
-    private val receiver = Thread({
-        onThreadStart()
-        var restarts = 0
-        while (!closed) {
-            try {
-                receiveLoop()
-                break // salida normal (close)
-            } catch (t: Throwable) {
-                if (closed) break
-                restarts++
-                try {
-                    Thread.sleep(receiverRestartDelayMs(restarts))
-                    rebuildSocket()
-                } catch (ie: InterruptedException) {
-                    break
-                } catch (t2: Throwable) {
-                }
-            }
-        }
-    }, "savior-dns").apply {
-        isDaemon = true
-        start()
+    init {
+        listen(socket)
+    }
+
+    /** Cada socket, con su hilo: así uno retirado se puede seguir oyendo mientras ya se usa el nuevo. */
+    private fun listen(s: DatagramSocket) {
+        Thread({ onThreadStart(); receiveLoop(s) }, "savior-dns").apply { isDaemon = true }.start()
     }
 
     private fun newSocket(): DatagramSocket = DatagramSocket().also {
@@ -249,7 +251,12 @@ class DnsForwarder(
             it.receiveBufferSize = 1 shl 20
         } catch (e: Exception) {
         }
-        protect(it)
+        try {
+            protect(it)
+        } catch (t: Throwable) {
+            it.close()
+            throw t
+        }
     }
 
     /** Para las pruebas: el socket en uso, por si hay que romperlo. */
@@ -320,17 +327,27 @@ class DnsForwarder(
         p.wide = primariesDown
         dispatch(p, wide = primariesDown)
         val hedge = escalateAfterMs ?: stats.hedgeDelayMs(primaries)
-        val direct = primariesDown || hedge >= giveUpAfterMs
+        when {
+            primariesDown -> insistLater(id, p, 0L) // ya salió a todos
+            hedge < giveUpAfterMs -> later(id, p, hedge) { escalate(id, p, hedge) }
+            else -> later(id, p, giveUpAfterMs) { expire(id, p) }
+        }
+    }
+
+    private fun later(id: Int, p: Pending, ms: Long, block: () -> Unit) {
         try {
-            p.timer = timers.schedule(
-                safe { if (direct) expire(id, p) else escalate(id, p, hedge) },
-                if (direct) giveUpAfterMs else hedge,
-                TimeUnit.MILLISECONDS,
-            )
+            p.timer = timers.schedule(safe(block), ms, TimeUnit.MILLISECONDS)
         } catch (e: RejectedExecutionException) {
             // close() se cruzó con esta consulta
             expire(id, p)
         }
+    }
+
+    /** Lo siguiente para una consulta que lleva [waited] ms y ya se mandó a todos: insistir, o rendirse si no da tiempo. */
+    private fun insistLater(id: Int, p: Pending, waited: Long) {
+        val next = waited + INSIST_MS
+        if (next < giveUpAfterMs) later(id, p, INSIST_MS) { insist(id, p, next) }
+        else later(id, p, maxOf(1L, giveUpAfterMs - waited)) { expire(id, p) }
     }
 
     /** Si la red no contesta en [staleFallbackMs], [w] recibe su caducada (la consulta sigue y renueva la caché). */
@@ -396,12 +413,40 @@ class DnsForwarder(
         for (a in p.sentAt.keys) stats.missed(a) // a quienes se preguntó y no contestaron a tiempo
         p.wide = true
         dispatch(p, wide = true)
-        p.timer = timers.schedule(safe { expire(id, p) }, maxOf(1L, giveUpAfterMs - hedge), TimeUnit.MILLISECONDS)
+        insistLater(id, p, hedge)
+    }
+
+    /** Sigue sin contestar nadie. Por TLS no se repite: de que llegue ya se encarga TCP. */
+    private fun insist(id: Int, p: Pending, waited: Long) {
+        if (pending[id] !== p || p.error != null) return // con un error en la mano ya corre su propio plazo
+        if (dotTransport == null || !inDotMode()) {
+            val mute = p.sendOk && lastAnswerAt <= p.startedAt
+            if (!mute || !freshPath()) send(p, stats.initial(primaries, v6Works()) + stats.order(fallbacks).take(1))
+        }
+        insistLater(id, p, waited)
+    }
+
+    /**
+     * Sigue por un socket nuevo y repite por él lo que está en vuelo, sin dejar de oír el viejo. Como
+     * mucho una vez cada [FRESH_GAP_MS]: si no hay cobertura, cambiar de puerto no la trae. Devuelve si lo hizo.
+     */
+    private fun freshPath(): Boolean {
+        val t = now()
+        if (freshPathAt != Long.MIN_VALUE && t - freshPathAt < FRESH_GAP_MS) return false
+        freshPathAt = t
+        if (!rebuildSocket(linger = true)) return false
+        // Lo que se perdió no es culpa de ningún servidor.
+        primariesDownUntil = 0
+        escalationStreak = 0
+        stats.reset(rtt = false)
+        for (q in pending.values) if (q.error == null) dispatch(q, wide = false)
+        return true
     }
 
     /** [from] contestó con un error: se guarda y se espera a los demás, pero no los cuatro segundos. */
     private fun hold(id: Int, p: Pending, from: InetSocketAddress, error: ByteArray) {
         if (!p.refusedBy.add(from)) return
+        lastAnswerAt = now()
         stats.missed(from)
         detector.answered()
         synchronized(p.refusedBy) {
@@ -612,6 +657,7 @@ class DnsForwarder(
             val v6 = addr.address is Inet6Address
             if (skipV6 && v6) continue
             val first = p.sentAt.putIfAbsent(addr, now()) == null // antes de enviar: la respuesta puede llegar al instante
+            if (!first) p.repeated += addr
             try {
                 socket.send(DatagramPacket(p.query, p.query.size, addr))
                 p.sendOk = true
@@ -625,20 +671,22 @@ class DnsForwarder(
         }
     }
 
-    private fun receiveLoop() {
+    /**
+     * Escucha [s] hasta que se cierra a propósito. Nada más lo deja morir: sin nadie que oiga el socket
+     * en uso, el teléfono entero se queda sin DNS con la VPN «activa».
+     */
+    private fun receiveLoop(s: DatagramSocket) {
         val buf = ByteArray(MAX_RESPONSE)
         val packet = DatagramPacket(buf, buf.size)
         var errors = 0
         while (!closed) {
-            val s = socket
             try {
                 packet.length = buf.size
                 s.receive(packet)
                 errors = 0
-            } catch (e: IOException) {
-                if (closed) break
-                // Lo cerró a propósito [rebuildSocket] (atasco o cambio de red): a leer del nuevo, sin esperas.
-                if (s !== socket) continue
+            } catch (t: Throwable) {
+                // Ya hay otro en uso, con su hilo (atasco, cambio de red): éste terminó.
+                if (closed || s.isClosed && s !== socket) return
                 // El socket puede estar roto (lo cerró el sistema, cambió la red). Sin esperar,
                 // este bucle giraría a toda velocidad con un núcleo al 100 %; tras varios fallos
                 // seguidos se crea un socket nuevo.
@@ -646,11 +694,10 @@ class DnsForwarder(
                 try {
                     Thread.sleep(minOf(MAX_BACKOFF_MS, 20L shl minOf(errors, 6)))
                 } catch (ie: InterruptedException) {
-                    break
+                    // nadie lo interrumpe; si pasara, sólo es una espera más corta
                 }
-                if (errors >= REBUILD_AFTER || socket.isClosed) { // uno cerrado no se recupera solo
-                    rebuildSocket()
-                    errors = 0
+                if (errors >= REBUILD_AFTER || s.isClosed) { // uno cerrado no se recupera solo
+                    if (s !== socket || rebuildSocket()) return
                 }
                 continue
             }
@@ -663,16 +710,33 @@ class DnsForwarder(
         }
     }
 
-    private fun rebuildSocket() {
-        synchronized(socketLock) {
-            if (closed) return
+    /** [linger]: el de antes se sigue oyendo [LINGER_MS]. Devuelve si hay socket nuevo; si no, sigue el que había. */
+    private fun rebuildSocket(linger: Boolean = false): Boolean = synchronized(socketLock) {
+        if (closed) return false
+        val old = socket
+        try {
+            val new = newSocket()
+            socket = new
             try {
-                val old = socket
-                socket = newSocket()
-                old.close()
-            } catch (e: Throwable) {
-                // se reintenta en la siguiente vuelta
+                listen(new)
+            } catch (t: Throwable) { // sin memoria para otro hilo
+                socket = old
+                new.close()
+                return false
             }
+        } catch (t: Throwable) {
+            return false
+        }
+        if (linger) retire(old) else old.close()
+        true
+    }
+
+    private fun retire(s: DatagramSocket) {
+        retired += s
+        try {
+            timers.schedule(safe { s.close(); retired -= s }, LINGER_MS, TimeUnit.MILLISECONDS)
+        } catch (e: RejectedExecutionException) {
+            s.close()
         }
     }
 
@@ -694,7 +758,8 @@ class DnsForwarder(
         release(p)
         val t = now()
         noteLatency(t - p.startedAt)
-        stats.answered(from, t - sent)
+        lastAnswerAt = t
+        if (from in p.repeated) stats.alive(from) else stats.answered(from, t - sent)
         detector.answered()
         consecutiveStalls.set(0)
         // Contestó el UDP: ya no hace falta el túnel TLS.
@@ -786,7 +851,8 @@ class DnsForwarder(
 
     override fun close() {
         closed = true
-        socket.close()
+        synchronized(socketLock) { socket.close() }
+        retired.forEach { it.close() }
         timers.shutdownNow()
         tcpPool.shutdownNow()
         try {
@@ -795,7 +861,6 @@ class DnsForwarder(
         }
         pending.clear()
         inflight.clear()
-        receiver.interrupt()
     }
 
     private fun now() = clock()
@@ -810,8 +875,14 @@ class DnsForwarder(
     }
 
     companion object {
-        /** Espera antes de reanudar el receptor tras un fallo inesperado: 50 ms, duplicando hasta 2 s. */
-        fun receiverRestartDelayMs(restarts: Int): Long = (50L shl (restarts - 1).coerceIn(0, 6)).coerceAtMost(2_000L)
+        /** Cada cuánto se repite una consulta a la que nadie contesta. */
+        const val INSIST_MS = 1_000L
+
+        /** Entre un socket nuevo y otro, cuando no contesta nadie. */
+        const val FRESH_GAP_MS = 3_000L
+
+        /** Lo que se sigue oyendo el socket retirado: lo que dura una consulta. */
+        const val LINGER_MS = 4_000L
 
         /** RFC 8767: cuánto se espera a la red antes de contestar con la caducada. */
         const val STALE_FALLBACK_MS = 500L

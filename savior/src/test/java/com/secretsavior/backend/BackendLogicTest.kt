@@ -1,10 +1,10 @@
 package com.secretsavior.backend
 
 import com.secretsavior.guard.A11yList
+import com.secretsavior.guard.ContentRules
 import com.secretsavior.guard.LoopBrake
 import com.secretsavior.guard.OwnerPolicy
 import com.secretsavior.guard.Throttle
-import com.secretsavior.vpn.DnsFilter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -99,7 +99,7 @@ class BackendLogicTest {
 
     @Test fun blocklistIsAJsonListWithXAndTheUsersDomains() {
         val l = OwnerPolicy.blocklist(setOf("zeta.com", "alfa.mx", "x.com"))
-        assertTrue(l.startsWith("[\"x.com\",\"twitter.com\","))
+        for (d in listOf("x.com", "twitter.com", "nitter.net", "croxyproxy.com", "startpage.com", "pornhub.com", "search.brave.com/images")) assertTrue(d, "\"$d\"" in l)
         assertTrue(l.endsWith(",\"alfa.mx\",\"zeta.com\"]"))
         assertEquals("sin repetidos", 1, Regex("\"x\\.com\"").findAll(l).count())
         // Orden estable: se compara con lo ya puesto para no reescribirlo en cada ronda.
@@ -108,8 +108,13 @@ class BackendLogicTest {
 
     @Test fun blocklistMatchesWhatTheFilterCallsX() {
         for (d in Regex("\"([^\"]+)\"").findAll(OwnerPolicy.blocklist(emptySet())).map { it.groupValues[1] }) {
-            assertTrue(d, DnsFilter.isBlocked(d))
+            assertTrue(d, ContentRules.urlLooksBlocked(d)) // lo mismo que cierra el guardián en los demás navegadores
+            assertTrue(d, d.matches(Regex("[a-z0-9.-]+(/[a-z]+)?")))
         }
+    }
+
+    @Test fun thereIsRoomLeftForTheUsersOwnSites() {
+        assertTrue(OwnerPolicy.blocklist(emptySet()).count { it == ',' } < 400)
     }
 
     @Test fun blocklistStaysWithinChromesLimit() {

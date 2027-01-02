@@ -652,6 +652,21 @@ class FilterMachineTest {
         assertEquals(CLOUDFLARE, (f.state as FilterState.On).provider)
     }
 
+    /** Al encender se pone el DNS privado antes de que haya red: eso no es venir de una Wi-Fi. */
+    @Test
+    fun afterRebootingTheFirstWifiDoesNotHaveToWait() {
+        val f = Phone()
+        f.connect(null)
+        f.run(20 * sec)
+        assertEquals("sin red aún, ya puesto", ours(CLOUDFLARE), f.dns)
+        f.connect(Wifi(1, cell = true))
+        f.run(min)
+        assertEquals(FilterState.OnVpn(networkBlocks = false, mobile = true), f.state)
+        f.connect(Wifi(2))
+        f.run(20 * sec)
+        assertEquals(FilterState.On(CLOUDFLARE, true), f.state)
+    }
+
     /** Un teléfono recién encendido va tan cargado que la VPN puede no llegar a tiempo. */
     @Test
     fun aReserveThatIsLateIsTriedAgainAndOneThatNeverStartsIsLeftAlone() {

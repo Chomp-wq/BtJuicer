@@ -236,14 +236,4 @@ class DotTest {
         assertFalse("persistente: se rehace la VPN", TunnelRecovery.retryRead(destroyed = false, errors = 6, max = 5))
         assertFalse("destruyéndose: no se reintenta", TunnelRecovery.retryRead(destroyed = true, errors = 1, max = 5))
     }
-
-    @Test
-    fun theReceiverRestartDelayGrowsAndIsCapped() {
-        assertEquals(50L, DnsForwarder.receiverRestartDelayMs(1))
-        assertEquals(100L, DnsForwarder.receiverRestartDelayMs(2))
-        assertEquals(1_600L, DnsForwarder.receiverRestartDelayMs(6))
-        assertEquals(2_000L, DnsForwarder.receiverRestartDelayMs(7))
-        assertEquals(2_000L, DnsForwarder.receiverRestartDelayMs(1_000))
-        assertEquals(50L, DnsForwarder.receiverRestartDelayMs(0))
-    }
 }

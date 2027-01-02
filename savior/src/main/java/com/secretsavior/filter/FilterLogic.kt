@@ -92,6 +92,10 @@ data class Memory(
     val dnsAt: Long = LONG_AGO,
     /** Cuánto hay que llevar en una Wi-Fi para volver al DNS privado: algo sólo si se va y se viene. */
     val stay: Long = 0,
+    /** La última red era de datos móviles; null = aún no hubo ninguna. Quedarse sin red no cuenta. */
+    val lastCell: Boolean? = null,
+    /** A la red de ahora se llegó desde una Wi-Fi. */
+    val fromWifi: Boolean = false,
     /** Últimas redes que no dejan pasar el 853: al volver a una no se repite la espera. */
     val blocked: List<Long> = emptyList(),
     val vpnAt: Long? = null,
@@ -229,6 +233,7 @@ object FilterLogic {
                 validated = ok, badSince = i.now, probe = null, probingUntil = 0, nextProbe = 0,
                 tries = 0, nudged = false, distrust = emptySet(), choice = null, backAt = 0,
             )
+            if (i.net != null) m = m.copy(fromWifi = m.lastCell == false, lastCell = i.net.cell)
         }
         val here = i.net?.id
         if (here != null && here in m.wifiTried) {
@@ -264,7 +269,8 @@ object FilterLogic {
         if (net == null || net.portal) return wait(m, FilterState.On(p, verified = false))
         val reserve = canSet && prefersVpn(i, m)
         if (reserve && canUseVpn(i, m)) {
-            return useVpn(i, m.copy(stay = if (i.now - m.dnsAt < FLAP_MS) FLAP_MS else 0))
+            // Al encender el teléfono también se acaba de poner el DNS, pero eso no es ir y venir.
+            return useVpn(i, m.copy(stay = if (m.fromWifi && i.now - m.dnsAt < FLAP_MS) FLAP_MS else 0))
         }
         val r = m.probe
         val good = r?.usable.orEmpty() - m.distrust

@@ -1,6 +1,7 @@
 package com.secretsavior.guard
 
 import com.secretsavior.vpn.DnsFilter
+import com.secretsavior.vpn.SafeSearch
 
 /**
  * Lógica pura del backend (sin Android) para poder probarla con JUnit a secas.
@@ -119,7 +120,20 @@ object OwnerPolicy {
     const val KEY_PROXY = "ProxyMode"
     const val PROXY_NONE = "direct"
 
-    private val X_DOMAINS = listOf("x.com", "twitter.com", "t.co", "twimg.com", "twttr.com", "pscp.tv", "periscope.tv", "vine.co")
+    /**
+     * La misma lista para las páginas que otras apps abren por dentro (WebView la lee de las
+     * restricciones de la app que lo usa, con este prefijo). Con Wi-Fi no hay otra cosa que cierre X ahí.
+     */
+    const val KEY_WEBVIEW_BLOCKLIST = "com.android.browser:URLBlocklist"
+
+    /** Apps que abren los enlaces sin salir de ellas. Sólo cuenta para esas páginas: el resto de la app, ni se entera. */
+    val IN_APP_WEB = setOf(
+        "com.instagram.android", "com.instagram.lite", "com.instagram.barcelona",
+        "com.facebook.katana", "com.facebook.lite", "com.facebook.orca",
+        "com.zhiliaoapp.musically", "com.zhiliaoapp.musically.go", "com.ss.android.ugc.trill",
+        "com.snapchat.android", "com.pinterest", "com.discord", "com.linkedin.android",
+        "com.google.android.googlequicksearchbox",
+    ) + Watch.FEED_APPS
 
     /** Chrome admite como mucho mil. */
     private const val MAX_BLOCKED = 1000
@@ -129,8 +143,10 @@ object OwnerPolicy {
      * también sus subdominios. Orden fijo: se compara con lo ya puesto para no reescribirlo.
      * Los dominios vienen de DnsFilter.normalize: letras, números, puntos y guiones, sin comillas.
      */
-    fun blocklist(extra: Set<String>): String =
-        (X_DOMAINS + DnsFilter.webProxies.sorted() + (extra - X_DOMAINS.toSet() - DnsFilter.webProxies).sorted()).take(MAX_BLOCKED).joinToString(",", "[", "]") { "\"$it\"" }
+    fun blocklist(extra: Set<String>): String {
+        val ours = DnsFilter.listed + SafeSearch.unsafePages
+        return (ours + (extra - ours.toSet()).sorted()).take(MAX_BLOCKED).joinToString(",", "[", "]") { "\"$it\"" }
+    }
 }
 
 /**

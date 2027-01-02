@@ -25,6 +25,31 @@ class SafeSearchTest {
         assertEquals("strict.bing.com", SafeSearch.target("www.bing.com"))
         assertEquals("familysearch.yandex.ru", SafeSearch.target("yandex.com"))
         assertEquals("familysearch.yandex.ru", SafeSearch.target("ya.ru"))
+        assertEquals("safesearch.brave.com", SafeSearch.target("search.brave.com"))
+        assertEquals("strict-safe-search.ecosia.org", SafeSearch.target("www.ecosia.org"))
+    }
+
+    @Test
+    fun enginesThatCannotBeForcedAreBlocked() {
+        for (n in listOf("startpage.com", "www.startpage.com", "www.qwant.com", "images.search.yahoo.com", "mx.images.search.yahoo.com", "es.video.search.yahoo.com"))
+            assertTrue(n, DnsFilter.isBlocked(n))
+        for (n in listOf("search.yahoo.com", "mail.yahoo.com", "mx.yahoo.com", "search.brave.com", "brave.com", "www.ecosia.org", "duckduckgo.com"))
+            assertFalse(n, DnsFilter.isBlocked(n))
+    }
+
+    @Test
+    fun imagePagesOfEnginesThatOnlyTheVpnForcesAreClosed() {
+        for (u in listOf("search.brave.com/images?q=playa", "https://search.brave.com/videos?q=x&source=web", "https://www.ecosia.org/images?q=playa", "ecosia.org/videos"))
+            assertTrue(u, ContentRules.urlLooksBlocked(u))
+        for (u in listOf("search.brave.com/search?q=imagenes+de+playa", "www.ecosia.org/search?q=images", "https://brave.com/images", "example.com/images", "search.brave.com", "notecosia.org/images"))
+            assertFalse(u, ContentRules.urlLooksBlocked(u))
+    }
+
+    @Test
+    fun mirrorsOfXAreBlockedLikeX() {
+        for (n in listOf("xcancel.com", "nitter.net", "nitter.cualquiera.org", "www.twstalker.com", "fxtwitter.com", "d.vxtwitter.com"))
+            assertTrue(n, DnsFilter.isBlocked(n))
+        for (n in listOf("knitter.com", "cancel.com", "hide.men", "twitch.tv")) assertFalse(n, DnsFilter.isBlocked(n))
     }
 
     @Test

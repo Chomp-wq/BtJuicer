@@ -34,7 +34,7 @@ object DnsFilter {
     private val blockedTlds = setOf("xxx", "porn", "sex", "adult")
 
     private val blockedDomains = hashSetOf(
-        "xvideos.com", "xvideos2.com", "xvideos-cdn.com", "xnxx.com", "xnxx-cdn.com",
+        "pornhub.com", "youporn.com", "xvideos.com", "xvideos2.com", "xvideos-cdn.com", "xnxx.com", "xnxx-cdn.com",
         "xhamster.com", "xhamster2.com", "xhamster3.com", "xhcdn.com", "xhpingcdn.com",
         "redtube.com", "rdtcdn.com", "ypncdn.com", "phncdn.com", "brazzers.com",
         "bangbros.com", "chaturbate.com", "stripchat.com", "livejasmin.com", "onlyfans.com",
@@ -58,6 +58,9 @@ object DnsFilter {
         "bellesa.co", "ashemaletube.com", "boyfriendtv.com", "justfor.fans", "scrolller.com",
         "fanvue.com", "loyalfans.com", "poringa.net", "petardas.com", "muyzorras.com",
         "cerdas.com", "mileroticos.com", "skokka.com",
+        // Los que alguno de los resolutores familiares no tiene catalogados (comprobado en enero de 2027).
+        "candy.ai", "crushon.ai", "spicychat.ai", "janitorai.com", "bunkrr.su", "sexoservidoras.com",
+        "divasplay.com", "photoacompanantes.com", "chatroulette.com", "dirtyroulette.com", "shagle.com", "coomeet.com",
     )
 
     /**
@@ -70,16 +73,34 @@ object DnsFilter {
         "pscp.tv", "periscope.tv", "vine.co",
     )
 
+    /** Webs que enseñan lo que hay en X sin pasar por X. Los nitter de otros dominios caen por la palabra. */
+    private val xMirrors = hashSetOf(
+        "xcancel.com", "nitter.net", "nitter.space", "nitter.poast.org", "nitter.privacydev.net", "nitter.tiekoetter.com",
+        "lightbrd.com", "twstalker.com", "sotwe.com", "twiman.net", "twitter-viewer.com", "twitterwebviewer.com", "x-viewer.com",
+        "fxtwitter.com", "fixupx.com", "vxtwitter.com", "fixvx.com", "twivideo.net", "twidouga.net", "monsnode.com",
+    )
+
     /** Webs que abren otras webs desde su servidor: el teléfono sólo ve el nombre de ellas. */
     val webProxies: Set<String> = hashSetOf(
         "croxyproxy.com", "croxyproxy.net", "croxyproxy.rocks", "croxy.net", "croxy.org", "proxysite.com",
         "blockaway.net", "proxyium.com", "kproxy.com", "hidester.com", "4everproxy.com", "genmirror.com",
+        "croxyproxy.cc", "croxyproxy.pw", "croxyproxy.click", "proxyorb.com", "turbohide.com", "weboproxy.com",
+        "onlineproxy.eu", "zalmos.com", "filterbypass.me", "siteunblocked.info", "youtubeunblocked.live",
+        "holyubofficial.net", "interstellar.lol", "hidemyass.com", "hide.me", "vpnbook.com",
     )
+
+    /**
+     * Todos los sitios de estas listas, para dárselos a los navegadores que aceptan una: con Wi-Fi
+     * filtra el resolutor, que no tiene por qué conocerlos. Ordenados, para poder comparar.
+     */
+    val listed: List<String> by lazy {
+        (blockedDomains + socialBlocked + xMirrors + webProxies + SafeSearch.unsafeEngines).sorted()
+    }
 
     /** Palabras sueltas (separadas por . o -) que sólo aparecen en sitios para adultos. */
     private val blockedTokens = setOf(
         "sex", "sexo", "xxx", "porno", "nude", "nudes", "nsfw", "milf", "camgirls", "sexcams",
-        "erotic", "erotica", "erotico", "eroticos",
+        "erotic", "erotica", "erotico", "eroticos", "nitter",
     )
 
     /** Fragmentos que, estén donde estén dentro del nombre, delatan el sitio. */
@@ -151,7 +172,7 @@ object DnsFilter {
         if (matches(name, allowed) || matches(name, ownResolvers)) return false
         if (matches(name, extra)) return true
         if (matches(name, blockedDomains)) return true
-        if (matches(name, socialBlocked)) return true
+        if (matches(name, socialBlocked) || matches(name, xMirrors) || matches(name, SafeSearch.unsafeEngines)) return true
         if (matches(name, encryptedDns) || matches(name, webProxies)) return true
         if (name.substringAfterLast('.') in blockedTlds) return true
         val tokens = name.split('.', '-')

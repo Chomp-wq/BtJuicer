@@ -38,6 +38,11 @@ class ServerStats(
         s.misses = 0
     }
 
+    /** [addr] contestó, pero no se sabe en cuánto: sólo se olvidan sus pérdidas. */
+    fun alive(addr: InetSocketAddress) {
+        map[addr]?.misses = 0
+    }
+
     /** A [addr] se le preguntó y no contestó a tiempo. */
     fun missed(addr: InetSocketAddress) {
         val s = map[addr] ?: return

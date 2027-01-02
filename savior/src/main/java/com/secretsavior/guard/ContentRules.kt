@@ -1,6 +1,7 @@
 package com.secretsavior.guard
 
 import com.secretsavior.vpn.DnsFilter
+import com.secretsavior.vpn.SafeSearch
 import java.net.URLDecoder
 import java.text.Normalizer
 
@@ -53,7 +54,7 @@ object ContentRules {
         val host = if (t.any { it.isWhitespace() }) null else hostOf(t)
         if (host != null && DnsFilter.isAllowlisted(host)) return false
         if (isExplicit(decoded(t), inBrowser = true)) return true
-        return host != null && DnsFilter.isBlocked(host)
+        return host != null && (DnsFilter.isBlocked(host) || SafeSearch.isUnsafePage(host, t.substringAfter("://").substringAfter('/', "")))
     }
 
     /** Lo escrito es la dirección de un sitio bloqueado, y nada más. */

@@ -31,8 +31,11 @@ las corta sin avisar. Medido en un Android 13 emulado con 80 ms de retraso:
 
 | Con datos móviles | DNS privado de Android | VPN de la app |
 |---|---|---|
-| La conexión con el servidor muere en silencio | 55 s sin abrir nada | 6 s |
+| La conexión con el servidor muere en silencio | 55 s sin abrir nada | 1,4 s (6 s hasta la 5.1) |
 | La red no deja pasar el puerto 853 | 17 s hasta que la 5.0 cambiaba | nada |
+
+La VPN repite cada segundo lo que nadie contesta y, si no contesta nadie a nada, sigue por un puerto nuevo
+sin dejar de oír el viejo (`DnsForwarder.freshPath`).
 
 Además, si al DNS privado le falla la primera conexión, Android no vuelve a intentarlo hasta pasado un
 minuto, luego dos, cuatro... y enseña «La red móvil no tiene acceso a Internet». Sin permiso para usar la
@@ -51,9 +54,14 @@ VPN (en Básico puede faltar) los datos siguen con el DNS privado.
   sin decir nada. La app la prueba aparte y, si ahí sirve la reserva, la usa.
 
 Lo que bloquean Cloudflare y los demás son nombres de sitios. **X no es uno de ellos.** Por eso X se
-cierra de otra forma: su app no se abre (en Blindaje, ni aparece) y su web se cierra en los navegadores.
-En Wi‑Fi, dentro del navegador interno de otra app (Instagram, la app de Google) la web de X puede
-abrirse; con datos móviles no, porque la VPN de la app sí la tiene en su lista.
+cierra de otra forma: su app no se abre (en Blindaje, ni aparece) y su web se cierra en los navegadores,
+igual que las webs que la copian (nitter, xcancel...). Dentro de otras apps (Instagram, Telegram, la app de
+Google) la cierra la VPN con datos móviles y, en Wi‑Fi, el Blindaje: WebView obedece una lista de sitios
+prohibidos por app (`OwnerPolicy.KEY_WEBVIEW_BLOCKLIST`). En Básico con Wi‑Fi ahí puede abrirse.
+
+**Buscadores.** Los tres proveedores fuerzan la búsqueda segura en Google, Bing, DuckDuckGo y Yandex. Cloudflare
+no lo hace con Brave ni Ecosia: la VPN sí, y en los navegadores se cierran sus páginas de imágenes y vídeos.
+Startpage, Qwant y las imágenes de Yahoo no dejan forzarla a nadie, así que se bloquean.
 
 ## El guardián
 
@@ -75,6 +83,7 @@ ellas. En Básico, además, Ajustes, el instalador y la app de seguridad del fab
 Con `dpm set-device-owner`, Android impide desinstalar la app, forzar su detención, borrar sus datos,
 arrancar en modo seguro, crear otros usuarios, restablecer la red y cambiar el DNS privado o la VPN. Chrome
 recibe además la lista de sitios bloqueados, la búsqueda segura y la orden de no usar otro DNS ni un proxy.
+Las apps que abren páginas por dentro reciben la misma lista; una que no use el WebView de Android no la lee.
 
 Android sólo acepta una propietaria en un teléfono «sin configurar» y sin cuentas. `provision/ShellMain.kt`
 corre con la identidad `shell` de ADB, marca el teléfono como sin configurar durante un instante, la nombra
