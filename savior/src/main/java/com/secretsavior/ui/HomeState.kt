@@ -2,6 +2,7 @@ package com.secretsavior.ui
 
 import com.secretsavior.filter.FilterState
 import com.secretsavior.filter.Provider
+import com.secretsavior.filter.SpeedVerdict
 import com.secretsavior.guard.Tier
 
 /** Lo que la interfaz sabe del teléfono, ya leído (ver Phone.kt). Aquí no hay Android: todo se prueba con JUnit. */
@@ -125,4 +126,17 @@ private const val DAY_MS = 24L * 60 * 60 * 1000
 fun canSwitch(now: Long, changedAt: Long, f: Facts): Boolean {
     val failing = f.filter is FilterState.NetworkBlocks || f.filter is FilterState.Off || (f.filter as? FilterState.On)?.verified == false
     return !f.locked || failing || now - changedAt !in 0 until DAY_MS
+}
+
+fun speedText(v: SpeedVerdict): String = when (v) {
+    SpeedVerdict.NoNetwork -> "No hay internet ahora mismo, tampoco sin filtro. Es la red."
+    is SpeedVerdict.Down -> if (v.better == null) "Esta red no deja pasar los filtros cifrados, así que no se pueden comparar. Si va lento, prueba con otra red."
+    else "Tu filtro no contesta en esta red, y ${v.better.label} sí."
+    is SpeedVerdict.Switch -> "Aquí ${v.better.label} va mejor: cada sitio abre ${v.gain} ms antes."
+    is SpeedVerdict.Keep -> when {
+        v.slowNetwork -> "Lo lento es la red: sin filtro tardaría casi lo mismo. Prueba a acercarte al módem o a apagar y encender los datos."
+        v.extra == null -> "Tu filtro es el más rápido aquí."
+        v.extra < 15 -> "El filtro no te frena: sin él, los sitios abrirían igual de rápido."
+        else -> "Tu filtro es el mejor para esta red. Añade ${v.extra} ms, sólo la primera vez que se abre cada sitio."
+    }
 }

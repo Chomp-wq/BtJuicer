@@ -37,6 +37,21 @@ las corta sin avisar. Medido en un Android 13 emulado con 80 ms de retraso:
 La VPN repite cada segundo lo que nadie contesta y, si no contesta nadie a nada, sigue por un puerto nuevo
 sin dejar de oír el viejo (`DnsForwarder.freshPath`).
 
+- **Sin esperar a la red por lo que acaba de caducar.** Las direcciones duran uno o dos minutos, y Android
+  guarda las suyas ese mismo tiempo. La VPN contesta al momento con la recién caducada (entre uno y cinco
+  minutos) y pide la nueva por detrás. Vale también para «este sitio no tiene IPv6»: Android espera a las
+  dos respuestas. Un «no existe» no se reutiliza.
+- **Redes que contestan ellas.** Algunas se quedan con las consultas (puerto 53) y las contestan sin filtrar,
+  vayan a quien vayan. Ahí sólo bloqueaba la lista propia. Al entrar en cada red, la app pregunta por un
+  nombre que Cloudflare Familia bloquea siempre; si llega con una dirección, en esa red lo pide todo cifrado
+  (`DnsForwarder.checkPath`). Si además la red no deja cifrar por el puerto 853, sigue con la lista propia y
+  **Detalles** lo dice. Por el 443 (DNS sobre HTTPS) no se intenta todavía.
+- **El filtro elegido vale también para la VPN**, y cambiarlo no corta las conexiones.
+
+**Más → Internet va lento** mide cuánto tarda en abrirse un sitio con cada filtro y sin ninguno, y dice si lo
+lento es el filtro o la red (`filter/SpeedTest.kt`). Sólo al tocar el botón: pregunta por siete sitios
+conocidos a cada filtro y al DNS de la red.
+
 Además, si al DNS privado le falla la primera conexión, Android no vuelve a intentarlo hasta pasado un
 minuto, luego dos, cuatro... y enseña «La red móvil no tiene acceso a Internet». Sin permiso para usar la
 VPN (en Básico puede faltar) los datos siguen con el DNS privado.

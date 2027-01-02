@@ -21,6 +21,11 @@ package com.secretsavior.vpn
  *   mayúsculas, 0x20) y se descuenta de cada TTL lo que lleva guardada, para que el cliente no
  *   la cachee más tiempo del debido. Una respuesta caducada lleva [staleTtlSec] en todos sus
  *   TTL: lo justo para que la app reintente pronto y ya encuentre la renovada.
+ * - Recién caducada ([Hit.recent]) se puede usar ya: la caché de Android está delante de ésta y
+ *   guarda lo mismo el mismo tiempo, así que aquí casi sólo llega lo que acaba de caducar. Sin este
+ *   margen cada conexión a un sitio en uso esperaba a la red una vez por minuto. Una CDN no retira
+ *   una dirección en el segundo en que caduca; pasado el margen ya no se da por buena.
+ * - Un «no existe» no se reutiliza caducado; un «existe pero sin IPv6», sólo en ese margen.
  * - El pseudo-registro OPT (tipo 41) lleva en su "TTL" las banderas y la versión de EDNS: nunca
  *   se toca.
  *
@@ -32,20 +37,24 @@ class DnsCache(
     private val maxEntries: Int = 2048,
     private val maxStaleMs: Long = 3 * 60 * 60 * 1000L,
     private val staleTtlSec: Int = 10,
+    /** El margen de las recién caducadas: esto, o su propio TTL si es mayor (hasta [GRACE_MAX_MS]). 0 = ninguno. */
+    private val graceMs: Long = GRACE_MS,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
 
     /**
      * Lo que devuelve [lookup]. [stale]: estaba caducada. [needsRefresh]: conviene renovarla ya
-     * (caducada, o a punto de caducar), y quien llama decide cómo.
+     * (caducada, o a punto de caducar), y quien llama decide cómo. [recent]: caducó hace muy poco.
      */
-    class Hit(val response: ByteArray, val stale: Boolean, val needsRefresh: Boolean)
+    class Hit(val response: ByteArray, val stale: Boolean, val needsRefresh: Boolean, val recent: Boolean = false)
 
     private class Entry(
         val response: ByteArray,
         val storedAt: Long,
         val ttlSec: Int,
         val negative: Boolean,
+        /** Existe pero sin esto: casi siempre, un sitio sin IPv6. */
+        val empty: Boolean,
         /** Dónde está cada campo TTL (4 bytes) que se reescribe; el OPT no está. */
         val ttlOffsets: IntArray,
         /** Fin de la pregunta dentro de [response]. */
@@ -76,10 +85,11 @@ class DnsCache(
      * sitios rotos. La caché de Android también es de cada red. Las más usadas se vuelven a pedir
      * enseguida, así que la primera página en la red nueva casi no lo nota.
      */
-    fun forget(n: Int): List<ByteArray> = synchronized(lock) {
-        val hottest = map.values.filter { it.hits > 0 && !it.negative }.sortedByDescending { it.hits }.take(n).map { it.query }
-        map.clear()
-        hottest
+    fun forget(n: Int): List<ByteArray> = synchronized(lock) { hottest(n).also { map.clear() } }
+
+    /** Las consultas de las [n] entradas más servidas, sin tocar nada. */
+    fun hottest(n: Int): List<ByteArray> = synchronized(lock) {
+        map.values.filter { it.hits > 0 && !it.negative }.sortedByDescending { it.hits }.take(n).map { it.query }
     }
 
     /** Entradas guardadas ahora mismo. */
@@ -126,9 +136,10 @@ class DnsCache(
                 val refresh = !e.negative && remaining < maxOf(ttlMs / 10, PREFETCH_MIN_MS)
                 return Hit(out, stale = false, needsRefresh = refresh)
             }
-            if (!e.negative && age - ttlMs < maxStaleMs) {
+            val grace = if (graceMs == 0L) 0L else maxOf(graceMs, ttlMs).coerceAtMost(GRACE_MAX_MS)
+            if (!e.negative && age - ttlMs < if (e.empty) grace else maxStaleMs) {
                 for (o in e.ttlOffsets) put32(out, o, staleTtlSec.toLong())
-                return Hit(out, stale = true, needsRefresh = true)
+                return Hit(out, stale = true, needsRefresh = true, recent = age - ttlMs < grace)
             }
             map.remove(key) // ya no sirve ni caducada
             return null
@@ -203,36 +214,42 @@ class DnsCache(
             pos = rdata + rdlen
         }
 
-        val negative = rcode == 3 || an == 0
-        val ttl: Long = if (negative) {
+        // Android pide A y AAAA y espera a las dos: un «no tiene IPv6» caducado frena igual que una
+        // dirección caducada, y medio México no tiene. Sin dirección A, en cambio, no hay sitio.
+        val empty = rcode == 0 && an == 0 && u16(r, questionEnd - 4) != DnsPacket.TYPE_A
+        val negative = rcode == 3 || (an == 0 && !empty)
+        val ttl: Long = if (negative || empty) {
             if (soaTtl >= 0) soaTtl.coerceIn(NEG_MIN_SEC, NEG_MAX_SEC) else NEG_DEFAULT_SEC
         } else {
             minAnswer.coerceAtMost(MAX_TTL_SEC)
         }
         if (ttl <= 0) return null
-        return Entry(r.copyOf(), clock(), ttl.toInt(), negative, offsets.toIntArray(), questionEnd, query.copyOf())
+        return Entry(r.copyOf(), clock(), ttl.toInt(), negative, empty, offsets.toIntArray(), questionEnd, query.copyOf())
     }
 
-    private companion object {
-        const val TYPE_SOA = 6
-        const val TYPE_OPT = 41
-        const val MAX_TTL_SEC = 86_400L
-        const val NEG_MIN_SEC = 5L
-        const val NEG_MAX_SEC = 300L
-        const val NEG_DEFAULT_SEC = 30L
+    companion object {
+        const val GRACE_MS = 60_000L
+        const val GRACE_MAX_MS = 5 * 60_000L
+
+        private const val TYPE_SOA = 6
+        private const val TYPE_OPT = 41
+        private const val MAX_TTL_SEC = 86_400L
+        private const val NEG_MIN_SEC = 5L
+        private const val NEG_MAX_SEC = 300L
+        private const val NEG_DEFAULT_SEC = 30L
 
         /** Con menos de esto de vida (o el 10 % del TTL, lo que sea más) se renueva antes de caducar. */
-        const val PREFETCH_MIN_MS = 3_000L
+        private const val PREFETCH_MIN_MS = 3_000L
 
-        fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
+        private fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
 
         /** Un TTL son 32 bits; si trae el bit alto puesto se trata como 0 (RFC 2181 §8). */
-        fun u32(b: ByteArray, o: Int): Long {
+        private fun u32(b: ByteArray, o: Int): Long {
             val v = (u16(b, o).toLong() shl 16) or u16(b, o + 2).toLong()
             return if (v > Int.MAX_VALUE) 0 else v
         }
 
-        fun put32(b: ByteArray, o: Int, v: Long) {
+        private fun put32(b: ByteArray, o: Int, v: Long) {
             b[o] = (v shr 24).toByte()
             b[o + 1] = (v shr 16).toByte()
             b[o + 2] = (v shr 8).toByte()

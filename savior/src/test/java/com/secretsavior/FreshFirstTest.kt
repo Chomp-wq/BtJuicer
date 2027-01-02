@@ -28,6 +28,9 @@ class FreshFirstTest {
             escalateAfterMs = 5_000, giveUpAfterMs = giveUp, staleFallbackMs = staleMs, warmUpCount = warm,
         ).also { closeables += it }
 
+    /** Con TTL de 30 s, caducada hace más del margen de las recientes. */
+    private val OLD = 30_000 + DnsCache.GRACE_MS
+
     private class Answer(val response: ByteArray?, val ms: Long)
 
     private fun ask(f: DnsForwarder, name: String, id: Int = 1, timeoutMs: Long = 20_000): Answer {
@@ -55,7 +58,7 @@ class FreshFirstTest {
         var clock = 0L
         val f = fwd(s, DnsCache(clock = { clock }))
         assertEquals("1.1.1.1", ipOfAnswer(ask(f, "example.com").response!!))
-        clock += 60_000 // caducada hace 30 s
+        clock += OLD // caducada hace rato
         s.ip = byteArrayOf(2, 2, 2, 2)
         s.delayMs = 300
         val a = ask(f, "example.com", id = 2)
@@ -66,12 +69,47 @@ class FreshFirstTest {
     }
 
     @Test
+    fun aJustExpiredEntryIsAnsweredAtOnceAndRefreshed() {
+        val s = srv()
+        var clock = 0L
+        val f = fwd(s, DnsCache(clock = { clock }))
+        ask(f, "example.com")
+        clock += 30_000 + DnsCache.GRACE_MS - 1
+        s.ip = byteArrayOf(2, 2, 2, 2)
+        s.delayMs = 1_500
+        val a = ask(f, "example.com", id = 2)
+        assertEquals("1.1.1.1", ipOfAnswer(a.response!!))
+        assertEquals("poco TTL: la app pregunta pronto y ya está la nueva", 10, ttlOf(a.response))
+        assertTrue("no esperó a la red: ${a.ms} ms", a.ms < 1_000)
+        assertEquals("cuenta como contestada al momento", 1, f.cacheHits)
+        waitFor { s.received.get() == 2 }
+        waitFor { ipOfAnswer(ask(f, "example.com", id = 3).response!!) == "2.2.2.2" }
+        assertEquals("una sola renovación", 2, s.received.get())
+    }
+
+    @Test
+    fun theNextForwarderStartsWithWhatWasUsedMost() {
+        val s = srv(ttl = 300)
+        val f = fwd(s, DnsCache())
+        repeat(3) { ask(f, "hot.example", id = 20 + it) }
+        ask(f, "cold.example", id = 40)
+        val hot = f.hottest()
+        f.close()
+        val g = fwd(s, DnsCache())
+        g.warm(hot)
+        waitFor { s.received.get() == 3 }
+        assertEquals("hot.example", s.names.last())
+        s.silent = true
+        assertEquals("ya está en la caché", "1.1.1.1", ipOfAnswer(ask(g, "hot.example", id = 50).response!!))
+    }
+
+    @Test
     fun ifTheNetworkIsSlowTheStaleOneIsServedAfterTheFallbackTimeout() {
         val s = srv()
         var clock = 0L
         val f = fwd(s, DnsCache(clock = { clock }), staleMs = 150, giveUp = 15_000)
         assertEquals("1.1.1.1", ipOfAnswer(ask(f, "example.com").response!!))
-        clock += 60_000
+        clock += OLD
         s.ip = byteArrayOf(2, 2, 2, 2)
         s.delayMs = 3_000 // la red tarda mucho más que la espera por la caducada
         val a = ask(f, "example.com", id = 3)
@@ -100,7 +138,7 @@ class FreshFirstTest {
         var clock = 0L
         val f = fwd(s, DnsCache(clock = { clock }), staleMs = 30_000, giveUp = 400)
         ask(f, "example.com")
-        clock += 60_000
+        clock += OLD
         s.silent = true
         val a = ask(f, "example.com", id = 5)
         assertNotNull("sin la caducada habría sido null (SERVFAIL)", a.response)
@@ -114,7 +152,7 @@ class FreshFirstTest {
         var clock = 0L
         val f = fwd(s, DnsCache(clock = { clock }), staleMs = 15_000)
         ask(f, "example.com")
-        clock += 60_000
+        clock += OLD
         s.servfail = true
         val a = ask(f, "example.com", id = 6)
         assertEquals("1.1.1.1", ipOfAnswer(a.response!!))
@@ -172,7 +210,7 @@ class FreshFirstTest {
         assertNull(ask(f, "fresh.example", id = 11).response)
         s.silent = false
         ask(f, "old.example")
-        clock += 60_000
+        clock += OLD
         s.silent = true
         f.onNetworkChanged() // ni lo caducado
         assertNull(ask(f, "old.example", id = 12).response)
@@ -184,7 +222,7 @@ class FreshFirstTest {
         var clock = 0L
         val f = fwd(s, DnsCache(clock = { clock }), giveUp = 300, staleMs = 100)
         ask(f, "example.com")
-        clock += 60_000
+        clock += OLD
         s.silent = true
         ask(f, "example.com", id = 12)
         assertEquals("sólo cuenta la caducada que se sirvió de verdad", 1, f.cacheHits)

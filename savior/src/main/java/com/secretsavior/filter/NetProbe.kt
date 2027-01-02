@@ -85,7 +85,6 @@ class NetProbe(
         val id = ThreadLocalRandom.current().nextInt(0x10000)
         query[0] = (id shr 8).toByte()
         query[1] = id.toByte()
-        val question = DnsPacket.parseQuestion(query) ?: return false
         DatagramSocket().use { s ->
             open += s
             bindUdp(s)
@@ -100,9 +99,7 @@ class NetProbe(
                         val r = buf.copyOf(p.length)
                         if (r.size < 12 || r[0] != query[0] || r[1] != query[1]) continue
                         if (DnsPacket.questionKey(r) != DnsPacket.questionKey(query)) continue
-                        // Un bloqueo contesta 0.0.0.0, «no existe» o vacío: eso no es resolver.
-                        val answer = DnsPacket.retarget(query, question, r) ?: continue
-                        if (answer.size > question.end && answer.takeLast(4).any { it != 0.toByte() }) return true
+                        if (DnsPacket.givesAddress(query, r)) return true
                     }
                 } catch (e: SocketTimeoutException) {
                     // otra vuelta

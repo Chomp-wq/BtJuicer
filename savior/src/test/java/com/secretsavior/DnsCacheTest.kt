@@ -249,9 +249,9 @@ class DnsCacheTest {
         val c = cache()
         c.store(query("example.com", type = 28), response("example.com", emptyList(), type = 28))
         now += 29_000
-        assertNotNull(c.lookup(query("example.com", type = 28)))
+        assertFalse(c.lookup(query("example.com", type = 28))!!.stale)
         now += 2_000
-        assertNull(c.lookup(query("example.com", type = 28)))
+        assertTrue(c.lookup(query("example.com", type = 28))!!.stale)
     }
 
     @Test
@@ -367,5 +367,40 @@ class DnsCacheTest {
         c.store(query("gone.com"), response("gone.com", answers = emptyList(), authority = listOf(soa(60, 60)), rcode = 3))
         repeat(3) { c.lookup(query("gone.com")) }
         assertTrue(c.forget(5).isEmpty())
+    }
+
+    @Test
+    fun howLongAnExpiredAnswerCountsAsRecent() {
+        // TTL corto: un minuto. TTL largo: lo que duraba, hasta cinco.
+        for ((ttl, grace) in listOf(20 to 60_000L, 120 to 120_000L, 3_600 to 300_000L)) {
+            val t0 = now
+            val c = cache()
+            c.store(query("a.example.com"), response("a.example.com", listOf(a(ttl.toLong()))))
+            now = t0 + ttl * 1000L
+            assertTrue("TTL $ttl, al caducar", c.lookup(query("a.example.com"))!!.recent)
+            now += grace - 1
+            assertTrue("TTL $ttl, al final del margen", c.lookup(query("a.example.com"))!!.recent)
+            now += 1
+            val late = c.lookup(query("a.example.com"))!!
+            assertFalse("TTL $ttl, pasado el margen", late.recent)
+            assertTrue(late.stale)
+        }
+    }
+
+    @Test
+    fun aSiteWithoutIpv6CountsAsRecentToo() {
+        val c = cache()
+        val q = query("a.example.com", type = 28)
+        c.store(q, response("a.example.com", emptyList(), type = 28))
+        now += 29_000
+        assertTrue("a punto de caducar se renueva", c.lookup(q)!!.needsRefresh)
+        now += 1_000 + DnsCache.GRACE_MS - 1
+        assertTrue(c.lookup(q)!!.recent)
+        now += 1
+        assertNull("pasado el margen no vale ni de reserva", c.lookup(q))
+        // Sin dirección IPv4 es «no hay sitio»: eso sí se pregunta siempre.
+        c.store(query("b.example.com"), response("b.example.com", emptyList()))
+        now += 30_000
+        assertNull(c.lookup(query("b.example.com")))
     }
 }

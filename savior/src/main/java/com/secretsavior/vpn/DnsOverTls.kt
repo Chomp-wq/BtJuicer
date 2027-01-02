@@ -239,7 +239,9 @@ class TlsDotTransport(
     companion object {
         const val QUEUE = 64
         const val IDLE_MS = 60_000L
-        const val RETRY_MS = 5_000L
+
+        /** Poco: al volver la cobertura, lo que quede de esta espera es tiempo sin internet. */
+        const val RETRY_MS = 1_000L
         const val CONNECT_MS = 2_500
         const val HANDSHAKE_MS = 3_000
 

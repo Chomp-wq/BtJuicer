@@ -48,6 +48,10 @@ class Srv(
 
     @Volatile
     var ip = byteArrayOf(1, 1, 1, 1)
+
+    /** Otra dirección según el nombre; null = [ip]. */
+    @Volatile
+    var ipFor: (String) -> ByteArray? = { null }
     private val delayer = Executors.newSingleThreadScheduledExecutor()
 
     init {
@@ -84,7 +88,7 @@ class Srv(
         out.write(query, 12, end - 12)
         out.write(byteArrayOf(0xC0.toByte(), 0x0C, 0, 1, 0, 1))
         out.write(byteArrayOf((ttl shr 24).toByte(), (ttl shr 16).toByte(), (ttl shr 8).toByte(), ttl.toByte(), 0, 4))
-        out.write(ip)
+        out.write(ipFor(DnsPacket.parseQuestion(query)!!.name) ?: ip)
         return out.toByteArray()
     }
 
@@ -99,6 +103,10 @@ class FakeDot(
     private val onMessage: (ByteArray, InetSocketAddress) -> Unit,
     @Volatile var delayMs: Long = 0,
     @Volatile var accepting: Boolean = true,
+    /** Acepta las consultas y no contesta: la conexión murió o no hay cobertura. */
+    @Volatile var silent: Boolean = false,
+    /** Otra dirección según el nombre; null = 9.9.9.9. */
+    val ipFor: (String) -> ByteArray? = { null },
 ) : DotTransport {
     override val servers = listOf(InetSocketAddress(InetAddress.getLoopbackAddress(), 853))
     val sent = AtomicInteger()
@@ -108,6 +116,7 @@ class FakeDot(
     override fun send(query: ByteArray): Boolean {
         if (!accepting) return false
         sent.incrementAndGet()
+        if (silent) return true
         val q = query.copyOf()
         ex.schedule({
             val end = DnsPacket.parseQuestion(q)!!.end
@@ -115,7 +124,8 @@ class FakeDot(
             out.write(q, 0, 2)
             out.write(byteArrayOf(0x81.toByte(), 0x80.toByte(), 0, 1, 0, 1, 0, 0, 0, 0))
             out.write(q, 12, end - 12)
-            out.write(byteArrayOf(0xC0.toByte(), 0x0C, 0, 1, 0, 1, 0, 0, 1, 0x2C, 0, 4, 9, 9, 9, 9))
+            out.write(byteArrayOf(0xC0.toByte(), 0x0C, 0, 1, 0, 1, 0, 0, 1, 0x2C, 0, 4))
+            out.write(ipFor(DnsPacket.parseQuestion(q)!!.name) ?: byteArrayOf(9, 9, 9, 9))
             runCatching { onMessage(out.toByteArray(), servers[0]) }
         }, delayMs, TimeUnit.MILLISECONDS)
         return true

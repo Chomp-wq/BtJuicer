@@ -139,8 +139,14 @@ object FilterKeeper {
     fun prefer(c: Context, p: Provider) {
         Store.setProvider(c, p.name)
         start(c)
-        handler.post { safely("cambiar de proveedor") { machine.prefer(p) } }
+        handler.post {
+            safely("cambiar de proveedor") { machine.prefer(p) }
+            safely("cambiar de proveedor en la VPN") { SaviorVpnService.usePreferred() }
+        }
     }
+
+    /** La red por la que sale el teléfono, por debajo de nuestra VPN. Para [SpeedMeter]. */
+    internal val current: Network? get() = network
 
     /** La VPN arrancó o paró. */
     internal fun vpnChanged() = poke()
@@ -160,6 +166,7 @@ object FilterKeeper {
     // --- Todo lo de abajo, sólo en el hilo propio -------------------------------------------
 
     private val machine = FilterMachine(World)
+    @Volatile
     private var network: Network? = null
     private var net: Net? = null
 
@@ -403,7 +410,7 @@ object FilterKeeper {
                 { n.getAllByName(UUID.randomUUID().toString().take(8) + "-dnsotls-ds.metric.gstatic.com").isNotEmpty() }
             }
             Thread({
-                val r = safelyOr("prueba de red", Probe()) { probeFor(n).run(dns, SaviorVpnService.PRIMARY + SaviorVpnService.FALLBACK, system) }
+                val r = safelyOr("prueba de red", Probe()) { probeFor(n).run(dns, SaviorVpnService.providers(c).toList().flatMap(SaviorVpnService::dns), system) }
                 Log.i(TAG, "filtro: la red $n da $r")
                 handler.post { safely("resultado de la prueba") { done(r) } }
             }, "savior-probe").apply { isDaemon = true }.start()

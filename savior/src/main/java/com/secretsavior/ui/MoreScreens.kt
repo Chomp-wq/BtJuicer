@@ -18,6 +18,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.secretsavior.data.Store
 import com.secretsavior.filter.FilterState
 import com.secretsavior.filter.Provider
+import com.secretsavior.filter.Speed
+import com.secretsavior.filter.SpeedMeter
+import com.secretsavior.filter.SpeedVerdict
 import com.secretsavior.guard.Tier
 import com.secretsavior.guard.safelyOr
 import com.secretsavior.update.UpdateState
@@ -29,6 +32,7 @@ import java.text.DateFormat
 fun MoreScreen(f: Facts, back: () -> Unit, open: (Route) -> Unit, upgrade: () -> Unit) = Screen("Más", back) {
     Soft("Mi razón y mi contacto") { open(Route.REASON) }
     Soft("Una página normal no abre") { open(Route.PROVIDER) }
+    Soft("Internet va lento") { open(Route.SPEED) }
     Soft("Bloquear otro sitio") { open(Route.SITE) }
     if (!f.owner) Soft("Subir a Blindaje", onClick = upgrade)
     Soft("Actualizar la app") { open(Route.UPDATE) }
@@ -58,11 +62,6 @@ fun ReasonFields(onReason: (String) -> Unit = {}) {
 
 @Composable
 fun ProviderScreen(f: Facts, a: Actions, back: () -> Unit, improve: () -> Unit, byHand: () -> Unit) = Screen("Una página normal no abre", back) {
-    if (f.filter is FilterState.OnVpn) {
-        Text("Ahora el filtro va por la VPN de la app, y ahí no se puede elegir otro." + if (f.filter.mobile) " Con Wi‑Fi sí." else "")
-        if (f.dnsSupported && !f.setsDns) Big("Cambiar al filtro nuevo", onClick = improve)
-        return@Screen
-    }
     if (f.locked && !f.setsDns && (f.filter as? FilterState.On)?.verified == true) {
         // Habría que abrirle «DNS privado» con el filtro andando, y ahí se puede poner cualquier cosa.
         Text("El filtro funciona y la app ya está cerrada: a mano no se cambia. Con Blindaje, la app lo cambia sola.")
@@ -87,10 +86,46 @@ fun ProviderScreen(f: Facts, a: Actions, back: () -> Unit, improve: () -> Unit, 
     Big("Cambiar", can && choice != current) {
         a.switchFilter(choice)
         refreshFacts()
-        // Sin permiso para escribir el ajuste sólo queda recordado: falta pegarlo a mano.
-        if (f.setsDns) back() else byHand()
+        // Sin permiso para escribir el ajuste sólo queda recordado: falta pegarlo a mano. A la VPN le vale.
+        if (f.setsDns || f.filter is FilterState.OnVpn) back() else byHand()
     }
     Small(if (can) "Puedes cambiarlo una vez al día." else "Ya lo cambiaste hoy. Mañana puedes probar otro.")
+    if (f.filter is FilterState.OnVpn && f.dnsSupported && !f.setsDns) Soft("Cambiar al filtro nuevo", onClick = improve)
+}
+
+/** ¿Es el filtro o es la red? Con números, y con el cambio a mano si otro filtro va mejor aquí. */
+@Composable
+fun SpeedScreen(f: Facts, a: Actions, back: () -> Unit, change: () -> Unit) = Screen("Internet va lento", back) {
+    val c = LocalContext.current
+    DisposableEffect(Unit) { onDispose { SpeedMeter.forget() } }
+    val s by SpeedMeter.state.collectAsStateWithLifecycle()
+    Text("Mide cuánto tarda en abrirse un sitio con cada filtro y sin ninguno, en la red que usas ahora. Tarda unos segundos.")
+    Big(if (s.running) "Midiendo…" else "Medir ahora", !s.running) { SpeedMeter.start(c) }
+    s.verdict?.let { v ->
+        Callout(speedText(v), if (v is SpeedVerdict.Keep && !v.slowNetwork) Tone.OK else Tone.WARN)
+        val better = (v as? SpeedVerdict.Switch)?.better ?: (v as? SpeedVerdict.Down)?.better
+        if (better != null) {
+            // A mano no se cambia desde aquí: la pantalla de elegir filtro explica cómo, y cuándo no se puede.
+            val direct = (f.setsDns || f.filter is FilterState.OnVpn) && canSwitch(System.currentTimeMillis(), Store.providerChangedAt(c), f)
+            Big("Cambiar a ${better.label}") {
+                if (direct) {
+                    a.switchFilter(better)
+                    refreshFacts()
+                    back()
+                } else change()
+            }
+        }
+    }
+    if (s.filters.isNotEmpty() || s.plain != null) Panel {
+        for ((p, v) in s.filters) Column { Small(p.label + if (p == f.preferred) " · el de ahora" else ""); Text(speedLine(v)) }
+        s.plain?.let { Column { Small("Sin filtro, con el DNS de esta red"); Text(speedLine(it)) } }
+    }
+}
+
+private fun speedLine(s: Speed): String = when {
+    s.answer == null -> "no contesta en esta red"
+    s.reach == null -> "contesta en ${s.answer} ms, pero no se llega a los sitios"
+    else -> "${s.answer + s.reach} ms (contesta en ${s.answer} y llega al sitio en ${s.reach})"
 }
 
 @Composable
@@ -166,10 +201,15 @@ fun DetailsScreen(f: Facts, a: Actions, back: () -> Unit) = Screen("Detalles", b
         is FilterState.NetworkBlocks -> "${s.provider.label}, pero esta red bloquea el puerto 853"
     }
     fun yes(b: Boolean) = if (b) "sí" else "no"
+    val health = SaviorVpnService.dnsHealth
     Panel {
         for ((k, v) in listOfNotNull(
             "Filtro" to filter,
-            SaviorVpnService.dnsHealth?.let { "Lo que tarda en contestar" to "${it.averageMs} ms" },
+            health?.let { h -> "Lo que tarda en contestar" to "${h.averageMs} ms" + (h.cachePercent?.let { " · $it % al momento" } ?: "") },
+            health?.takeIf { it.intercepted || it.tampered }?.let {
+                "Esta red" to if (it.intercepted) "contesta ella las consultas de nombres, sin filtrar: la app las pide cifradas"
+                else "contesta ella las consultas de nombres y no deja cifrarlas: aquí sólo se bloquea la lista de la app"
+            },
             "Guardián encendido" to yes(f.guard),
             "Seguro contra desinstalar" to yes(f.admin),
             "Blindaje" to if (f.tier == Tier.OWNER) "sí" else if (f.owner) "a medias: Android no impide forzar su cierre" else "no",

@@ -134,27 +134,7 @@ class SaviorVpnService : VpnService() {
             stopSelf()
             return
         }
-        val fwd = try {
-            val prio = { try { Process.setThreadPriority(Process.THREAD_PRIORITY_FOREGROUND) } catch (e: Exception) { } }
-            DnsForwarder(
-                PRIMARY, FALLBACK,
-                protect = { protect(it) },
-                protectTcp = { protect(it) },
-                // El receptor es quien entrega cada respuesta: que no pierda la CPU frente a segundo plano.
-                onThreadStart = prio,
-                onStall = {
-                    if (revalidateGate.tryAcquire()) {
-                        Store.note(this, "La red dejó de contestar")
-                        FilterKeeper.revalidate()
-                    }
-                },
-                // UDP/53 bloqueado o interceptado en esta red: DNS sobre TLS a los mismos resolutores con filtro.
-                dot = { onMessage -> TlsDotTransport(DOT, TlsDotTransport.tls { protect(it) }, onMessage, prio) },
-            )
-        } catch (e: Throwable) {
-            Log.w(TAG, "reenviador", e)
-            null
-        }
+        val fwd = newForwarder()
         if (fwd == null) {
             // Un túnel sin reenviador se tragaría todas las consultas y el teléfono se quedaría sin
             // DNS con la VPN "activa". Mejor no levantarlo y reintentar más tarde.
@@ -168,6 +148,8 @@ class SaviorVpnService : VpnService() {
             return
         }
         forwarder = fwd
+        // La caché de Android para este túnel también empieza vacía: que lo de siempre ya esté pedido.
+        fwd.warm(hot)
         dnsBytes = subnet.dnsBytes
         tun = pfd
         current = this
@@ -186,6 +168,43 @@ class SaviorVpnService : VpnService() {
         FilterKeeper.vpnChanged()
     }
 
+    private fun newForwarder(): DnsForwarder? = try {
+        val prio = { try { Process.setThreadPriority(Process.THREAD_PRIORITY_FOREGROUND) } catch (e: Exception) { } }
+        val (first, second) = providers(this)
+        DnsForwarder(
+            dns(first), dns(second),
+            protect = { protect(it) },
+            protectTcp = { protect(it) },
+            // El receptor es quien entrega cada respuesta: que no pierda la CPU frente a segundo plano.
+            onThreadStart = prio,
+            onStall = {
+                if (revalidateGate.tryAcquire()) {
+                    Store.note(this, "La red dejó de contestar")
+                    FilterKeeper.revalidate()
+                }
+            },
+            // UDP/53 bloqueado o interceptado en esta red: DNS sobre TLS a los mismos resolutores con filtro.
+            dot = { onMessage ->
+                TlsDotTransport(listOf(tls(first), tls(second)), TlsDotTransport.tls { protect(it) }, onMessage, prio)
+            },
+            canary = CANARY,
+        )
+    } catch (e: Throwable) {
+        Log.w(TAG, "reenviador", e)
+        null
+    }
+
+    /** El usuario eligió otro filtro: se cambia a quién se pregunta sin tocar el túnel, que cortaría las conexiones. */
+    @Synchronized
+    private fun swapForwarder() {
+        val old = forwarder ?: return
+        val new = newForwarder() ?: return
+        forwarder = new
+        new.warm(old.hottest())
+        // Lo que ya está preguntado aún se contesta: cerrarlo ahora dejaría a esas apps esperando.
+        Handler(Looper.getMainLooper()).postDelayed({ old.close() }, 5_000)
+    }
+
     /**
      * Cierra el túnel ya. Tiene que ser lo primero: mientras exista, el sistema mantiene enlazado
      * el servicio y stopSelf() por sí solo no lo para.
@@ -199,7 +218,10 @@ class SaviorVpnService : VpnService() {
         reader = null
         sweeper?.shutdownNow()
         sweeper = null
-        forwarder?.close()
+        forwarder?.let {
+            hot = it.hottest()
+            it.close()
+        }
         forwarder = null
         try {
             pfd?.close()
@@ -467,19 +489,27 @@ class SaviorVpnService : VpnService() {
         private const val REVALIDATE_GAP_MS = 60_000L
 
         /**
-         * Se pregunta a los dos mejores de [PRIMARY] y, si tardan, también a [FALLBACK] (ver
-         * [DnsForwarder]). Cloudflare tiene servidores en México y CleanBrowsing no: eso acorta
-         * cada consulta y además hace que las CDN den servidores cercanos.
+         * A quién se pregunta: los dos mejores del primero y, si tardan, también los del segundo (ver
+         * [DnsForwarder]). El primero es el que eligió el usuario; si no eligió, Cloudflare, que tiene
+         * servidores en México y CleanBrowsing no: eso acorta cada consulta y además hace que las CDN
+         * den servidores cercanos.
          */
-        val PRIMARY = upstreams(Provider.CLOUDFLARE)
-        val FALLBACK = upstreams(Provider.CLEANBROWSING)
-
-        private fun upstreams(p: Provider) = (p.v4 + p.v6).map { InetSocketAddress(it, 53) }
-
-        /** DNS sobre TLS (RFC 7858) a los mismos, con el nombre del certificado comprobado. */
-        private val DOT = listOf(Provider.CLOUDFLARE, Provider.CLEANBROWSING).map {
-            TlsDotTransport.Target(InetSocketAddress(it.v4.first(), 853), it.host)
+        internal fun providers(c: Context): Pair<Provider, Provider> {
+            val first = FilterKeeper.preferred(c)
+            return first to if (first == Provider.CLOUDFLARE) Provider.CLEANBROWSING else Provider.CLOUDFLARE
         }
+
+        internal fun dns(p: Provider) = (p.v4 + p.v6).map { InetSocketAddress(it, 53) }
+
+        /** DNS sobre TLS (RFC 7858), con el nombre del certificado comprobado. */
+        private fun tls(p: Provider) = TlsDotTransport.Target(InetSocketAddress(p.v4.first(), 853), p.host)
+
+        /** Cloudflare Familia contesta 0.0.0.0 a este nombre, que es suyo y está para probarlo. Los otros dos no tienen uno así. */
+        private val CANARY = Provider.CLOUDFLARE.let { DnsForwarder.Canary("nudity.testcategory.com", dns(it), tls(it).address) }
+
+        /** Lo más preguntado la última vez que hubo túnel. Sólo en memoria. */
+        @Volatile
+        private var hot: List<ByteArray> = emptyList()
 
         /** Cómo va el DNS, o null si el filtro no corre o aún no ha contestado nada. */
         val dnsHealth: DnsHealth?
@@ -488,7 +518,7 @@ class SaviorVpnService : VpnService() {
                 if (it.recentTotal == 0 && it.cacheLookups == 0) null
                 else DnsHealth(
                     it.averageMs, it.recentTotal, it.recentFailed, it.cacheHits, it.cacheLookups,
-                    it.stallRecoveries, it.usingDot,
+                    it.stallRecoveries, it.usingDot, it.intercepted, it.tampered,
                 )
             }
 
@@ -502,6 +532,9 @@ class SaviorVpnService : VpnService() {
             val stallRecoveries: Int = 0,
             /** El UDP/53 no pasa en esta red y el DNS va por TLS. */
             val usingDot: Boolean = false,
+            /** Ver [DnsForwarder.intercepted] y [DnsForwarder.tampered]. */
+            val intercepted: Boolean = false,
+            val tampered: Boolean = false,
         ) {
             /** Porcentaje de consultas contestadas desde la caché; null con pocas para que no bailen las cifras. */
             val cachePercent: Int? get() = if (cacheLookups < 20) null else cacheHits * 100 / cacheLookups
@@ -542,14 +575,18 @@ class SaviorVpnService : VpnService() {
             current?.quit()
         }
 
+        internal fun usePreferred() {
+            current?.swapForwarder()
+        }
+
         /** El teléfono salió a otra red. */
         internal fun networkChanged() {
             current?.forwarder?.onNetworkChanged()
         }
 
-        /** Resolutores públicos a capturar: todos menos los aguas arriba de [PRIMARY] y [FALLBACK]. */
+        /** Resolutores públicos a capturar: todos menos los de reserva. A los nuestros se llega siempre por fuera del túnel. */
         private val resolverTable: Resolvers.Table by lazy {
-            Resolvers.build((PRIMARY + FALLBACK).mapNotNull { it.address })
+            Resolvers.build((dns(Provider.CLOUDFLARE) + dns(Provider.CLEANBROWSING)).mapNotNull { it.address })
         }
 
         /** Dirección ULA (RFC 4193) del túnel: sólo existe para poder declarar rutas IPv6. */

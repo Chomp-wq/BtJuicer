@@ -169,6 +169,13 @@ object DnsPacket {
         return out
     }
 
+    /** ¿[response] da una dirección de verdad para [query]? Un bloqueo contesta 0.0.0.0, «no existe» o vacío. */
+    fun givesAddress(query: ByteArray, response: ByteArray): Boolean {
+        val q = parseQuestion(query) ?: return false
+        val answer = retarget(query, q, response) ?: return false
+        return answer.size > q.end && answer.takeLast(4).any { it != 0.toByte() }
+    }
+
     /**
      * La posición siguiente a un nombre (con o sin compresión), o -1 si está mal formado.
      * Interna porque también la usa [DnsCache] para recorrer los registros de una respuesta.

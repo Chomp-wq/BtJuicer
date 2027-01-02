@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
  * pura y se puede probar suelta.
  *
  * Es la primera de dos capas. La segunda es el resolutor aguas arriba (ver
- * [SaviorVpnService.PRIMARY]), que ya filtra millones de dominios; esta lista
+ * [SaviorVpnService.providers]), que ya filtra millones de dominios; esta lista
  * local existe para lo que se le escape y para que el bloqueo siga siendo
  * inmediato aunque el resolutor no conteste.
  */

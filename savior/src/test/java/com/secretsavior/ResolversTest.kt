@@ -1,5 +1,6 @@
 package com.secretsavior
 
+import com.secretsavior.filter.Provider
 import com.secretsavior.vpn.DnsFilter
 import com.secretsavior.vpn.DnsPipeline
 import com.secretsavior.vpn.DnsPacket
@@ -21,7 +22,7 @@ class ResolversTest {
     private fun a(s: String) = InetAddress.getByName(s)
 
     /** Los resolutores aguas arriba, tal como los declara el servicio. */
-    private val upstreams = (SaviorVpnService.PRIMARY + SaviorVpnService.FALLBACK).mapNotNull { it.address }
+    private val upstreams = (SaviorVpnService.dns(Provider.CLOUDFLARE) + SaviorVpnService.dns(Provider.CLEANBROWSING)).mapNotNull { it.address }
 
     private val table = Resolvers.build(upstreams)
 

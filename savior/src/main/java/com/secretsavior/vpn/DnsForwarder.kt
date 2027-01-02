@@ -49,10 +49,10 @@ import java.util.concurrent.atomic.AtomicLong
  * Consultas idénticas en vuelo se agrupan: la segunda no sale, espera la misma respuesta y se
  * contesta con su id y las mayúsculas de su pregunta (0x20).
  *
- * Caché ([DnsCache]), primero lo fresco (RFC 8767, modelo del cliente): vigente se contesta al
- * momento (y si está a punto de caducar se renueva); caducada se pregunta a la red y sólo si no hay
- * respuesta en [staleFallbackMs], o la consulta falla, se contesta con la caducada. Servirla de
- * entrada mandaba la primera conexión tras caducar a una IP que quizá ya no servía.
+ * Caché ([DnsCache]): vigente, o caducada hace muy poco, se contesta al momento (y se renueva si
+ * hace falta). Si caducó hace más, primero lo fresco (RFC 8767, modelo del cliente): se pregunta a
+ * la red y sólo si no hay respuesta en [staleFallbackMs], o la consulta falla, se contesta con la
+ * caducada. Servirla de entrada mandaba la primera conexión a una IP que quizá ya no servía.
  *
  * Camino muerto en silencio (al operador se le olvida nuestro puerto, y lo que contestan se pierde):
  * si al insistir no ha contestado nadie a nada desde que salió la consulta, se sigue por un socket
@@ -62,6 +62,11 @@ import java.util.concurrent.atomic.AtomicLong
  * reconstruye el socket (puede estar atascado por estado viejo de NAT/ruta tras un cambio de radio),
  * se olvidan los castigos, se reenvía lo que está en vuelo y se llama a [onStall]. Si persiste tras
  * eso y hay [dot], se pasa unos minutos a DNS sobre TLS, sondeando el UDP de vez en cuando.
+ *
+ * Redes que se quedan con el 53 y contestan ellas, hagan lo que hagan los resolutores: ahí el filtro
+ * del proveedor no existe, y los sitios que no están en la lista propia abren. Se nota preguntando
+ * por [canary], un nombre que el resolutor de verdad bloquea siempre. Si llega con una dirección y
+ * por TLS llega bloqueado, en esa red todo va por TLS y por el 53 no se escucha a nadie ([intercepted]).
  *
  * Si la respuesta llega cortada (TC) se repite la consulta por TCP al mismo servidor.
  *
@@ -90,9 +95,14 @@ class DnsForwarder(
     private val dotModeMs: Long = DOT_MODE_MS,
     private val dotProbeMs: Long = DOT_PROBE_MS,
     private val warmUpCount: Int = WARM_UP_COUNT,
+    /** Con qué se nota que contesta otro. null = no se comprueba; sin [dot] tampoco. */
+    private val canary: Canary? = null,
     /** Reloj en ms para plazos y sondeos; inyectable para que las pruebas no dependan del tiempo real. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : Closeable {
+
+    /** [name]: lo que los servidores [servers] bloquean siempre. Por TLS sólo cuenta lo que diga [dot]. */
+    class Canary(val name: String, val servers: List<InetSocketAddress>, val dot: InetSocketAddress)
 
     /** Quien espera una respuesta: cada cliente conserva su id, su pregunta (0x20) y su caducada. */
     private class Waiter(
@@ -143,6 +153,9 @@ class DnsForwarder(
         /** Ya se preguntó a todos. */
         @Volatile
         var wide = false
+
+        /** Es una comprobación ([ask]) y no la consulta de una app: recibe la respuesta, o null, y de quién es. */
+        var probe: ((ByteArray?, InetSocketAddress?) -> Unit)? = null
 
         private val waiters = ArrayList<Waiter>(1)
         private var finished = false
@@ -232,10 +245,40 @@ class DnsForwarder(
     private var nextProbeAt = 0L
     private var probesSent = 0
     private val consecutiveStalls = AtomicInteger()
+
+    /** En esta red el 53 lo contesta otro: todo va por TLS. */
+    @Volatile
+    var intercepted = false
+        private set
+
+    /** Lo contesta otro y tampoco deja cifrar: aquí sólo bloquea la lista propia. */
+    @Volatile
+    var tampered = false
+        private set
+
+    /** Falta comprobar quién contesta; se hace en cuanto llegue algo por UDP, que es cuando hay red. */
+    @Volatile
+    private var checkDue = false
+
+    @Volatile
+    private var checkNotBefore = Long.MIN_VALUE
+    private var checking = false
+    private var checkSeq = 0
+
     private val dotTransport: DotTransport? = dot?.invoke { m, from -> accept(m, m.size, from, viaDot = true) }
 
     init {
         listen(socket)
+        soon { checkPath() }
+    }
+
+    /** Fuera del hilo que llama: el servicio crea esto en el principal, y ahí Android no deja usar la red. */
+    private fun soon(block: () -> Unit) {
+        try {
+            timers.execute(safe(block))
+        } catch (e: RejectedExecutionException) {
+            // close()
+        }
     }
 
     /** Cada socket, con su hilo: así uno retirado se puede seguir oyendo mientras ya se usa el nuevo. */
@@ -272,7 +315,8 @@ class DnsForwarder(
             return
         }
         val hit = cache?.lookup(query)
-        if (hit != null && !hit.stale) {
+        if (hit != null && (!hit.stale || hit.recent)) {
+            if (hit.stale) staleServed.incrementAndGet()
             try {
                 done(hit.response)
             } catch (e: Exception) {
@@ -311,12 +355,7 @@ class DnsForwarder(
             return
         }
         val p = Pending(query.copyOf(), DnsPacket.questionKey(query), now())
-        var id: Int
-        do {
-            id = ThreadLocalRandom.current().nextInt(0x10000)
-        } while (pending.putIfAbsent(id, p) != null)
-        p.id = id
-        put16(p.query, 0, id)
+        val id = enlist(p)
         if (w != null) {
             p.attach(w, MAX_WAITERS)
             scheduleStale(p, w)
@@ -332,6 +371,101 @@ class DnsForwarder(
             hedge < giveUpAfterMs -> later(id, p, hedge) { escalate(id, p, hedge) }
             else -> later(id, p, giveUpAfterMs) { expire(id, p) }
         }
+    }
+
+    /** Le da un identificador libre y la pone en vuelo. */
+    private fun enlist(p: Pending): Int {
+        var id: Int
+        do {
+            id = ThreadLocalRandom.current().nextInt(0x10000)
+        } while (pending.putIfAbsent(id, p) != null)
+        p.id = id
+        put16(p.query, 0, id)
+        return id
+    }
+
+    // --- ¿Contestan ellos? -----------------------------------------------------------------
+
+    /**
+     * Pregunta por el [canary]; si por el 53 dan una dirección no es nuestro resolutor, y se prueba por
+     * TLS. Una a la vez: [anew] (otra red) deja sin efecto la que estuviera a medias.
+     */
+    private fun checkPath(anew: Boolean = false) {
+        val c = canary ?: return
+        if (dotTransport == null || closed) return
+        val mine = synchronized(dotLock) {
+            if (checking && !anew) return
+            checking = true
+            ++checkSeq
+        }
+        checkDue = false
+        val asked = now()
+        /** [again]: cuánto esperar antes de volver a mirarlo; se hace cuando llegue algo por UDP. */
+        fun finish(again: Long, block: () -> Unit = {}) {
+            synchronized(dotLock) {
+                if (mine != checkSeq) return
+                checking = false
+            }
+            block()
+            checkNotBefore = now() + again
+            checkDue = true
+        }
+        ask(c, viaDot = false) { plain, _ ->
+            when (plain) {
+                // No hay red, y se mira en cuanto vuelva; o la hay y sólo se callan a esto.
+                null -> finish(if (lastAnswerAt > asked) CHECK_AGAIN_MS else 0)
+                false -> finish(CHECK_OK_MS) { trust() }
+                true -> ask(c, viaDot = true) { secure, from ->
+                    when {
+                        // Tampoco deja cifrar: se sigue por el 53, con la lista propia, que es lo que hay.
+                        secure == null -> finish(CHECK_AGAIN_MS) { trust(); tampered = true }
+                        // Lo dice el de verdad: ya no bloquea ese nombre, así que no prueba nada.
+                        secure && from == c.dot -> finish(CHECK_OK_MS) { trust() }
+                        else -> finish(CHECK_OK_MS) { tampered = false; setIntercepted(true) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun trust() {
+        tampered = false
+        setIntercepted(false)
+    }
+
+    private fun setIntercepted(on: Boolean) {
+        if (intercepted == on) return
+        intercepted = on
+        cache?.forget(0) // lo guardado puede ser de quien se metió en medio
+        resendInFlight()
+    }
+
+    /** [done]: si dieron una dirección (null = no contestó nadie) y quién. Se repite cada segundo, [ASK_TIMES] veces. */
+    private fun ask(c: Canary, viaDot: Boolean, done: (Boolean?, InetSocketAddress?) -> Unit) {
+        val q = DnsPacket.query(c.name, DnsPacket.TYPE_A)
+        val p = Pending(q, DnsPacket.questionKey(q), now())
+        p.probe = { r, from -> done(r?.let { DnsPacket.givesAddress(q, it) }, from) }
+        val id = enlist(p)
+        fun shoot(n: Int) {
+            if (pending[id] !== p) return
+            if (n == ASK_TIMES) {
+                if (pending.remove(id, p)) p.probe?.invoke(null, null)
+                return
+            }
+            if (viaDot) {
+                val t = dotTransport ?: return
+                for (a in t.servers) p.sentAt.putIfAbsent(a, now())
+                t.send(p.query)
+            } else {
+                send(p, c.servers)
+            }
+            try {
+                p.timer = timers.schedule(safe { shoot(n + 1) }, INSIST_MS, TimeUnit.MILLISECONDS)
+            } catch (e: RejectedExecutionException) {
+                pending.remove(id, p)
+            }
+        }
+        shoot(0)
     }
 
     private fun later(id: Int, p: Pending, ms: Long, block: () -> Unit) {
@@ -379,6 +513,9 @@ class DnsForwarder(
         return String(b, Charsets.ISO_8859_1)
     }
 
+    /** Las consultas de las apps que esperan respuesta. */
+    private fun waiting() = pending.values.filter { it.probe == null }
+
     private fun v6Works() = now() >= noIpv6Until
 
     /**
@@ -394,6 +531,7 @@ class DnsForwarder(
             for (a in dotT.servers) p.sentAt.putIfAbsent(a, now) // antes de enviar: la respuesta puede llegar al instante
             val ok = dotT.send(p.query)
             if (ok) p.sendOk = true
+            if (intercepted) return // por el 53 contestaría el que se mete en medio, y antes
             if (!ok || wide || shouldProbe()) send(p, udp)
             return
         }
@@ -416,12 +554,17 @@ class DnsForwarder(
         insistLater(id, p, hedge)
     }
 
-    /** Sigue sin contestar nadie. Por TLS no se repite: de que llegue ya se encarga TCP. */
+    /**
+     * Sigue sin contestar nadie. Por TLS no se repite, de que llegue ya se encarga TCP; pero si la
+     * conexión murió sin avisar (al operador se le olvidó) TCP tarda minutos en saberlo: se abre otra.
+     */
     private fun insist(id: Int, p: Pending, waited: Long) {
         if (pending[id] !== p || p.error != null) return // con un error en la mano ya corre su propio plazo
         if (dotTransport == null || !inDotMode()) {
             val mute = p.sendOk && lastAnswerAt <= p.startedAt
             if (!mute || !freshPath()) send(p, stats.initial(primaries, v6Works()) + stats.order(fallbacks).take(1))
+        } else if (lastAnswerAt <= p.startedAt) {
+            freshTls()
         }
         insistLater(id, p, waited)
     }
@@ -439,8 +582,16 @@ class DnsForwarder(
         primariesDownUntil = 0
         escalationStreak = 0
         stats.reset(rtt = false)
-        for (q in pending.values) if (q.error == null) dispatch(q, wide = false)
+        for (q in waiting()) if (q.error == null) dispatch(q, wide = false)
         return true
+    }
+
+    private fun freshTls() {
+        val t = now()
+        if (freshPathAt != Long.MIN_VALUE && t - freshPathAt < FRESH_GAP_MS) return
+        freshPathAt = t
+        dotTransport?.disconnect()
+        for (q in waiting()) if (q.error == null) dotTransport?.send(q.query)
     }
 
     /** [from] contestó con un error: se guarda y se espera a los demás, pero no los cuatro segundos. */
@@ -517,7 +668,13 @@ class DnsForwarder(
         if (closed) return
         val n = consecutiveStalls.incrementAndGet()
         resetPath(newNetwork = false)
-        if (dotTransport != null && n >= DOT_AFTER_STALLS) enterDot()
+        if (intercepted) {
+            // Sin cobertura se insiste por TLS. Si hay red y es que ya no lo deja pasar, lo dirá la prueba.
+            dotTransport?.disconnect()
+            if (n >= DOT_AFTER_STALLS) checkPath()
+        } else if (dotTransport != null && n >= DOT_AFTER_STALLS) {
+            enterDot()
+        }
         resendInFlight()
         // El contador se publica al final, con el socket ya nuevo y el modo DoT ya decidido: quien lo
         // lee (estadísticas, pruebas) no puede ver «atasco n» con el estado todavía a medias.
@@ -541,7 +698,7 @@ class DnsForwarder(
     }
 
     private fun resendInFlight() {
-        for (p in pending.values) dispatch(p, wide = false)
+        for (p in waiting()) dispatch(p, wide = false)
     }
 
     /**
@@ -554,12 +711,24 @@ class DnsForwarder(
     fun onNetworkChanged() {
         if (closed) return
         val hottest = cache?.forget(warmUpCount).orEmpty()
-        synchronized(dotLock) { if (dotUntil != DOT_OFF) exitDot() }
-        consecutiveStalls.set(0)
+        synchronized(dotLock) {
+            intercepted = false
+            tampered = false
+            exitDot() // también la conexión: es de la red de antes
+        }
         resetPath(newNetwork = true)
+        checkPath(anew = true)
         resendInFlight()
-        if (pending.size <= MAX_PENDING / 2) for (q in hottest) forward(q, null)
+        warm(hottest)
     }
+
+    /** Pide ya lo que más se usa ([hottest]), para que las primeras páginas no esperen. */
+    fun warm(queries: List<ByteArray>) = soon {
+        if (pending.size <= MAX_PENDING / 2) for (q in queries) forward(q, null)
+    }
+
+    /** Lo más usado hasta ahora, para [warm] en el siguiente reenviador. */
+    fun hottest(): List<ByteArray> = cache?.hottest(warmUpCount).orEmpty()
 
     /** Tiempo medio de respuesta (media móvil), para verlo en la app y saber si el resolutor va lento. */
     val averageMs: Long get() = averageMicros.get() / 1000
@@ -599,6 +768,7 @@ class DnsForwarder(
     // --- DNS sobre TLS ---------------------------------------------------------------------
 
     private fun inDotMode(): Boolean {
+        if (intercepted) return true
         val until = dotUntil
         if (until == DOT_OFF) return false
         val t = now()
@@ -748,11 +918,20 @@ class DnsForwarder(
         // la buena no debe gastar la consulta, o la buena llegaría después a nadie.
         val sent = p.sentAt[from] ?: return
         if (p.key != null && DnsPacket.questionKey(buf, len) != p.key) return
+        val probe = p.probe
+        if (probe != null) {
+            if (isServerError(buf) || !pending.remove(id, p)) return // un error no dice quién es: se sigue preguntando
+            p.timer?.cancel(false)
+            probe(buf.copyOf(len), from)
+            return
+        }
+        if (intercepted && !viaDot) return // no es quien dice ser
         if (isServerError(buf)) {
             hold(id, p, from, buf.copyOf(len))
             return
         }
         if (!pending.remove(id, p)) return
+        if (checkDue && !viaDot && now() >= checkNotBefore) checkPath()
 
         p.timer?.cancel(false)
         release(p)
@@ -897,6 +1076,15 @@ class DnsForwarder(
         const val DOT_AFTER_STALLS = 2
         const val DOT_MODE_MS = 5 * 60_000L
         const val DOT_PROBE_MS = 30_000L
+
+        /** Las veces que se pregunta por el [Canary] antes de dejarlo para cuando haya red. */
+        const val ASK_TIMES = 4
+
+        /** Si no se pudo saber, o la red no deja cifrar: cuándo volver a mirar. */
+        const val CHECK_AGAIN_MS = 5 * 60_000L
+
+        /** Sabido ya quién contesta. */
+        const val CHECK_OK_MS = 60 * 60_000L
 
         private const val DOT_OFF = Long.MIN_VALUE
         private const val MAX_PENDING = 2048
