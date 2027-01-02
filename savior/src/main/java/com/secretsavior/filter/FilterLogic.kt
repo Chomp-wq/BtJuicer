@@ -42,6 +42,8 @@ class Inputs(
     val spareWifi: Net? = null,
     /** La VPN está en marcha pero a la mayoría de las consultas no les contesta nadie. */
     val vpnStuck: Boolean = false,
+    /** Se está viendo u oyendo algo que un corte de las conexiones estropearía. */
+    val busy: () -> Boolean = { false },
 ) {
     val strict: Boolean = dns.mode == SystemDns.STRICT
     val ours: Provider? = if (strict) Provider.byHost(dns.host) else null
@@ -167,6 +169,9 @@ object FilterLogic {
 
     /** Volver a los datos antes de esto tras poner el DNS de una Wi-Fi es ir y venir: la próxima tendrá que durar. */
     const val FLAP_MS = 10 * 60_000L
+
+    /** Con la pantalla en uso se deja la VPN: cada cuánto se mira si ya no. Apagar la pantalla también avisa. */
+    const val BUSY_MS = 5 * 60_000L
 
     /** Tras pedirle que vuelva a mirar. */
     const val NUDGE_MS = 10_000L
@@ -326,7 +331,12 @@ object FilterLogic {
         // Recién vuelto a una Wi-Fi que va y viene: cambiar cortaría las conexiones cada vez.
         val calm = m.netAt + m.stay
         if (i.now < calm && !i.vpnStuck && !m.force) return wait(m, state, calm)
-        pick(r?.usable.orEmpty() - m.distrust, i.preferred)?.let { return setDns(i, m, it) }
+        pick(r?.usable.orEmpty() - m.distrust, i.preferred)?.let {
+            // La VPN filtra igual, y al quitarla Android cierra todas las conexiones: un vídeo a medias se para.
+            if (!i.vpnStuck && i.busy()) return wait(m, state, i.now + BUSY_MS)
+            // Si hubo que esperar, lo que se vio al llegar ya no vale.
+            return if (i.now < m.nextProbe) setDns(i, m, it) else test(i, m, state)
+        }
         // Aquí la VPN tampoco puede. Con el DNS privado puesto Android la da por mala y usa los datos.
         if (r != null && r.internet && !r.dns53) return repair(i, m, Action.SetDns(m.choice ?: i.preferred))
         // Recién conectada: sus primeros segundos no dicen nada.

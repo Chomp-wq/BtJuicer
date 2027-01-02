@@ -49,6 +49,9 @@ class FilterMachineTest {
 
         var preferred = CLOUDFLARE
 
+        /** Hay un vídeo puesto. */
+        var busy = false
+
         /** Android acepta la Wi-Fi que espera cuando se le pide que la mire. */
         var obeys = true
         var wifi: Wifi? = null
@@ -201,6 +204,7 @@ class FilterMachineTest {
             wifi?.let { Net(it.id, validated, it.portal, cell = it.cell, dnsBroken = dnsBroken) },
             waiting?.takeIf { !it.portal }?.let { Net(it.id, false) },
             vpnStuck = vpn && wifi?.let { it.internet && !it.dns53 } == true,
+            busy = { busy },
         )
 
         private fun write(s: SystemDns.Setting): Boolean {
@@ -626,6 +630,38 @@ class FilterMachineTest {
         assertEquals(FilterState.On(CLOUDFLARE, true), f.state)
     }
 
+    /** Medido en Android 13: quitar la VPN cierra todas las conexiones, y un vídeo se para al llegar a casa. */
+    @Test
+    fun onArrivingToWifiTheVpnStaysWhileSomeoneIsWatching() {
+        val f = Phone(dns = ours(CLOUDFLARE))
+        f.connect(Wifi(1, cell = true))
+        f.run(hour)
+        f.busy = true
+        val before = f.changes.toList()
+        f.connect(Wifi(2))
+        f.run(3 * hour)
+        assertEquals("con el vídeo puesto no se toca nada", before, f.changes)
+        assertTrue("${f.state}", f.state is FilterState.OnVpn)
+        assertTrue("ni se gasta en pruebas: ${f.tests}", f.tests <= 2)
+        f.busy = false
+        f.machine.step() // se apagó la pantalla
+        f.run(20 * sec)
+        assertEquals(before + listOf("fin vpn", CLOUDFLARE.host), f.changes)
+        assertEquals(FilterState.On(CLOUDFLARE, true), f.state)
+        assertEquals("sin internet", 0, f.deaf)
+    }
+
+    @Test
+    fun aVpnThatCannotResolveIsLeftEvenWithAVideoOn() {
+        val f = Phone(dns = ours(CLOUDFLARE))
+        f.connect(Wifi(1, cell = true))
+        f.run(hour)
+        f.busy = true
+        f.connect(Wifi(2, dns53 = false))
+        f.run(20 * sec)
+        assertEquals(CLOUDFLARE, (f.state as FilterState.On).provider)
+    }
+
     /** En la puerta de casa: cada cambio de filtro corta todo, así que con dos idas y vueltas basta. */
     @Test
     fun comingAndGoingBetweenWifiAndMobileDataDoesNotSwitchEveryTime() {
@@ -744,6 +780,7 @@ class FilterMachineTest {
                     )
                 }
                 moves++
+                f.busy = r.nextInt(3) == 0
                 // A veces se va antes de que se asiente nada.
                 if (r.nextInt(3) == 0) {
                     f.run(r.nextInt(12_000).toLong())
@@ -757,6 +794,8 @@ class FilterMachineTest {
                 val open = if (w.names) w.dot else none
                 when {
                     w.cell && w.dns53 && f.vpnAllowed -> assertEquals(what, FilterState.OnVpn(false, mobile = true), f.state)
+                    // Con un vídeo puesto se queda la VPN, si resuelve: quitarla lo cortaría.
+                    f.busy && f.vpn -> assertTrue("$what: sin DNS", f.resolves())
                     open.isNotEmpty() -> {
                         assertTrue("$what: ${f.state} con $open", (f.state as FilterState.On).verified)
                         assertTrue("$what: sin DNS", f.resolves())

@@ -46,8 +46,13 @@ VPN (en Básico puede faltar) los datos siguen con el DNS privado.
 - **En Wi‑Fi la VPN es sólo la reserva.** Entra si el teléfono no tiene DNS privado (Android 8), si la app
   no puede ponerlo, o si está comprobado que esta red no deja pasar el puerto 853. En cuanto se puede,
   se vuelve al DNS del sistema. Nunca corren los dos a la vez: juntos dejan el teléfono sin DNS.
-- **Cada cambio corta las conexiones abiertas**, así que se hace al cambiar de red, cuando se cortan
-  igual. Si se va y se viene de la Wi‑Fi, se espera a llevar diez minutos en ella.
+- **Cada cambio corta las conexiones abiertas.** Al salir de la Wi‑Fi da igual, porque se cortan solas. Al
+  llegar a ella no: seguirían vivas, y un vídeo se para (medido: 1,4 s sin recibir nada, más lo que tarde
+  la app en recargar). Por eso la VPN se queda, que filtra lo mismo, hasta que se apaga la pantalla sin
+  que suene nada o se abre Secret Savior. Si se va y se viene de la Wi‑Fi, se espera además a llevar diez
+  minutos en ella.
+- **Detalles → Últimos cambios del filtro** dice a qué hora hubo cada cambio: si un vídeo se traba y a esa
+  hora no hay ninguno, el corte no lo hizo la app.
 - La decisión está en `filter/FilterLogic.kt`, sin Android, y se prueba contra redes simuladas durante
   días de reloj virtual (`FilterMachineTest`).
 - **Una Wi‑Fi que bloquea el filtro con los datos encendidos** no se nota: Android se queda en los datos

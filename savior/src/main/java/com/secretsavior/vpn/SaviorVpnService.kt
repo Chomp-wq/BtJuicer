@@ -142,7 +142,12 @@ class SaviorVpnService : VpnService() {
                 protectTcp = { protect(it) },
                 // El receptor es quien entrega cada respuesta: que no pierda la CPU frente a segundo plano.
                 onThreadStart = prio,
-                onStall = { if (revalidateGate.tryAcquire()) FilterKeeper.revalidate() },
+                onStall = {
+                    if (revalidateGate.tryAcquire()) {
+                        Store.note(this, "La red dejó de contestar")
+                        FilterKeeper.revalidate()
+                    }
+                },
                 // UDP/53 bloqueado o interceptado en esta red: DNS sobre TLS a los mismos resolutores con filtro.
                 dot = { onMessage -> TlsDotTransport(DOT, TlsDotTransport.tls { protect(it) }, onMessage, prio) },
             )
@@ -446,6 +451,7 @@ class SaviorVpnService : VpnService() {
         if (!onPurpose) {
             // La paró el sistema u otra VPN. Un respiro: si es que otra está arrancando, que acabe.
             val app = applicationContext
+            safely("historial") { Store.note(app, "Android paró la VPN") }
             Handler(Looper.getMainLooper()).postDelayed({
                 safely("volver a filtrar") { if (!FilterKeeper.ensure(app) && Store.isLocked(app)) Watchdog.nag(app) }
             }, 1_500L)
@@ -524,6 +530,11 @@ class SaviorVpnService : VpnService() {
         } catch (e: Throwable) {
             Log.w(TAG, "no se pudo arrancar la VPN", e)
             false
+        }
+
+        /** La va a parar la app. Siendo «siempre activa» la cierra Android al quitarla, y parecería cosa suya. */
+        internal fun expectStop() {
+            current?.onPurpose = true
         }
 
         /** Para el túnel y no vuelve hasta que se cierra: después ya se puede poner el DNS privado. */

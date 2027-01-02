@@ -118,6 +118,21 @@ object Store {
         prefs(c).edit().putString("adb_ports", ports.joinToString(",")).apply()
     }
 
+    /**
+     * Lo último que hizo el filtro, lo más nuevo primero: cuándo y qué. Cada cambio cierra las conexiones
+     * abiertas, así que con esto se sabe si un parón lo causó la app. Nunca qué páginas se visitan.
+     */
+    fun history(c: Context): List<Pair<Long, String>> =
+        prefs(c).getString("history", null).orEmpty().lines().mapNotNull { line ->
+            line.substringBefore(' ').toLongOrNull()?.let { it to line.substringAfter(' ') }
+        }
+
+    @Synchronized
+    fun note(c: Context, what: String) {
+        val all = listOf(System.currentTimeMillis() to what) + history(c)
+        prefs(c).edit().putString("history", all.take(HISTORY).joinToString("\n") { "${it.first} ${it.second}" }).apply()
+    }
+
     private fun bootCount(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     /** Se ha visto el autoinicio de la app encendido: desde entonces no se deja apagar. */
@@ -216,6 +231,7 @@ object Store {
     /** Sólo como propietaria del dispositivo: ADB prohibido por política del sistema. De ida. */
     fun adbBlocked(c: Context): Boolean = prefs(c).getBoolean("block_adb", false)
 
+    private const val HISTORY = 12
     private const val GRACE_MS = 120_000L
 
     /** Vincular lleva varios pasos, y en Xiaomi además iniciar sesión en su cuenta. */

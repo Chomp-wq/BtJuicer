@@ -1,7 +1,13 @@
 package com.secretsavior.filter
 
+import android.app.ActivityManager
+import android.app.ActivityManager.RunningAppProcessInfo
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -9,6 +15,7 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -89,7 +96,12 @@ object FilterKeeper {
     /** Al nacer el proceso: mirar si se quiere el filtro lee del disco, y no va a esperar nadie a eso. */
     fun startIfWanted(c: Context) {
         val a = c.applicationContext
-        handler.post { safely("arranque del filtro") { if (Store.filterWanted(a)) start(a) } }
+        handler.post { safely("arranque del filtro") {
+            if (Store.filterWanted(a)) {
+                Store.note(a, "La app arrancó")
+                start(a)
+            }
+        } }
     }
 
     /**
@@ -160,6 +172,7 @@ object FilterKeeper {
     private var wifiNet: Net? = null
     private var watchingNetwork = false
     private var watchingSettings = false
+    private var watchingScreen = false
 
     /** Hay permisos, pero el ajuste no obedece o la VPN no arranca: eso sólo lo arregla el usuario. */
     @Volatile
@@ -237,6 +250,15 @@ object FilterKeeper {
             }
             watchingSettings = true
         }
+        // Al apagar la pantalla es cuando se puede quitar la VPN sin que nadie lo note (ver [Inputs.busy]).
+        if (!watchingScreen) safely("aviso de pantalla") {
+            c.registerReceiver(object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (SaviorVpnService.running) poke()
+                }
+            }, IntentFilter(Intent.ACTION_SCREEN_OFF), null, handler)
+            watchingScreen = true
+        }
     }
 
     /**
@@ -294,10 +316,21 @@ object FilterKeeper {
             net = net,
             spareWifi = wifiNet?.takeIf { it.id != net?.id && !it.validated && !it.portal },
             vpnStuck = SaviorVpnService.dnsHealth?.broken == true,
+            busy = { safelyOr("uso de la pantalla", false) { busy() } },
         )
+
+        /** Con nuestra app delante no: ahí no se está viendo otra cosa, y se viene a ver el cambio. */
+        private fun busy(): Boolean {
+            val audio = c.getSystemService(AudioManager::class.java)
+            if (audio.isMusicActive || audio.mode != AudioManager.MODE_NORMAL) return true // suena algo, o hay una llamada
+            if (!c.getSystemService(PowerManager::class.java).isInteractive) return false
+            val me = RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+            return me.importance != RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        }
 
         override fun setDns(p: Provider): Boolean {
             Log.i(TAG, "filtro: DNS privado $p en $net")
+            Store.note(c, "Pasó al filtro de Android (${p.label})")
             // Entre parar la VPN y poner el DNS no puede colarse un arranque que estuviera en camino.
             SaviorVpnService.halted = true
             try {
@@ -316,6 +349,7 @@ object FilterKeeper {
                 if (Status.isDeviceOwner(c)) Owner.startFallbackVpn(c)
                 return true
             }
+            Store.note(c, "Pasó a la VPN de la app")
             val started = if (Status.isDeviceOwner(c) && Owner.startFallbackVpn(c)) {
                 SaviorVpnService.start(c) // si ya estaba como «siempre activa», Android no la arranca de nuevo
                 true
@@ -336,6 +370,7 @@ object FilterKeeper {
         override fun stopVpn() {
             val owner = Status.isDeviceOwner(c)
             val wasOn = SaviorVpnService.running
+            SaviorVpnService.expectStop()
             if (owner) safely("VPN siempre activa") { Owner.stopFallbackVpn(c) }
             SaviorVpnService.stop() // con el túnel en pie apunta si la siempre activa es la nuestra
             if (wasOn && !owner && Status.hasSecureSettings(c)) safely("VPN siempre activa") {

@@ -23,6 +23,7 @@ import com.secretsavior.guard.safelyOr
 import com.secretsavior.update.UpdateState
 import com.secretsavior.update.Updater
 import com.secretsavior.vpn.SaviorVpnService
+import java.text.DateFormat
 
 @Composable
 fun MoreScreen(f: Facts, back: () -> Unit, open: (Route) -> Unit, upgrade: () -> Unit) = Screen("Más", back) {
@@ -179,4 +180,10 @@ fun DetailsScreen(f: Facts, a: Actions, back: () -> Unit) = Screen("Detalles", b
         )) Column { Small(k); Text(v) }
     }
     Big("Revisar ahora") { a.recheck(); refreshFacts() }
+    val history = remember(f) { Store.history(c) }
+    if (history.isNotEmpty()) Panel {
+        Text("Últimos cambios del filtro")
+        Small("Si un vídeo se traba, mira si hay un cambio a esa hora. Si no lo hay, el corte no lo hizo la app.")
+        for ((at, what) in history) Column { Small(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(at)); Text(what) }
+    }
 }
